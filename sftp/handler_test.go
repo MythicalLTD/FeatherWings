@@ -145,12 +145,14 @@ func TestWriterForwardsWritesWhenServerIsAvailable(t *testing.T) {
 	}
 }
 func TestSetstatModeRejectsMalformedAttributes(t *testing.T) {
-	request := pkgsftp.NewRequest("Setstat", "/")
-	request.Flags = 1 // SSH_FILEXFER_ATTR_SIZE, but no attribute bytes.
+	request := setstatPacketRequest(t, "/", 1, nil) // SSH_FILEXFER_ATTR_SIZE, no attribute bytes.
 	if _, err := setstatMode(request); !errors.Is(err, pkgsftp.ErrSSHFxBadMessage) {
 		t.Fatalf("expected bad message, got %v", err)
 	}
 
+	// Extended attributes are still rejected from the exported Flags bitmap
+	// before the attribute blob is parsed.
+	request = pkgsftp.NewRequest("Setstat", "/")
 	request.Flags = sftpAttributeExtended
 	request.Attrs = make([]byte, 4)
 	binary.BigEndian.PutUint32(request.Attrs, ^uint32(0))
@@ -172,10 +174,9 @@ func TestSetstatMode(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			request := pkgsftp.NewRequest("Setstat", "/test")
-			request.Flags = 4 // SSH_FILEXFER_ATTR_PERMISSIONS
-			request.Attrs = make([]byte, 4)
-			binary.BigEndian.PutUint32(request.Attrs, tt.mode)
+			attrs := make([]byte, 4)
+			binary.BigEndian.PutUint32(attrs, tt.mode)
+			request := setstatPacketRequest(t, "/test", 4, attrs) // SSH_FILEXFER_ATTR_PERMISSIONS
 
 			mode, err := setstatMode(request)
 			if err != nil {

@@ -1,6 +1,8 @@
-# Changelog
-
 ## v1.5.3
+
+### Changed
+
+- Update module versions used by Wings, including compress, brotli, websocket, quic-go, go-jose, OpenTelemetry, pkg/sftp and golang.org/x. by @nayskutzu
 
 ### Fixed
 

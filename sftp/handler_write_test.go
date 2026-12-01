@@ -164,17 +164,17 @@ func TestFilewriteExclusiveRefusesExistingFile(t *testing.T) {
 	}
 }
 
-func setstatRequest(name string, flags uint32, mode uint32, atime, mtime int64) *pkgsftp.Request {
-	request := pkgsftp.NewRequest("Setstat", name)
-	request.Flags = flags
+func setstatRequest(t *testing.T, name string, flags uint32, mode uint32, atime, mtime int64) *pkgsftp.Request {
+	t.Helper()
+	var attrs []byte
 	if flags&sshAttrPermissions != 0 {
-		request.Attrs = binary.BigEndian.AppendUint32(request.Attrs, mode)
+		attrs = binary.BigEndian.AppendUint32(attrs, mode)
 	}
 	if flags&sshAttrAcmodtime != 0 {
-		request.Attrs = binary.BigEndian.AppendUint32(request.Attrs, uint32(atime))
-		request.Attrs = binary.BigEndian.AppendUint32(request.Attrs, uint32(mtime))
+		attrs = binary.BigEndian.AppendUint32(attrs, uint32(atime))
+		attrs = binary.BigEndian.AppendUint32(attrs, uint32(mtime))
 	}
-	return request
+	return setstatPacketRequest(t, name, flags, attrs)
 }
 
 // Clients preserving timestamps send a Setstat with only the times; this must
@@ -191,7 +191,7 @@ func TestSetstatTimesOnlyKeepsPermissions(t *testing.T) {
 	mtime := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
 	atime := mtime.Add(time.Hour)
 
-	if err := h.Filecmd(setstatRequest("/script.sh", sshAttrAcmodtime, 0, atime.Unix(), mtime.Unix())); !errors.Is(err, pkgsftp.ErrSSHFxOk) {
+	if err := h.Filecmd(setstatRequest(t, "/script.sh", sshAttrAcmodtime, 0, atime.Unix(), mtime.Unix())); !errors.Is(err, pkgsftp.ErrSSHFxOk) {
 		t.Fatal(err)
 	}
 	st, err := os.Stat(p)
@@ -214,7 +214,7 @@ func TestSetstatPermissionsAndTimes(t *testing.T) {
 	}
 	mtime := time.Date(2021, 6, 7, 8, 9, 10, 0, time.UTC)
 
-	if err := h.Filecmd(setstatRequest("/file.txt", sshAttrPermissions|sshAttrAcmodtime, 0o600, mtime.Unix(), mtime.Unix())); !errors.Is(err, pkgsftp.ErrSSHFxOk) {
+	if err := h.Filecmd(setstatRequest(t, "/file.txt", sshAttrPermissions|sshAttrAcmodtime, 0o600, mtime.Unix(), mtime.Unix())); !errors.Is(err, pkgsftp.ErrSSHFxOk) {
 		t.Fatal(err)
 	}
 	st, err := os.Stat(p)
@@ -231,7 +231,7 @@ func TestSetstatPermissionsAndTimes(t *testing.T) {
 
 func TestSetstatMissingFile(t *testing.T) {
 	h, _ := newWriteTestHandler(t)
-	err := h.Filecmd(setstatRequest("/missing", sshAttrAcmodtime, 0, 1, 1))
+	err := h.Filecmd(setstatRequest(t, "/missing", sshAttrAcmodtime, 0, 1, 1))
 	if !errors.Is(err, pkgsftp.ErrSSHFxNoSuchFile) {
 		t.Fatalf("expected no such file, got %v", err)
 	}
