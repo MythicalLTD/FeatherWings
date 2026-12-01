@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- File listing, archive, token and log handling follow-up: transfer tokens issued in the same second as a Wings restart are still accepted, archives skip denylisted files when a selected folder path ends with a slash, and the request error log test restores the original logger. by @nayskutzu
 - Tighten file listing, archive, token and log handling: directory listings and SFTP listings no longer show names from the file denylist, archives skip those files inside selected folders and refuse LZIP input, properties files are updated without expanding `${}` references, one-time upload tokens are remembered until they expire, transfer tokens issued before a Wings restart are refused, and request error logs record the path without the query string. by @nayskutzu
 - Server lifecycle and diagnostics hardening by @nayskutzu:
   - Installs, backup restores and transfers of a server can no longer run at the same time. A restore, install or reinstall requested while one of them is in progress is answered with 409, and an install that loses the race is reported to the panel as unsuccessful without touching the running operation.

@@ -102,8 +102,9 @@ func (fs *Filesystem) CompressFiles(ctx context.Context, dir string, name string
 
 		// Construct the absolute path on disk for reading the file
 		absolutePath := filepath.Join(fs.Path(), dir, p)
-		// Only use the bare filename inside the archive
-		filesMap[absolutePath] = file
+		// A trailing slash would be treated as an archive destination and would
+		// prefix entries with an extra folder, which also breaks denylist checks.
+		filesMap[absolutePath] = strings.TrimRight(filepath.ToSlash(file), "/")
 	}
 
 	files, err := archives.FilesFromDisk(ctx, nil, filesMap)

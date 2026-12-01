@@ -36,7 +36,7 @@ func TestAbortLogsPathWithoutQuery(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	h := &captureHandler{}
 	prev := log.Log
-	log.SetHandler(h)
+	log.Log = &log.Logger{Handler: h, Level: log.DebugLevel}
 	t.Cleanup(func() { log.Log = prev })
 
 	w := httptest.NewRecorder()
