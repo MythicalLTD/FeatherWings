@@ -102,7 +102,7 @@ func isNetTimeout(err error) bool {
 }
 
 // A socket that does not authenticate is closed once the authentication timeout
-// passes.
+// passes, even if a write to the client is blocked.
 func TestUnauthenticatedSocketIsClosedAfterTimeout(t *testing.T) {
 	previous := websocketAuthenticationTimeout
 	websocketAuthenticationTimeout = 300 * time.Millisecond
@@ -114,19 +114,11 @@ func TestUnauthenticatedSocketIsClosedAfterTimeout(t *testing.T) {
 	serverSide := <-listener.accepted
 	t.Cleanup(func() { _ = serverSide.Close() })
 
-	// Ten messages pass the per-connection limiter. Each is answered with a JWT
-	// error, and the per-event limiter adds one throttling notice.
-	for i := 0; i < 10; i++ {
-		require.NoError(t, conn.WriteJSON(websocket.Message{Event: websocket.SendStatsEvent}))
-	}
-	require.NoError(t, conn.SetReadDeadline(time.Now().Add(2*time.Second)))
-	for i := 0; i < 5; i++ {
-		var m websocket.Message
-		require.NoError(t, conn.ReadJSON(&m), "reply %d", i)
-	}
-
-	// Block writes to the client, then send one more message, which is answered
-	// with a throttling notice.
+	// Block server-to-client writes, then send a message so the reply is stuck
+	// in unsafeSendJson. The authentication timeout must still close the socket.
+	// Sending a batch of messages first and only reading some of the replies is
+	// racy: the event limiter can allow more than the expected number of JWT
+	// errors, and a leftover reply makes this read succeed immediately.
 	serverSide.blocked.Store(true)
 	require.NoError(t, conn.WriteJSON(websocket.Message{Event: websocket.SendStatsEvent}))
 
