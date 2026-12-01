@@ -24,10 +24,15 @@ type blockingConn struct {
 	blocked   atomic.Bool
 	closeOnce sync.Once
 	closed    chan struct{}
+	writing   chan struct{}
 }
 
 func (c *blockingConn) Write(p []byte) (int, error) {
 	if c.blocked.Load() {
+		select {
+		case c.writing <- struct{}{}:
+		default:
+		}
 		<-c.closed
 		return 0, net.ErrClosed
 	}
@@ -49,7 +54,7 @@ func (l *blockingListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	sc := &blockingConn{Conn: conn, closed: make(chan struct{})}
+	sc := &blockingConn{Conn: conn, closed: make(chan struct{}), writing: make(chan struct{}, 1)}
 	l.accepted <- sc
 	return sc, nil
 }
@@ -109,6 +114,7 @@ func TestUnauthenticatedSocketIsClosedAfterTimeout(t *testing.T) {
 	t.Cleanup(func() { websocketAuthenticationTimeout = previous })
 
 	url, listener, _ := startBlockingWebsocketServer(t)
+	started := time.Now()
 	conn, err := dialWebsocket(t, url)
 	require.NoError(t, err)
 	serverSide := <-listener.accepted
@@ -121,11 +127,17 @@ func TestUnauthenticatedSocketIsClosedAfterTimeout(t *testing.T) {
 	// errors, and a leftover reply makes this read succeed immediately.
 	serverSide.blocked.Store(true)
 	require.NoError(t, conn.WriteJSON(websocket.Message{Event: websocket.SendStatsEvent}))
+	select {
+	case <-serverSide.writing:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected the server reply write to block")
+	}
 
 	require.NoError(t, conn.SetReadDeadline(time.Now().Add(3*time.Second)))
 	_, _, err = conn.ReadMessage()
 	require.Error(t, err)
 	require.False(t, isNetTimeout(err), "expected the socket to be closed after the authentication timeout: %v", err)
+	require.GreaterOrEqual(t, time.Since(started), websocketAuthenticationTimeout, "socket closed before the authentication timeout")
 }
 
 // Only one write to a socket may be in progress at a time, including the
