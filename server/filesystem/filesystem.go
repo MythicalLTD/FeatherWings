@@ -5,6 +5,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -835,6 +836,19 @@ func (fs *Filesystem) ListDirectory(p string, includeDirectorySizes bool) ([]Sta
 			return 1
 		}
 	})
+
+	// Names on the denylist are not shown.
+	visible := make([]Stat, 0, len(out))
+	for _, st := range out {
+		item := path.Join(p, st.Name())
+		if st.IsDir() {
+			item += "/"
+		}
+		if fs.IsIgnored(item) == nil {
+			visible = append(visible, st)
+		}
+	}
+	out = visible
 
 	if includeDirectorySizes {
 		fs.attachDirectorySizes(&out, p)

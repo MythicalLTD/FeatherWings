@@ -439,7 +439,17 @@ func (h *Handler) Filelist(request *sftp.Request) (sftp.ListerAt, error) {
 			h.logger.WithField("source", request.Filepath).WithField("error", err).Error("error while listing directory")
 			return nil, sftp.ErrSSHFxFailure
 		}
-		return ListerAt(entries), nil
+		visible := entries[:0:0]
+		for _, e := range entries {
+			item := filepath.Join(request.Filepath, e.Name())
+			if e.IsDir() {
+				item += "/"
+			}
+			if h.fs.IsIgnored(item) == nil {
+				visible = append(visible, e)
+			}
+		}
+		return ListerAt(visible), nil
 	case "Stat":
 		st, err := h.fs.Stat(request.Filepath)
 		if err != nil {

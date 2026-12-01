@@ -137,7 +137,7 @@ func postTransfers(c *gin.Context) {
 		return
 	}
 
-	if !token.HasScope(tokens.ServerTransfer) {
+	if !token.HasScope(tokens.ServerTransfer) || token.Denylisted() {
 		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "Forbidden."})
 		return
 	}

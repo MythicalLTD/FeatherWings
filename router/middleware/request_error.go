@@ -11,9 +11,9 @@ import (
 	"github.com/apex/log"
 	"github.com/gin-gonic/gin"
 
+	"github.com/mythicalltd/featherwings/internal/ufs"
 	"github.com/mythicalltd/featherwings/server"
 	"github.com/mythicalltd/featherwings/server/filesystem"
-	"github.com/mythicalltd/featherwings/internal/ufs"
 )
 
 // RequestError is a custom error type returned when something goes wrong with
@@ -53,8 +53,8 @@ func (re *RequestError) Abort(c *gin.Context, status int) {
 	reqId := c.Writer.Header().Get("X-Request-Id")
 
 	// Generate the base logger instance, attaching the unique request ID and
-	// the URL that was requested.
-	event := log.WithField("request_id", reqId).WithField("url", c.Request.URL.String())
+	// the path that was requested (without the query string).
+	event := log.WithField("request_id", reqId).WithField("url", c.Request.URL.Path)
 	// If there is a server present in the gin.Context stack go ahead and pull it
 	// and attach that server UUID to the logs as well so that we can see what specific
 	// server triggered this error.

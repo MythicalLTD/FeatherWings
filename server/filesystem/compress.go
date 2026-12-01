@@ -111,6 +111,22 @@ func (fs *Filesystem) CompressFiles(ctx context.Context, dir string, name string
 		return nil, "", err
 	}
 
+	// Skip denylisted files inside selected folders, not only the top-level paths.
+	kept := files[:0]
+	for _, file := range files {
+		check := path.Join(dir, file.NameInArchive)
+		if file.IsDir() {
+			check += "/"
+		}
+		if fs.IsIgnored(check) == nil {
+			kept = append(kept, file)
+		}
+	}
+	files = kept
+	if len(files) == 0 {
+		return nil, "", fmt.Errorf("no valid files to compress")
+	}
+
 	// Never write into an existing file, such as an archive created by another
 	// request within the same second.
 	f, err := fs.unixFS.OpenFile(destPath, ufs.O_WRONLY|ufs.O_CREATE|ufs.O_EXCL, 0o644)
@@ -182,6 +198,11 @@ func (fs *Filesystem) openArchiveFS(ctx context.Context, archivePath string) (_ 
 	}
 	cleanup = func() { _ = f.Close() }
 
+	if isLzip(f) {
+		cleanup()
+		return nil, func() {}, newFilesystemError(ErrCodeUnknownArchive, archives.NoMatch)
+	}
+
 	format, _, err := archives.Identify(ctx, filepath.Base(archivePath), f)
 	if err != nil && !errors.Is(err, archives.NoMatch) {
 		cleanup()
@@ -233,6 +254,13 @@ func (fs *Filesystem) openArchiveFS(ctx context.Context, archivePath string) (_ 
 // which matches the longest path that can be created on Linux.
 const maxArchiveEntryNameLength = 4096
 
+// isLzip reports whether the file starts with the lzip magic number.
+func isLzip(r io.ReaderAt) bool {
+	var magic [4]byte
+	n, _ := r.ReadAt(magic[:], 0)
+	return n == len(magic) && string(magic[:]) == "LZIP"
+}
+
 // SpaceAvailableForDecompression looks through a given archive and determines
 // if decompressing it would put the server over its allocated disk space limit.
 //
@@ -250,6 +278,10 @@ func (fs *Filesystem) SpaceAvailableForDecompression(ctx context.Context, dir st
 		return err
 	}
 	defer f.Close()
+
+	if isLzip(f) {
+		return newFilesystemError(ErrCodeUnknownArchive, archives.NoMatch)
+	}
 
 	format, _, err := archives.Identify(ctx, filepath.Base(file), f)
 	if err != nil && !errors.Is(err, archives.NoMatch) {
@@ -326,6 +358,10 @@ func (fs *Filesystem) DecompressFile(ctx context.Context, dir string, file strin
 		return err
 	}
 	defer f.Close()
+
+	if isLzip(f) {
+		return newFilesystemError(ErrCodeUnknownArchive, archives.NoMatch)
+	}
 
 	// Identify the type of archive we are dealing with.
 	format, input, err := archives.Identify(ctx, filepath.Base(file), f)
