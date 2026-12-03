@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,11 +23,15 @@ type fakeRemoteEntry struct {
 	name    string
 	content string
 	dir     bool
+	link    bool
 }
 
 func (e fakeRemoteEntry) Name() string { return e.name }
 func (e fakeRemoteEntry) Size() int64  { return int64(len(e.content)) }
 func (e fakeRemoteEntry) Mode() os.FileMode {
+	if e.link {
+		return os.ModeSymlink | 0o777
+	}
 	if e.dir {
 		return os.ModeDir | 0o755
 	}
@@ -52,11 +57,18 @@ func (l fakeLister) ListAt(out []os.FileInfo, off int64) (int, error) {
 // fakeRemote is an SFTP server that lists whatever names it is given, like a
 // remote server that cannot be trusted would.
 type fakeRemote struct {
-	dirs  map[string][]fakeRemoteEntry
-	files map[string]string
+	dirs    map[string][]fakeRemoteEntry
+	files   map[string]string
+	statErr map[string]error
+
+	mu    sync.Mutex
+	reads []string
 }
 
 func (f *fakeRemote) Fileread(r *sftp.Request) (io.ReaderAt, error) {
+	f.mu.Lock()
+	f.reads = append(f.reads, r.Filepath)
+	f.mu.Unlock()
 	c, ok := f.files[r.Filepath]
 	if !ok {
 		return nil, os.ErrNotExist
@@ -80,6 +92,9 @@ func (f *fakeRemote) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 		}
 		return out, nil
 	default:
+		if err, ok := f.statErr[r.Filepath]; ok {
+			return nil, err
+		}
 		if c, ok := f.files[r.Filepath]; ok {
 			return fakeLister{fakeRemoteEntry{name: path.Base(r.Filepath), content: c}}, nil
 		}
@@ -112,7 +127,7 @@ func newFakeRemoteClient(t *testing.T, remote *fakeRemote) *sftp.Client {
 	return c
 }
 
-func newImportTestServer(t *testing.T, diskLimit int64) (*Server, string) {
+func newImportTestServer(t *testing.T, diskLimit int64, denylist ...string) (*Server, string) {
 	t.Helper()
 	cfg, err := config.NewAtPath(filepath.Join(t.TempDir(), "config.yml"))
 	require.NoError(t, err)
@@ -123,7 +138,7 @@ func newImportTestServer(t *testing.T, diskLimit int64) (*Server, string) {
 
 	root := filepath.Join(t.TempDir(), "server")
 	require.NoError(t, os.Mkdir(root, 0o755))
-	fs, err := filesystem.New(root, diskLimit, nil)
+	fs, err := filesystem.New(root, diskLimit, denylist)
 	require.NoError(t, err)
 
 	s, err := New(nil)
@@ -238,4 +253,52 @@ func TestValidImportName(t *testing.T) {
 	for _, name := range []string{"", ".", "..", "a/b", `a\b`, "a\x00b"} {
 		require.False(t, validImportName(name), name)
 	}
+}
+
+func TestImportSftpDoesNotReadDenylistedFiles(t *testing.T) {
+	s, root := newImportTestServer(t, 0, "*.secret")
+	remote := &fakeRemote{
+		dirs:  map[string][]fakeRemoteEntry{"/src": {{name: "a.secret", content: "x"}, {name: "a.txt", content: "hello"}}},
+		files: map[string]string{"/src/a.txt": "hello"},
+	}
+
+	require.NoError(t, importSftpForTest(t, s, remote, "/"))
+
+	require.Equal(t, []string{"/src/a.txt"}, remote.reads)
+	require.FileExists(t, filepath.Join(root, "src", "a.txt"))
+	require.NoFileExists(t, filepath.Join(root, "src", "a.secret"))
+}
+
+func TestImportSftpSymlinks(t *testing.T) {
+	t.Run("a link to a file is copied", func(t *testing.T) {
+		s, root := newImportTestServer(t, 0)
+		remote := &fakeRemote{
+			dirs:  map[string][]fakeRemoteEntry{"/src": {{name: "link", link: true}}},
+			files: map[string]string{"/src/link": "target"},
+		}
+		require.NoError(t, importSftpForTest(t, s, remote, "/"))
+		b, err := os.ReadFile(filepath.Join(root, "src", "link"))
+		require.NoError(t, err)
+		require.Equal(t, "target", string(b))
+	})
+
+	t.Run("a link that points nowhere is skipped", func(t *testing.T) {
+		s, _ := newImportTestServer(t, 0)
+		remote := &fakeRemote{
+			dirs:    map[string][]fakeRemoteEntry{"/src": {{name: "dangling", link: true}}},
+			statErr: map[string]error{"/src/dangling": os.ErrNotExist},
+		}
+		require.NoError(t, importSftpForTest(t, s, remote, "/"))
+	})
+
+	t.Run("an error inspecting a link stops the import", func(t *testing.T) {
+		s, _ := newImportTestServer(t, 0)
+		remote := &fakeRemote{
+			dirs:    map[string][]fakeRemoteEntry{"/src": {{name: "private", link: true}}},
+			statErr: map[string]error{"/src/private": os.ErrPermission},
+		}
+		err := importSftpForTest(t, s, remote, "/")
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "unable to inspect remote file")
+	})
 }

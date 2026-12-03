@@ -9,6 +9,10 @@
   - Command suggestions and collaborative editing events check the permissions of the token validated for that message.
   - The built-in FastDL HTTP server has header read and idle timeouts.
   - `Proc()` returns the resource usage values without copying their lock.
+- MOTD listener, import and collaborative editing follow-up by @nayskutzu:
+  - The Java MOTD listener sends one status response per connection and also ends the connection at the end of its lifetime while waiting to answer. Writes and the configured delays are limited to that lifetime.
+  - Imports skip files on the denylist before they are read from the remote server. An error while inspecting a remote symlink stops the import instead of leaving the file out; a symlink that points nowhere is still skipped.
+  - The activity for a collaborative editing save names the user of the token that authorized the save.
 
 ## v1.5.3
 

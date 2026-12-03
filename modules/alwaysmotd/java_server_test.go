@@ -114,3 +114,71 @@ func TestJavaMotdAnswersStatusRequest(t *testing.T) {
 	_ = client.Close()
 	waitDone(t, done)
 }
+
+func TestJavaMotdStopsAtTheEndOfTheConnectionLifetime(t *testing.T) {
+	prev := javaConnectionLifetime
+	javaConnectionLifetime = 100 * time.Millisecond
+	t.Cleanup(func() { javaConnectionLifetime = prev })
+
+	s := NewMotdServer(0, &StateConfig{Version: "1.21", Description: "offline"}, &JavaConfig{StatusResponseDelay: 200}, "")
+	client, done := serve(t, s)
+
+	handshake := createPacket(0x00, append(append(append(writeVarInt(767), writeString("localhost")...), 0x63, 0xdd), 0x01))
+	data := append([]byte{}, handshake...)
+	for i := 0; i < 64; i++ {
+		data = append(data, createPacket(0x00, nil)...)
+	}
+	go func() { _, _ = client.Write(data) }()
+
+	received := make(chan []byte, 1)
+	go func() {
+		b, _ := io.ReadAll(client)
+		received <- b
+	}()
+
+	start := time.Now()
+	waitDone(t, done)
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("connection stayed open for %s", d)
+	}
+	_ = client.Close()
+	// At most one status response is sent on a connection.
+	b := <-received
+	if len(b) > 0 {
+		length, n, ok := readVarInt(b, 0)
+		if !ok || len(b) != n+int(length) {
+			t.Fatalf("expected at most one status response, got %d bytes", len(b))
+		}
+	}
+}
+
+func TestJavaMotdSendsOneStatusResponsePerConnection(t *testing.T) {
+	client, done := serve(t, newTestMotdServer())
+
+	handshake := createPacket(0x00, append(append(append(writeVarInt(767), writeString("localhost")...), 0x63, 0xdd), 0x01))
+	data := append([]byte{}, handshake...)
+	for i := 0; i < 8; i++ {
+		data = append(data, createPacket(0x00, nil)...)
+	}
+	ping := createPacket(0x01, []byte{1, 2, 3, 4, 5, 6, 7, 8})
+	data = append(data, ping...)
+	go func() { _, _ = client.Write(data) }()
+
+	_ = client.SetReadDeadline(time.Now().Add(5 * time.Second))
+	b, _ := io.ReadAll(client)
+	waitDone(t, done)
+
+	packets := 0
+	for len(b) > 0 {
+		length, n, ok := readVarInt(b, 0)
+		if !ok || len(b) < n+int(length) {
+			t.Fatalf("truncated response")
+		}
+		b = b[n+int(length):]
+		packets++
+	}
+	// One status response and the ping answer.
+	if packets != 2 {
+		t.Fatalf("expected 2 packets, got %d", packets)
+	}
+}
