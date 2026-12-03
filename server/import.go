@@ -188,12 +188,23 @@ func (t importTarget) mkdir(parts ...string) error {
 	return t.fs.CreateDirectory(path.Base(p), path.Dir(p))
 }
 
+// allowed reports whether the file at the given parts below the destination
+// folder may be written, which is false for files on the denylist. It is
+// checked before the remote file is read, so denied files are never read.
+func (t importTarget) allowed(parts ...string) bool {
+	p := t.path(parts...)
+	if err := t.fs.IsIgnored(p); err != nil {
+		log.WithField("path", p).Debug("server/import: skipping file on the denylist")
+		return false
+	}
+	return true
+}
+
 // write writes the contents of r to the file at the given parts below the
 // destination folder. Files on the denylist are skipped.
 func (t importTarget) write(r io.Reader, parts ...string) error {
 	p := t.path(parts...)
-	if err := t.fs.IsIgnored(p); err != nil {
-		log.WithField("path", p).Debug("server/import: skipping file on the denylist")
+	if !t.allowed(parts...) {
 		return nil
 	}
 	_, err := t.fs.WriteFrom(p, r)
@@ -341,10 +352,21 @@ func importSftpDirectory(target importTarget, sc *sftp.Client, dir string) error
 			// Copy the file a remote symlink points to, but never follow a
 			// symlink to a folder, which could loop.
 			st, err := sc.Stat(dir + name)
-			if err != nil || !st.Mode().IsRegular() {
+			if err != nil {
+				// A link that points nowhere is skipped, anything else stops
+				// the import rather than leaving files out silently.
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				return errors.Wrapf(err, "server/import: unable to inspect remote file: %s", dir+name)
+			}
+			if !st.Mode().IsRegular() {
 				continue
 			}
 		} else if !f.Mode().IsRegular() {
+			continue
+		}
+		if !target.allowed(dir, name) {
 			continue
 		}
 		if err := downloadFileFromSftpServer(target, sc, dir, name); err != nil {
@@ -463,6 +485,9 @@ func importFtpDirectory(target importTarget, sc *goftp.Client, srclocation strin
 			if err := importFtpDirectory(target, sc, srclocation, dir+name+"/"); err != nil {
 				return err
 			}
+			continue
+		}
+		if !target.allowed(dir, name) {
 			continue
 		}
 		remotePath := "." + srclocation + "/" + dir + name

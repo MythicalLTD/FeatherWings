@@ -80,7 +80,7 @@ func (h *Handler) handleCollab(m Message, jwt *tokens.WebsocketPayload) error {
 		}
 		err = manager.Save(h.Uuid(), userUUID, path, force, expected)
 		if err == nil {
-			h.server.SaveActivity(h.ra, server.ActivitySftpWrite, models.ActivityMeta{
+			h.server.SaveActivity(h.activity(jwt), server.ActivitySftpWrite, models.ActivityMeta{
 				"file": path,
 			})
 		}
