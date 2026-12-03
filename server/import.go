@@ -2,11 +2,12 @@ package server
 
 import (
 	stderrors "errors"
-	"fmt"
 	"io"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/apex/log"
 	"github.com/mythicalltd/featherwings/environment"
 	"github.com/mythicalltd/featherwings/remote"
+	"github.com/mythicalltd/featherwings/server/filesystem"
 	"github.com/pkg/sftp"
 	"github.com/secsy/goftp"
 	"golang.org/x/crypto/ssh"
@@ -112,10 +114,10 @@ func (s *Server) ImportNew(user string, password string, hote string, port int, 
 
 	if Wipe {
 		s.Log().Info("wiping destination directory before import")
-		if err := os.RemoveAll(cleaned); err != nil {
+		if err := s.wipeImportDestination(cleaned); err != nil {
 			s.Log().WithField("error", err).Warn("failed to remove existing files during wipe")
 		}
-		if err := os.MkdirAll(cleaned, 0o755); err != nil {
+		if err := s.newImportTarget(cleaned).mkdir(); err != nil {
 			return errors.Wrap(err, "server/import: failed to create destination directory")
 		}
 	}
@@ -149,6 +151,89 @@ func (s *Server) ImportNew(user string, password string, hote string, port int, 
 *
 *
  */
+// importTarget writes imported files below the destination folder through the
+// server filesystem, so that they stay inside the server folder even when a
+// path contains a symlink, follow the file denylist, count against the disk
+// limit and are owned by the server user.
+type importTarget struct {
+	fs   *filesystem.Filesystem
+	base string
+}
+
+// newImportTarget returns the target for the destination folder, given as the
+// absolute path returned by safeImportPath.
+func (s *Server) newImportTarget(cleaned string) importTarget {
+	rel, err := filepath.Rel(s.Filesystem().Path(), cleaned)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		// safeImportPath already refused these, never write outside the root.
+		rel = "."
+	}
+	return importTarget{fs: s.Filesystem(), base: path.Clean("/" + filepath.ToSlash(rel))}
+}
+
+// path returns the path below the server root for the given parts below the
+// destination folder.
+func (t importTarget) path(parts ...string) string {
+	return path.Join(append([]string{t.base}, parts...)...)
+}
+
+func (t importTarget) mkdir(parts ...string) error {
+	p := t.path(parts...)
+	if p == "/" {
+		return nil
+	}
+	if err := t.fs.IsIgnored(p + "/"); err != nil {
+		return err
+	}
+	return t.fs.CreateDirectory(path.Base(p), path.Dir(p))
+}
+
+// write writes the contents of r to the file at the given parts below the
+// destination folder. Files on the denylist are skipped.
+func (t importTarget) write(r io.Reader, parts ...string) error {
+	p := t.path(parts...)
+	if err := t.fs.IsIgnored(p); err != nil {
+		log.WithField("path", p).Debug("server/import: skipping file on the denylist")
+		return nil
+	}
+	_, err := t.fs.WriteFrom(p, r)
+	return err
+}
+
+// writeFunc is like write for a source that writes the contents to a writer.
+func (t importTarget) writeFunc(fn func(w io.Writer) error, parts ...string) error {
+	pr, pw := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		err := fn(pw)
+		_ = pw.CloseWithError(err)
+		done <- err
+	}()
+	err := t.write(pr, parts...)
+	// Stop the source if the file could not be written, or was skipped.
+	_ = pr.CloseWithError(io.ErrClosedPipe)
+	if serr := <-done; err == nil && serr != nil && !errors.Is(serr, io.ErrClosedPipe) {
+		err = serr
+	}
+	return err
+}
+
+// validImportName reports whether a name returned by the remote server can be
+// used as a single path element.
+func validImportName(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\\\x00")
+}
+
+// wipeImportDestination removes the contents of the destination folder, given
+// as the absolute path returned by safeImportPath.
+func (s *Server) wipeImportDestination(cleaned string) error {
+	t := s.newImportTarget(cleaned)
+	if t.base == "/" {
+		return s.Filesystem().TruncateRootDirectory()
+	}
+	return s.Filesystem().Delete(t.base)
+}
+
 // Internal import function used to simplify reporting back to the Panel.
 func (s *Server) internalImport(user string, password string, hote string, port int, srclocation string, dstlocation string) error {
 
@@ -203,11 +288,12 @@ func (s *Server) ServerImporter(user string, password string, hote string, port 
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(cleaned, 0o755); err != nil {
+	target := s.newImportTarget(cleaned)
+	if err := target.mkdir(); err != nil {
 		return errors.Wrap(err, "server/import: failed to create destination directory")
 	}
 
-	addr := fmt.Sprintf("%s:%d", hote, port)
+	addr := net.JoinHostPort(hote, strconv.Itoa(port))
 	s.Log().WithField("address", addr).Info("connecting to SFTP server")
 
 	// Connect to server
@@ -223,33 +309,13 @@ func (s *Server) ServerImporter(user string, password string, hote string, port 
 	}
 	defer sc.Close()
 
-	files, err := sc.ReadDir(srclocation)
-	if err != nil {
-		return errors.Wrapf(err, "server/import: unable to list remote directory: %s", srclocation)
-	}
-
-	for _, f := range files {
-		name := f.Name()
-
-		if f.IsDir() {
-			// Create directory and recursively import its contents
-			dirPath := filepath.Join(cleaned, srclocation, name)
-			if err := os.MkdirAll(dirPath, 0o755); err != nil {
-				return errors.Wrapf(err, "server/import: failed to create directory: %s", dirPath)
-			}
-			if err := isdir(srclocation+name+"/", sc, cleaned, srclocation, dstlocation); err != nil {
-				return err
-			}
-		} else {
-			if err := downloadfilesfromsftpserver(name, sc, cleaned, srclocation); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return importSftpDirectory(target, sc, srclocation)
 }
 
-func isdir(dir string, sc *sftp.Client, cleaned string, srclocation string, dstlocation string) error {
+// importSftpDirectory copies the remote folder dir, which ends with a slash,
+// and everything below it. Files are written to the same path below the
+// destination, which includes the source location.
+func importSftpDirectory(target importTarget, sc *sftp.Client, dir string) error {
 	files, err := sc.ReadDir(dir)
 	if err != nil {
 		return errors.Wrapf(err, "server/import: unable to list remote directory: %s", dir)
@@ -257,58 +323,51 @@ func isdir(dir string, sc *sftp.Client, cleaned string, srclocation string, dstl
 
 	for _, f := range files {
 		name := f.Name()
+		if !validImportName(name) {
+			return errors.Errorf("server/import: remote directory %s contains an invalid name: %q", dir, name)
+		}
 
 		if f.IsDir() {
 			// Create directory and recursively process its contents
-			dirPath := filepath.Join(cleaned, dir, name)
-			if err := os.MkdirAll(dirPath, 0o755); err != nil {
-				return errors.Wrapf(err, "server/import: failed to create directory: %s", dirPath)
+			if err := target.mkdir(dir, name); err != nil {
+				return errors.Wrapf(err, "server/import: failed to create directory: %s", path.Join(dir, name))
 			}
-			if err := isdir(dir+name+"/", sc, cleaned, srclocation, dstlocation); err != nil {
+			if err := importSftpDirectory(target, sc, dir+name+"/"); err != nil {
 				return err
 			}
-		} else {
-			// Ensure parent directory exists
-			parentDir := filepath.Join(cleaned, dir)
-			if err := os.MkdirAll(parentDir, 0o755); err != nil {
-				return errors.Wrapf(err, "server/import: failed to create parent directory: %s", parentDir)
+			continue
+		}
+		if f.Mode()&os.ModeSymlink != 0 {
+			// Copy the file a remote symlink points to, but never follow a
+			// symlink to a folder, which could loop.
+			st, err := sc.Stat(dir + name)
+			if err != nil || !st.Mode().IsRegular() {
+				continue
 			}
-			if err := downloadfilesfromsftpserver(name, sc, cleaned, dir); err != nil {
-				return err
-			}
+		} else if !f.Mode().IsRegular() {
+			continue
+		}
+		if err := downloadFileFromSftpServer(target, sc, dir, name); err != nil {
+			return err
 		}
 	}
 	return nil
 }
-func downloadfilesfromsftpserver(name string, sc *sftp.Client, folder string, srcfolder string) error {
-	remotePath := srcfolder + name
+
+func downloadFileFromSftpServer(target importTarget, sc *sftp.Client, dir string, name string) error {
+	remotePath := dir + name
 	srcFile, err := sc.OpenFile(remotePath, os.O_RDONLY)
 	if err != nil {
 		return errors.Wrapf(err, "server/import: unable to open remote file: %s", remotePath)
 	}
 	defer srcFile.Close()
 
-	// Clean up the local file path
-	localPath := filepath.Join(folder, srcfolder, name)
-	localPath = filepath.Clean(localPath)
-
-	// Ensure parent directory exists
-	if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
-		return errors.Wrapf(err, "server/import: failed to create parent directory for: %s", localPath)
-	}
-
-	dstFile, err := os.Create(localPath)
-	if err != nil {
-		return errors.Wrapf(err, "server/import: unable to create local file: %s", localPath)
-	}
-	defer dstFile.Close()
-
-	_, err = io.Copy(dstFile, srcFile)
-	if err != nil {
+	if err := target.write(srcFile, dir, name); err != nil {
 		return errors.Wrapf(err, "server/import: unable to download remote file: %s", remotePath)
 	}
 	return nil
 }
+
 func (s *Server) SyncImportState(successful bool, errorMessage string) error {
 	status := remote.ImportStatusRequest{
 		Successful: successful,
@@ -359,11 +418,12 @@ func (s *Server) ServerImporterFtp(user string, password string, hote string, po
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(cleaned, 0o755); err != nil {
+	target := s.newImportTarget(cleaned)
+	if err := target.mkdir(); err != nil {
 		return errors.Wrap(err, "server/import: failed to create destination directory")
 	}
 
-	addr := fmt.Sprintf("%s:%d", hote, port)
+	addr := net.JoinHostPort(hote, strconv.Itoa(port))
 	s.Log().WithField("address", addr).Info("connecting to FTP server")
 
 	// Connect to server
@@ -373,34 +433,17 @@ func (s *Server) ServerImporterFtp(user string, password string, hote string, po
 	}
 	defer sc.Close()
 
-	files, err := sc.ReadDir("." + srclocation)
-	if err != nil {
-		return errors.Wrapf(err, "server/import: unable to list remote FTP directory: %s", srclocation)
-	}
-
-	for _, f := range files {
-		name := f.Name()
-
-		if f.IsDir() {
-			// Create directory and recursively import its contents
-			dirPath := filepath.Join(cleaned, name)
-			if err := os.MkdirAll(dirPath, 0o755); err != nil {
-				return errors.Wrapf(err, "server/import: failed to create directory: %s", dirPath)
-			}
-			if err := isdirFtp(name+"/", sc, cleaned, srclocation, dstlocation); err != nil {
-				return err
-			}
-		} else {
-			if err := downloadfilesfromftpserver(name, sc, cleaned, "", srclocation, dstlocation); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return importFtpDirectory(target, sc, srclocation, "")
 }
 
-func isdirFtp(dir string, sc *goftp.Client, cleaned string, srclocation string, dstlocation string) error {
-	remoteDir := "./" + srclocation + "/" + dir
+// importFtpDirectory copies the remote folder dir, relative to srclocation and
+// either empty or ending with a slash, and everything below it. Files are
+// written to the same path below the destination.
+func importFtpDirectory(target importTarget, sc *goftp.Client, srclocation string, dir string) error {
+	remoteDir := "." + srclocation
+	if dir != "" {
+		remoteDir = "./" + srclocation + "/" + dir
+	}
 	files, err := sc.ReadDir(remoteDir)
 	if err != nil {
 		return errors.Wrapf(err, "server/import: unable to list remote FTP directory: %s", remoteDir)
@@ -408,49 +451,24 @@ func isdirFtp(dir string, sc *goftp.Client, cleaned string, srclocation string, 
 
 	for _, f := range files {
 		name := f.Name()
+		if !validImportName(name) {
+			return errors.Errorf("server/import: remote directory %s contains an invalid name: %q", remoteDir, name)
+		}
 
 		if f.IsDir() {
 			// Create directory and recursively process its contents
-			dirPath := filepath.Join(cleaned, dir, name)
-			if err := os.MkdirAll(dirPath, 0o755); err != nil {
-				return errors.Wrapf(err, "server/import: failed to create directory: %s", dirPath)
+			if err := target.mkdir(dir, name); err != nil {
+				return errors.Wrapf(err, "server/import: failed to create directory: %s", path.Join(dir, name))
 			}
-			if err := isdirFtp(dir+name+"/", sc, cleaned, srclocation, dstlocation); err != nil {
+			if err := importFtpDirectory(target, sc, srclocation, dir+name+"/"); err != nil {
 				return err
 			}
-		} else {
-			// Ensure parent directory exists
-			parentDir := filepath.Join(cleaned, dir)
-			if err := os.MkdirAll(parentDir, 0o755); err != nil {
-				return errors.Wrapf(err, "server/import: failed to create parent directory: %s", parentDir)
-			}
-			if err := downloadfilesfromftpserver(name, sc, cleaned, dir, srclocation, dstlocation); err != nil {
-				return err
-			}
+			continue
 		}
-	}
-	return nil
-}
-func downloadfilesfromftpserver(name string, sc *goftp.Client, folder string, srcfolder string, srclocation string, dstlocation string) error {
-	// Construct local file path
-	localPath := filepath.Join(folder, srcfolder, name)
-	localPath = filepath.Clean(localPath)
-
-	// Ensure parent directory exists
-	if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
-		return errors.Wrapf(err, "server/import: failed to create parent directory for: %s", localPath)
-	}
-
-	dstFile, err := os.Create(localPath)
-	if err != nil {
-		return errors.Wrapf(err, "server/import: unable to create local file: %s", localPath)
-	}
-	defer dstFile.Close()
-
-	// Construct remote file path
-	remotePath := "." + srclocation + "/" + srcfolder + name
-	if err := sc.Retrieve(remotePath, dstFile); err != nil {
-		return errors.Wrapf(err, "server/import: unable to download remote file: %s", remotePath)
+		remotePath := "." + srclocation + "/" + dir + name
+		if err := target.writeFunc(func(w io.Writer) error { return sc.Retrieve(remotePath, w) }, dir, name); err != nil {
+			return errors.Wrapf(err, "server/import: unable to download remote file: %s", remotePath)
+		}
 	}
 	return nil
 }

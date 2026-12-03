@@ -11,6 +11,7 @@ import (
 	"github.com/mholt/archives"
 
 	"github.com/mythicalltd/featherwings/internal/ufs"
+	"github.com/mythicalltd/featherwings/server/filesystem/archiverext"
 )
 
 // MaxArchiveExtractFiles is the maximum number of files that can be extracted in one request.
@@ -153,6 +154,9 @@ func (fs *Filesystem) ExtractArchiveMembers(ctx context.Context, root, archiveFi
 
 	toWrite, err := expandArchiveEntriesToFiles(fsys, entries)
 	if err != nil {
+		if errors.Is(err, archiverext.ErrArchiveTooComplex) {
+			return newFilesystemError(ErrCodeUnknownArchive, err)
+		}
 		return err
 	}
 

@@ -1,6 +1,7 @@
 package archiverext
 
 import (
+	"errors"
 	"io"
 	"io/fs"
 	"path"
@@ -12,6 +13,20 @@ import (
 	"github.com/klauspost/compress/zip"
 )
 
+const (
+	// maxEntryNameLength is the longest entry name that is accepted, which
+	// matches the longest path that can be created on Linux.
+	maxEntryNameLength = 4096
+	// maxIndexWork is the most bytes of folder names that are hashed while
+	// building the folder index of one archive. Folders shared by many entries
+	// are only indexed once, so regular archives stay far below this.
+	maxIndexWork = 256 << 20
+)
+
+// ErrArchiveTooComplex is returned for an archive whose entry names are too
+// long or too deeply nested to be browsed.
+var ErrArchiveTooComplex = errors.New("archive: entries are too long or too deeply nested to be read")
+
 // ZipFS is a read-only fs.FS over a zip archive that tolerates duplicate entry
 // names. When the same path appears more than once (common in shaded jars and
 // mod packs), the last occurrence wins. The standard zip.Reader fs.FS interface
@@ -20,6 +35,7 @@ type ZipFS struct {
 	r *zip.Reader
 
 	once     sync.Once
+	err      error
 	files    map[string]*zip.File // cleaned path -> file (last wins)
 	children map[string][]string  // directory path -> sorted child basenames
 }
@@ -34,7 +50,12 @@ func (z *ZipFS) build() {
 		z.files = make(map[string]*zip.File)
 		childSet := make(map[string]map[string]struct{})
 
+		work := 0
 		for _, f := range z.r.File {
+			if len(f.Name) > maxEntryNameLength {
+				z.fail()
+				return
+			}
 			name := cleanZipName(f.Name)
 			if name == "" {
 				continue
@@ -45,11 +66,14 @@ func (z *ZipFS) build() {
 				if childSet[name] == nil {
 					childSet[name] = make(map[string]struct{})
 				}
-				ensureParents(childSet, name)
-				continue
+			} else {
+				z.files[name] = f
 			}
-			z.files[name] = f
-			ensureParents(childSet, name)
+			work += ensureParents(childSet, name)
+			if work > maxIndexWork {
+				z.fail()
+				return
+			}
 		}
 
 		z.children = make(map[string][]string, len(childSet))
@@ -62,6 +86,13 @@ func (z *ZipFS) build() {
 			z.children[dir] = names
 		}
 	})
+}
+
+// fail drops the partial index and records that the archive cannot be read.
+func (z *ZipFS) fail() {
+	z.err = ErrArchiveTooComplex
+	z.files = nil
+	z.children = nil
 }
 
 func cleanZipName(name string) string {
@@ -77,21 +108,30 @@ func cleanZipName(name string) string {
 	return name
 }
 
-func ensureParents(childSet map[string]map[string]struct{}, name string) {
+// ensureParents adds name and all of its parent folders to the index. It stops
+// at the first folder that already lists its child, since every folder above
+// it was added at the same time. It returns the number of name bytes it
+// hashed, which is used to bound the work done for one archive.
+func ensureParents(childSet map[string]map[string]struct{}, name string) int {
+	work := 0
 	for {
-		dir := path.Dir(name)
-		base := path.Base(name)
+		dir, base := ".", name
+		if i := strings.LastIndexByte(name, '/'); i >= 0 {
+			dir, base = name[:i], name[i+1:]
+		}
+		work += len(name)
+		set := childSet[dir]
+		if set == nil {
+			set = make(map[string]struct{})
+			childSet[dir] = set
+		}
+		if _, ok := set[base]; ok {
+			return work
+		}
+		set[base] = struct{}{}
 		if dir == "." {
-			if childSet["."] == nil {
-				childSet["."] = make(map[string]struct{})
-			}
-			childSet["."][base] = struct{}{}
-			return
+			return work
 		}
-		if childSet[dir] == nil {
-			childSet[dir] = make(map[string]struct{})
-		}
-		childSet[dir][base] = struct{}{}
 		name = dir
 	}
 }
@@ -99,6 +139,9 @@ func ensureParents(childSet map[string]map[string]struct{}, name string) {
 // Open implements fs.FS.
 func (z *ZipFS) Open(name string) (fs.File, error) {
 	z.build()
+	if z.err != nil {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: z.err}
+	}
 	if !fs.ValidPath(name) {
 		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrInvalid}
 	}
@@ -125,6 +168,9 @@ func (z *ZipFS) Open(name string) (fs.File, error) {
 // ReadDir implements fs.ReadDirFS.
 func (z *ZipFS) ReadDir(name string) ([]fs.DirEntry, error) {
 	z.build()
+	if z.err != nil {
+		return nil, &fs.PathError{Op: "readdir", Path: name, Err: z.err}
+	}
 	if !fs.ValidPath(name) {
 		return nil, &fs.PathError{Op: "readdir", Path: name, Err: fs.ErrInvalid}
 	}
