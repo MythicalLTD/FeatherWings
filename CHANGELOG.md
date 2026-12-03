@@ -22,7 +22,7 @@
   - The Java MOTD listener sends one status response per connection and also ends the connection at the end of its lifetime while waiting to answer. Writes and the configured delays are limited to that lifetime.
   - Imports skip files on the denylist before they are read from the remote server. An error while inspecting a remote symlink stops the import instead of leaving the file out; a symlink that points nowhere is still skipped.
   - The activity for a collaborative editing save names the user of the token that authorized the save.
-- A PBS backup picked by its snapshot path must match the requested backup by @nayskutzu: when the snapshot has panel notes for a different backup, the lookup answers 404 instead of using it, so deleting or restoring backup X with the snapshot of backup Y of the same server no longer touches Y. Snapshots without notes (older backups) are still found by their path.
+- A PBS backup picked by its snapshot path must match the requested backup by @nayskutzu: when the snapshot has panel notes for a different backup, the lookup answers 404 instead of using it, so deleting or restoring backup X with the snapshot of backup Y of the same server no longer touches Y. Snapshots without notes (older backups) are still found by their path; when the notes cannot be read, the lookup fails instead of guessing.
 
 ## v1.5.3
 

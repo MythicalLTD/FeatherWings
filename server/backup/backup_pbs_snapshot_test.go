@@ -25,7 +25,8 @@ func withFakePBSClient(t *testing.T, list string) {
 		t.Fatal(err)
 	}
 	bin := filepath.Join(dir, "pbs-client")
-	script := "#!/bin/sh\nif [ \"$1 $2\" = \"snapshot list\" ]; then cat '" + listFile + "'; exit 0; fi\necho ''\n"
+	script := "#!/bin/sh\nif [ \"$1 $2\" = \"snapshot list\" ]; then cat '" + listFile + "'; exit 0; fi\n" +
+		"case \"$4\" in *T09:*) echo 'connection refused' >&2; exit 1;; esac\necho '\"\"'\n"
 	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -42,10 +43,12 @@ func TestFindSnapshotByPathRequiresMatchingNotes(t *testing.T) {
 	snapA := "ct/" + testPBSServer + "/2026-12-01T10:00:00Z"
 	snapB := "ct/" + testPBSServer + "/2026-12-02T10:00:00Z"
 	snapLegacy := "ct/" + testPBSServer + "/2026-11-30T10:00:00Z"
+	snapUnreadable := "ct/" + testPBSServer + "/2026-11-29T09:00:00Z"
 	withFakePBSClient(t, `[
 		{"snapshot":"`+snapA+`","size":10,"notes":"`+testPBSBackupA+`"},
 		{"snapshot":"`+snapB+`","size":20,"notes":"`+testPBSBackupB+`"},
-		{"snapshot":"`+snapLegacy+`","size":30}
+		{"snapshot":"`+snapLegacy+`","size":30},
+		{"snapshot":"`+snapUnreadable+`","size":40}
 	]`)
 
 	b := NewPBS(nil, testPBSBackupA, testPBSServer, "")
@@ -59,6 +62,9 @@ func TestFindSnapshotByPathRequiresMatchingNotes(t *testing.T) {
 	}
 	if path, _, err := b.findSnapshotByPath(ctx, snapLegacy, testPBSBackupA); err != nil || path != snapLegacy {
 		t.Fatalf("snapshot without notes should still match by path: got (%q, %v)", path, err)
+	}
+	if _, _, err := b.findSnapshotByPath(ctx, snapUnreadable, testPBSBackupA); err == nil {
+		t.Fatal("a snapshot whose notes cannot be read must not be selected by path")
 	}
 	if _, err := LocatePBSBySnapshot(nil, testPBSBackupA, testPBSServer, snapB); err == nil {
 		t.Fatal("LocatePBSBySnapshot must reject a snapshot of another backup")

@@ -456,10 +456,14 @@ func (b *PBSBackup) findSnapshotByPath(ctx context.Context, snapshot string, pan
 		if note == "" {
 			note = strings.TrimSpace(s.Comment)
 		}
-		if note == "" {
-			if n, nerr := b.getSnapshotNotes(ctx, path); nerr == nil {
-				note = strings.TrimSpace(n)
+		if note == "" && panelUUID != "" {
+			// The notes decide which backup this snapshot belongs to, so a failed read
+			// must not let the path alone select it.
+			n, nerr := b.getSnapshotNotes(ctx, path)
+			if nerr != nil {
+				return "", 0, errors.Wrap(nerr, "backup: failed to read PBS snapshot notes")
 			}
+			note = strings.TrimSpace(n)
 		}
 		if note != "" && panelUUID != "" && note != panelUUID {
 			return "", 0, errors.WithStack(os.ErrNotExist)
