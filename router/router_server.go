@@ -559,8 +559,13 @@ func deleteServer(c *gin.Context) {
 		cleanupServerProxies(serverIP, s.Log())
 	}
 
-	// Remove all server backups unless config setting is specified
-	if config.Get().System.Backups.RemoveBackupsOnServerDelete == true {
+	// Remove all server backups unless config setting is specified, or the panel
+	// asked to keep them so a new server can be created from them later.
+	keepBackups := isTruthyQuery(c.Query("keep_backups"))
+	if keepBackups {
+		c.Header("X-FeatherWings-Backups-Kept", "1")
+	}
+	if config.Get().System.Backups.RemoveBackupsOnServerDelete == true && !keepBackups {
 		if err := s.RemoveAllServerBackups(); err != nil {
 			middleware.CaptureAndAbort(c, err)
 			return
@@ -667,4 +672,13 @@ func deleteAllServerBackups(c *gin.Context) {
 	} else {
 		c.Status(http.StatusNoContent)
 	}
+}
+
+// isTruthyQuery reports whether a query string flag is set to a true value.
+func isTruthyQuery(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
 }

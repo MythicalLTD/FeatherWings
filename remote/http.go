@@ -30,7 +30,7 @@ type Client interface {
 	ResetServersState(ctx context.Context) error
 	SetArchiveStatus(ctx context.Context, uuid string, successful bool) error
 	SetBackupStatus(ctx context.Context, backup string, data BackupRequest) error
-	SendRestorationStatus(ctx context.Context, backup string, successful bool) error
+	SendRestorationStatus(ctx context.Context, backup string, server string, successful bool) error
 	SetInstallationStatus(ctx context.Context, uuid string, data InstallStatusRequest) error
 	SetTransferStatus(ctx context.Context, uuid string, successful bool) error
 	SetImportStatus(ctx context.Context, uuid string, data ImportStatusRequest) error

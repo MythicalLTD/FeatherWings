@@ -119,6 +119,17 @@ func postServerRestoreBackup(c *gin.Context) {
 	if !ok {
 		return
 	}
+	// The server the backup belongs to. It differs from this server when a
+	// backup of another (possibly deleted) server is restored here.
+	sourceID := s.ID()
+	if data.SourceServer != "" {
+		parsed, ok := parseServerUuid(data.SourceServer)
+		if !ok {
+			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "The source_server field must be a valid UUID."})
+			return
+		}
+		sourceID = parsed
+	}
 	remoteAdapter := data.Adapter == backup.S3BackupAdapter || data.Adapter == backup.ResumableBackupAdapter
 	if remoteAdapter && data.DownloadURL == "" {
 		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "The download_url field is required when the backup adapter is set to " + string(data.Adapter) + "."})
@@ -154,7 +165,7 @@ func postServerRestoreBackup(c *gin.Context) {
 	// happen leaves the server's files as they are. If the truncate_directory flag
 	// is set, the files are deleted once the server has stopped.
 	if data.Adapter == backup.LocalBackupAdapter {
-		b, _, err := backup.LocateLocal(client, backupUuid, s.ID())
+		b, _, err := backup.LocateLocal(client, backupUuid, sourceID)
 		if err != nil {
 			middleware.CaptureAndAbort(c, err)
 			return
@@ -175,7 +186,7 @@ func postServerRestoreBackup(c *gin.Context) {
 	}
 
 	if data.Adapter == backup.PBSBackupAdapter {
-		b, err := backup.LocatePBS(client, backupUuid, s.ID())
+		b, err := backup.LocatePBS(client, backupUuid, sourceID)
 		if err != nil {
 			middleware.CaptureAndAbort(c, err)
 			return
@@ -395,6 +406,16 @@ func getServerBackups(c *gin.Context) {
 	c.JSON(http.StatusOK, ServerBackupListResponse{Data: out})
 }
 
+// parseServerUuid returns the canonical form of a server UUID. Server UUIDs are
+// used to build backup paths, so anything that is not a canonical UUID is refused.
+func parseServerUuid(value string) (string, bool) {
+	parsed, err := uuid.Parse(value)
+	if err == nil && len(value) == len(parsed.String()) && parsed.String() == strings.ToLower(value) {
+		return parsed.String(), true
+	}
+	return "", false
+}
+
 func parseBackupUuid(c *gin.Context, value string) (string, bool) {
 	parsed, err := uuid.Parse(value)
 	if err == nil && len(value) == len(parsed.String()) && parsed.String() == strings.ToLower(value) {
@@ -491,4 +512,78 @@ func isSupportedBackupRestoreContentType(value string) bool {
 	default:
 		return false
 	}
+}
+
+// deleteKeptBackup deletes a backup that was kept after its server was deleted.
+// The server does not need to exist on this node.
+// @Summary Delete kept backup
+// @Tags Backups
+// @Param server path string true "UUID of the server the backup was made of"
+// @Param backup path string true "Backup identifier"
+// @Param snapshot query string false "PBS snapshot path"
+// @Success 204 "No Content"
+// @Failure 400 {object} ErrorResponse
+// @Failure 404 {object} ErrorResponse
+// @Failure 409 {object} ErrorResponse
+// @Failure 500 {object} ErrorResponse
+// @Security NodeToken
+// @Router /api/backups/{server}/{backup} [delete]
+func deleteKeptBackup(c *gin.Context) {
+	client := middleware.ExtractApiClient(c)
+	manager := middleware.ExtractManager(c)
+
+	serverID, ok := parseServerUuid(c.Param("server"))
+	if !ok {
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "The server identifier must be a valid UUID."})
+		return
+	}
+	backupUUID, ok := parseBackupUuid(c, c.Param("backup"))
+	if !ok {
+		return
+	}
+	// Backups of servers that still exist go through the server's own route.
+	if _, exists := manager.Get(serverID); exists {
+		c.AbortWithStatusJSON(http.StatusConflict, gin.H{"error": "This server still exists on the node; delete the backup through the server."})
+		return
+	}
+
+	b, _, err := backup.LocateLocal(client, backupUUID, serverID)
+	if err == nil {
+		if err := b.Remove(); err != nil && !errors.Is(err, os.ErrNotExist) {
+			middleware.CaptureAndAbort(c, err)
+			return
+		}
+		c.Status(http.StatusNoContent)
+		return
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		middleware.CaptureAndAbort(c, err)
+		return
+	}
+
+	if config.Get().System.Backups.PBS.Enabled {
+		var pb *backup.PBSBackup
+		var perr error
+		if snapshot := strings.TrimSpace(c.Query("snapshot")); snapshot != "" {
+			pb, perr = backup.LocatePBSBySnapshot(client, backupUUID, serverID, snapshot)
+		} else {
+			pb, perr = backup.LocatePBS(client, backupUUID, serverID)
+		}
+		if perr == nil {
+			if err := pb.Remove(); err != nil && !errors.Is(err, os.ErrNotExist) {
+				middleware.CaptureAndAbort(c, err)
+				return
+			}
+			c.Status(http.StatusNoContent)
+			return
+		}
+		if !errors.Is(perr, os.ErrNotExist) {
+			middleware.CaptureAndAbort(c, perr)
+			return
+		}
+	}
+
+	c.AbortWithStatusJSON(http.StatusNotFound, gin.H{
+		"error": "The requested backup was not found on this node.",
+	})
 }

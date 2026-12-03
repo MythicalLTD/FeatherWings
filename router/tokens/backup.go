@@ -12,6 +12,9 @@ type BackupPayload struct {
 	UserUuid   string `json:"user_uuid"`
 	BackupUuid string `json:"backup_uuid"`
 	UniqueId   string `json:"unique_id"`
+	// Kept is set by the panel for backups kept after their server was deleted.
+	// Those can be downloaded even though the server no longer exists here.
+	Kept bool `json:"kept,omitempty"`
 }
 
 // Returns the JWT payload.

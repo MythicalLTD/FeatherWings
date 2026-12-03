@@ -145,6 +145,8 @@ func Configure(m *wserver.Manager, client remote.Client) *gin.Engine {
 	protected.GET("/api/system/node-backups/:backup", getSystemNodeBackup)
 	protected.GET("/api/system/node-backups/:backup/download", getSystemNodeBackupDownload)
 	protected.DELETE("/api/system/node-backups/:backup", deleteSystemNodeBackup)
+	// Kept backups of servers that no longer exist on this node.
+	protected.DELETE("/api/backups/:server/:backup", deleteKeptBackup)
 	protected.POST("/api/system/node-backup/restore", postSystemNodeBackupRestore)
 	protected.POST("/api/system/self-update", postSystemSelfUpdate)
 	protected.GET("/api/diagnostics", getDiagnostics)
