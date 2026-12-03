@@ -589,7 +589,7 @@ func (h *Handler) HandleInbound(ctx context.Context, m Message) error {
 		}
 	case SuggestCommandEvent:
 		{
-			if !h.GetJwt().HasPermission(PermissionSendCommand) {
+			if !j.HasPermission(PermissionSendCommand) {
 				return nil
 			}
 
@@ -616,7 +616,7 @@ func (h *Handler) HandleInbound(ctx context.Context, m Message) error {
 		}
 	case FileCollabSubscribeEvent, FileCollabUnsubscribeEvent, FileCollabUpdateEvent,
 		FileCollabAwarenessEvent, FileCollabSaveEvent, FileCollabReloadEvent:
-		return h.handleCollab(m)
+		return h.handleCollab(m, j)
 	}
 
 	return nil

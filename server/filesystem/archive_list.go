@@ -11,6 +11,8 @@ import (
 
 	"emperror.dev/errors"
 	"github.com/mholt/archives"
+
+	"github.com/mythicalltd/featherwings/server/filesystem/archiverext"
 )
 
 // MaxArchiveListEntries caps how many names are returned from ListArchiveContents to keep responses bounded.
@@ -96,6 +98,9 @@ func (fs *Filesystem) ListArchiveContents(ctx context.Context, root, archiveFile
 
 	des, err := iofs.ReadDir(fsys, listDir)
 	if err != nil {
+		if errors.Is(err, archiverext.ErrArchiveTooComplex) {
+			return nil, false, newFilesystemError(ErrCodeUnknownArchive, err)
+		}
 		return nil, false, err
 	}
 

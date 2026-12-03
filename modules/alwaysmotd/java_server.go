@@ -23,6 +23,9 @@ type MotdServer struct {
 	cancel     context.CancelFunc
 	wg         sync.WaitGroup
 	logger     *log.Entry
+
+	slotsOnce sync.Once
+	slots     chan struct{}
 }
 
 // NewMotdServer creates a new MOTD server instance
@@ -78,13 +81,48 @@ func (s *MotdServer) acceptConnections() {
 	}
 }
 
+const (
+	// javaMaxPacketLength is the largest packet accepted from a client. The
+	// handshake, status, ping and login start packets are all far smaller.
+	javaMaxPacketLength = 32 * 1024
+	// javaMaxConnections is the most connections handled at once for a port.
+	javaMaxConnections = 128
+)
+
+var (
+	// javaReadTimeout is how long a client may take to send the next data.
+	javaReadTimeout = 10 * time.Second
+	// javaWriteTimeout is how long a single write to a client may take.
+	javaWriteTimeout = 10 * time.Second
+	// javaConnectionLifetime is the longest a connection is kept open, not
+	// counting the configured response delays.
+	javaConnectionLifetime = 30 * time.Second
+)
+
 // handleConnection handles a single client connection
 func (s *MotdServer) handleConnection(conn net.Conn) {
 	defer s.wg.Done()
 	defer conn.Close()
+	defer func() {
+		if r := recover(); r != nil {
+			s.logger.WithField("panic", r).Error("recovered from a panic while handling a MOTD connection")
+		}
+	}()
+
+	if !s.acquireSlot() {
+		return
+	}
+	defer s.releaseSlot()
+
+	lifetime := javaConnectionLifetime
+	if s.javaConfig != nil {
+		lifetime += time.Duration(max(s.javaConfig.StatusResponseDelay, 0)+max(s.javaConfig.DisconnectDelay, 0)) * time.Millisecond
+	}
+	closeAt := time.Now().Add(lifetime)
 
 	var buffer []byte
 	state := "handshake"
+	readBuf := make([]byte, 4096)
 
 	for {
 		select {
@@ -92,7 +130,11 @@ func (s *MotdServer) handleConnection(conn net.Conn) {
 			return
 		default:
 			// Read data
-			readBuf := make([]byte, 4096)
+			deadline := time.Now().Add(javaReadTimeout)
+			if deadline.After(closeAt) {
+				deadline = closeAt
+			}
+			_ = conn.SetReadDeadline(deadline)
 			n, err := conn.Read(readBuf)
 			if err != nil {
 				return
@@ -104,10 +146,17 @@ func (s *MotdServer) handleConnection(conn net.Conn) {
 			for len(buffer) > 0 {
 				length, lengthBytes, ok := readVarInt(buffer, 0)
 				if !ok {
-					return
+					// Wait for the rest of the length, unless it can never be valid.
+					if len(buffer) >= 5 {
+						return
+					}
+					break
 				}
 
 				packetLength := int(length)
+				if packetLength < 0 || packetLength > javaMaxPacketLength {
+					return
+				}
 				totalLength := lengthBytes + packetLength
 
 				if len(buffer) < totalLength {
@@ -144,7 +193,7 @@ func (s *MotdServer) handleConnection(conn net.Conn) {
 					if s.javaConfig != nil && !s.javaConfig.ShowAsUnhealthy {
 						// Respond to ping if configured to show as healthy
 						// Send ping response (same data back)
-						conn.Write(fullPacket)
+						writeWithTimeout(conn, fullPacket)
 					}
 					// Otherwise don't respond to make server show as unhealthy/trying to connect
 					// Not responding to ping makes the client mark it as unhealthy
@@ -158,6 +207,30 @@ func (s *MotdServer) handleConnection(conn net.Conn) {
 			}
 		}
 	}
+}
+
+// acquireSlot reserves one of the connections that may be handled at once,
+// returning false when all of them are in use.
+func (s *MotdServer) acquireSlot() bool {
+	s.slotsOnce.Do(func() {
+		s.slots = make(chan struct{}, javaMaxConnections)
+	})
+	select {
+	case s.slots <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *MotdServer) releaseSlot() {
+	<-s.slots
+}
+
+// writeWithTimeout writes b to the connection, giving up after javaWriteTimeout.
+func writeWithTimeout(conn net.Conn, b []byte) {
+	_ = conn.SetWriteDeadline(time.Now().Add(javaWriteTimeout))
+	_, _ = conn.Write(b)
 }
 
 // sendStatusResponse sends a status response to the client
@@ -208,7 +281,7 @@ func (s *MotdServer) sendStatusResponse(conn net.Conn) {
 		return
 	}
 
-	conn.Write(packet)
+	writeWithTimeout(conn, packet)
 }
 
 // parseDescription converts description config to DescriptionInfo
@@ -313,7 +386,7 @@ func (s *MotdServer) sendDisconnect(conn net.Conn) {
 		return
 	}
 
-	conn.Write(packet)
+	writeWithTimeout(conn, packet)
 
 	// Apply disconnect delay if configured
 	if s.javaConfig != nil && s.javaConfig.DisconnectDelay > 0 {

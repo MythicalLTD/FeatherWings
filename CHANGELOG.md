@@ -1,3 +1,15 @@
+## Unreleased
+
+### Fixed
+
+- Harden the MOTD listener, archive browsing, file imports and websocket permission checks by @nayskutzu:
+  - The Java MOTD listener of the AlwaysMOTD module refuses packets with an invalid or oversized length instead of stopping Wings, closes connections that stay idle for 10 seconds or stay open longer than 30 seconds (plus the configured response delays), and handles at most 128 connections per port at once.
+  - Browsing a ZIP archive or extracting selected entries from it indexes folders shared by many entries only once, and refuses archives whose entry names are longer than 4096 bytes or too deeply nested to index, with the same 400 answer as an archive that cannot be browsed.
+  - SFTP and FTP imports write through the server filesystem: names sent by the remote server must be a single path element, paths that go through a symlink outside the server folder are refused, imported files count against the disk limit, skip files on the denylist and are owned by the server user. Wiping the destination before an import removes only what is inside the server folder.
+  - Command suggestions and collaborative editing events check the permissions of the token validated for that message.
+  - The built-in FastDL HTTP server has header read and idle timeouts.
+  - `Proc()` returns the resource usage values without copying their lock.
+
 ## v1.5.3
 
 ### Changed
