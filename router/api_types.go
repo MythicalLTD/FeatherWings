@@ -259,6 +259,11 @@ type ServerBackupRestoreRequest struct {
 	// Headers are optional request headers (e.g. a short-lived bearer token)
 	// sent when fetching download_url.
 	Headers map[string]string `json:"headers,omitempty"`
+	// SourceServer is the UUID of the server the backup was made of. It is only
+	// needed when restoring a local or PBS backup of another server (for example
+	// a backup kept after its server was deleted) onto this server. When empty,
+	// the backup is looked up under this server, as before.
+	SourceServer string `json:"source_server,omitempty"`
 }
 
 // ServerBackupDescriptor describes a backup entry.

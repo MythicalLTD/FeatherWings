@@ -59,7 +59,7 @@ func (c backupTestRemoteClient) SetBackupStatus(context.Context, string, remote.
 	return nil
 }
 
-func (c backupTestRemoteClient) SendRestorationStatus(_ context.Context, backup string, _ bool) error {
+func (c backupTestRemoteClient) SendRestorationStatus(_ context.Context, backup string, _ string, _ bool) error {
 	if c.restoreStatus != nil {
 		select {
 		case c.restoreStatus <- backup:

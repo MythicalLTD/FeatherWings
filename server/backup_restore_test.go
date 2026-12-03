@@ -27,7 +27,7 @@ type restoreTestClient struct {
 	remote.Client
 }
 
-func (restoreTestClient) SendRestorationStatus(context.Context, string, bool) error {
+func (restoreTestClient) SendRestorationStatus(context.Context, string, string, bool) error {
 	return nil
 }
 

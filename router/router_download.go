@@ -55,7 +55,16 @@ func getDownloadBackup(c *gin.Context) {
 	}
 
 	// Get the server using the UUID from the token.
-	if _, ok := manager.Get(token.ServerUuid); !ok || token.Denylisted() || !token.HasScope(tokens.BackupDownload) {
+	// Backups kept after their server was deleted no longer have a server on
+	// this node; the panel marks those tokens. The server UUID is part of the
+	// backup path, so it has to be a canonical UUID.
+	_, serverExists := manager.Get(token.ServerUuid)
+	if !serverExists && token.Kept {
+		if canonical, ok := parseServerUuid(token.ServerUuid); ok && canonical == token.ServerUuid {
+			serverExists = true
+		}
+	}
+	if !serverExists || token.Denylisted() || !token.HasScope(tokens.BackupDownload) {
 		c.AbortWithStatusJSON(http.StatusNotFound, gin.H{
 			"error": "The requested resource was not found on this server.",
 		})

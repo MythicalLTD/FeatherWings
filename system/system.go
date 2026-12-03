@@ -30,6 +30,10 @@ import (
 var Features = map[string]bool{
 	"resumable_backup_upload": true,
 	"cpu_burst":               true,
+	// Restores accept source_server, DELETE /api/servers/:server accepts
+	// keep_backups and DELETE /api/backups/:server/:backup removes kept backups.
+	"backup_restore_from_source": true,
+	"keep_backups_on_delete":     true,
 }
 
 type Information struct {

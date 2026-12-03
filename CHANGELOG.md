@@ -1,5 +1,14 @@
 ## Unreleased
 
+### Added
+
+- Support for creating servers from backups by @nayskutzu:
+  - Restores accept `source_server`, the UUID of the server the backup was made of, so a local or PBS backup of another server on this node, including one kept after its server was deleted, can be restored onto a new server. It must be a UUID because it is part of the backup path. Without it the backup is looked up under the restored server, as before.
+  - `DELETE /api/servers/:server?keep_backups=1` leaves the server's local and PBS backups in place, even when `remove_backups_on_server_delete` is on, and answers with the `X-FeatherWings-Backups-Kept: 1` header.
+  - New route `DELETE /api/backups/:server/:backup` deletes a kept backup of a server that no longer exists on the node. It answers 404 when the backup is not there and 409 when the server still exists.
+  - `/download/backup` serves kept backups when the panel marks the token as `kept`; the server UUID in the token has to be a canonical UUID.
+  - The restore status sent to the panel includes the UUID of the restored server, and `/api/system` lists the `backup_restore_from_source` and `keep_backups_on_delete` features.
+
 ### Fixed
 
 - Harden the MOTD listener, archive browsing, file imports and websocket permission checks by @nayskutzu:

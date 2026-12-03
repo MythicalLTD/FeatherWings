@@ -180,8 +180,16 @@ func (c *client) SetBackupStatus(ctx context.Context, backup string, data Backup
 // SendRestorationStatus triggers a request to the Panel to notify it that a
 // restoration has been completed and the server should be marked as being
 // activated again.
-func (c *client) SendRestorationStatus(ctx context.Context, backup string, successful bool) error {
-	resp, err := c.Post(ctx, fmt.Sprintf("/backups/%s/restore", backup), d{"successful": successful})
+//
+// server is the UUID of the server the backup was restored onto. Panels that
+// do not know the field ignore it; newer panels use it to tell a restore onto
+// another server apart from a restore in place.
+func (c *client) SendRestorationStatus(ctx context.Context, backup string, server string, successful bool) error {
+	body := d{"successful": successful}
+	if server != "" {
+		body["server_uuid"] = server
+	}
+	resp, err := c.Post(ctx, fmt.Sprintf("/backups/%s/restore", backup), body)
 	if err != nil {
 		return err
 	}
