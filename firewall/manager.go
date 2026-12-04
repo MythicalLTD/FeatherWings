@@ -420,23 +420,33 @@ func (m *Manager) applyRuleUnlocked(rule *models.FirewallRule) error {
 		models.FirewallRuleTypeBlock: "DROP",
 	}[rule.Type]
 
+	// Validate inputs before they reach any command (same contract as ApplyRule).
+	if err := ValidateIP(rule.RemoteIP); err != nil {
+		return errors.Wrap(err, "invalid remote IP")
+	}
+	if err := validateProtocol(protocol); err != nil {
+		return errors.Wrap(err, "invalid protocol")
+	}
+
 	// First, check if rule already exists in iptables (to avoid duplicates)
 	// Use -C (check) which returns 0 if rule exists, 1 if it doesn't
-	// Redirect stderr to /dev/null to suppress the expected "Bad rule" message when rule doesn't exist
-	// In DOCKER-USER, --dport matches the original host port
-	checkCmd := fmt.Sprintf(
-		"iptables -t filter -C DOCKER-USER -p %s -s %s --dport %d -j %s 2>/dev/null",
-		protocol,
-		rule.RemoteIP,
-		rule.ServerPort,
-		target,
-	)
+	// Stderr is discarded to suppress the expected "Bad rule" message when the rule doesn't exist.
+	// In DOCKER-USER, --dport matches the original host port.
+	// Arguments are passed as argv (no shell), so no field of the rule can be interpreted as a command.
+	checkArgs := []string{
+		"-t", "filter",
+		"-C", "DOCKER-USER",
+		"-p", protocol,
+		"-s", rule.RemoteIP,
+		"--dport", strconv.Itoa(rule.ServerPort),
+		"-j", target,
+	}
 
 	// Execute check silently - we expect it to fail (exit code 1) if rule doesn't exist
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "sh", "-c", checkCmd)
+	cmd := exec.CommandContext(ctx, "iptables", checkArgs...)
 	cmd.Stdout = nil
 	cmd.Stderr = nil
 
