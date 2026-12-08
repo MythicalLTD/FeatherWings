@@ -17,6 +17,7 @@
 
 ### Fixed
 
+- Server firewall rules are no longer added again on every sync or Wings restart by @nayskutzu: the check for an existing rule looked at `filter/DOCKER-USER` while rules are inserted into `raw/PREROUTING`, so it never found them. Insert, check and delete now build the same rule from one place.
 - Console output no longer stalls when a websocket client drains its buffer at the same moment an older message is dropped from a full buffer. Dropping the oldest message now never waits, so later console lines and disconnecting clients are not held up. by @nayskutzu
 
 - Harden the MOTD listener, archive browsing, file imports and websocket permission checks by @nayskutzu:
