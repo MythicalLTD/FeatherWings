@@ -122,10 +122,13 @@ func (p *SinkPool) Push(data []byte) {
 					return
 				}
 			}
-			if len(c) == 0 {
-				return
+			// Drop the oldest buffered message without blocking: a consumer can
+			// drain the channel between a length check and the receive, and a
+			// blocking receive would then hold the pool lock indefinitely.
+			select {
+			case <-c:
+			default:
 			}
-			<-c
 			select {
 			case c <- data:
 			default:
