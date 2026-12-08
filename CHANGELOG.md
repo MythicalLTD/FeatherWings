@@ -11,6 +11,8 @@
 
 ### Fixed
 
+- Console output no longer stalls when a websocket client drains its buffer at the same moment an older message is dropped from a full buffer. Dropping the oldest message now never waits, so later console lines and disconnecting clients are not held up. by @nayskutzu
+
 - Harden the MOTD listener, archive browsing, file imports and websocket permission checks by @nayskutzu:
   - The Java MOTD listener of the AlwaysMOTD module refuses packets with an invalid or oversized length instead of stopping Wings, closes connections that stay idle for 10 seconds or stay open longer than 30 seconds (plus the configured response delays), and handles at most 128 connections per port at once.
   - Browsing a ZIP archive or extracting selected entries from it indexes folders shared by many entries only once, and refuses archives whose entry names are longer than 4096 bytes or too deeply nested to index, with the same 400 answer as an archive that cannot be browsed.
