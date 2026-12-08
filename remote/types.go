@@ -96,13 +96,15 @@ type OutputLineMatcher struct {
 	// `regex:` which indicates we want to match against the regex expression.
 	raw []byte
 	reg *regexp.Regexp
+	// literal is the text matched when there is no regex.
+	literal []byte
 }
 
 // Matches determines if the provided byte string matches the given regex or
 // raw string provided to the matcher.
 func (olm *OutputLineMatcher) Matches(s []byte) bool {
 	if olm.reg == nil {
-		return bytes.Contains(s, olm.raw)
+		return bytes.Contains(s, olm.literal)
 	}
 	return olm.reg.Match(s)
 }
@@ -121,10 +123,15 @@ func (olm *OutputLineMatcher) UnmarshalJSON(data []byte) error {
 	}
 
 	olm.raw = []byte(r)
+	olm.literal = olm.raw
 	if bytes.HasPrefix(olm.raw, []byte("regex:")) && len(olm.raw) > 6 {
-		r, err := regexp.Compile(strings.TrimPrefix(string(olm.raw), "regex:"))
+		pattern := strings.TrimPrefix(string(olm.raw), "regex:")
+		r, err := regexp.Compile(pattern)
 		if err != nil {
-			log.WithField("error", err).WithField("raw", string(olm.raw)).Warn("failed to compile output line marked as being regex")
+			// Match the expression as plain text instead, rather than never
+			// matching, which would leave the server starting forever.
+			log.WithField("error", err).WithField("raw", string(olm.raw)).Warn("failed to compile output line marked as being regex, matching it as text")
+			olm.literal = []byte(pattern)
 		}
 		olm.reg = r
 	}
@@ -158,8 +165,29 @@ type ProcessConfiguration struct {
 }
 
 type BackupRemoteUploadResponse struct {
-	Parts    []string `json:"parts"`
-	PartSize int64    `json:"part_size"`
+	Parts                []string `json:"parts"`
+	PartSize             int64    `json:"part_size"`
+	MaxConcurrentUploads int      `json:"max_concurrent_uploads"`
+
+	// The fields below are only used by the "resumable" adapter (Google Drive,
+	// OneDrive, Dropbox). See docs/resumable-backups.md.
+	Adapter     string                 `json:"adapter,omitempty"`
+	Protocol    string                 `json:"protocol,omitempty"`
+	SessionURL  string                 `json:"session_url,omitempty"`
+	SessionID   string                 `json:"session_id,omitempty"`
+	ChunkSize   int64                  `json:"chunk_size,omitempty"`
+	TotalSize   int64                  `json:"total_size,omitempty"`
+	Headers     map[string]string      `json:"headers,omitempty"`
+	CompleteURL string                 `json:"complete_url,omitempty"`
+	Finish      *BackupResumableFinish `json:"finish,omitempty"`
+}
+
+// BackupResumableFinish describes the final request of a Dropbox style upload
+// session. Arg is the Dropbox-API-Arg JSON object; Wings sets its "cursor" key.
+type BackupResumableFinish struct {
+	URL     string                 `json:"url"`
+	Headers map[string]string      `json:"headers,omitempty"`
+	Arg     map[string]interface{} `json:"arg,omitempty"`
 }
 
 type BackupPart struct {
@@ -173,6 +201,9 @@ type BackupRequest struct {
 	Size         int64        `json:"size"`
 	Successful   bool         `json:"successful"`
 	Parts        []BackupPart `json:"parts"`
+	// ContentHash is the Dropbox content_hash of the archive, sent only for
+	// dropbox-append uploads so the panel can verify the stored file.
+	ContentHash string `json:"content_hash,omitempty"`
 }
 
 type InstallStatusRequest struct {

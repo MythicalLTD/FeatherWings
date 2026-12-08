@@ -38,11 +38,11 @@ type DockerNetworkConfiguration struct {
 	// The name of the network to use. If this network already exists it will not
 	// be created. If it is not found, a new network will be created using the interface
 	// defined.
-	Name       string                  `default:"featherpanel_nw"`
-	ISPN       bool                    `default:"false" yaml:"ispn"`
-	IPv6       bool                    `default:"true" yaml:"IPv6"`
-	Driver     string                  `default:"bridge"`
-	Mode       string                  `default:"featherpanel_nw" yaml:"network_mode"`
+	Name   string `default:"featherpanel_nw"`
+	ISPN   bool   `default:"false" yaml:"ispn"`
+	IPv6   bool   `default:"true" yaml:"IPv6"`
+	Driver string `default:"bridge"`
+	Mode   string `default:"featherpanel_nw" yaml:"network_mode"`
 	// IsInternal, when true, creates an internal-only network: containers cannot
 	// reach the internet (e.g. Minecraft auth to api.minecraftservices.com will fail).
 	// Leave false for game servers that need outbound access.
@@ -85,6 +85,29 @@ type DockerConfiguration struct {
 		Cpu    int64 `default:"100" json:"cpu" yaml:"cpu"`
 	} `json:"installer_limits" yaml:"installer_limits"`
 
+	// CpuShares is the relative CFS weight given to server containers that have a
+	// CPU limit, used when the host is fully saturated; it limits nothing on an idle
+	// host. It defaults to 1024, which is what Wings has always set. Set it to 0 to
+	// leave containers at the engine default: cgroup v2 turns 1024 shares into less
+	// than half of its default weight, so 0 gives servers more weight than host
+	// system services.
+	CpuShares int64 `default:"1024" json:"cpu_shares" yaml:"cpu_shares"`
+
+	// CpuPeriod is the length of a CFS scheduling window in microseconds. Server
+	// quotas scale with it, so the configured CPU limits stay the same. A shorter
+	// period reduces the worst case throttle latency at the cost of additional
+	// scheduler overhead.
+	CpuPeriod int64 `default:"100000" json:"cpu_period" yaml:"cpu_period"`
+
+	// CpuBurst allows containers to bank unused CFS quota within a period and spend
+	// it on short spikes without raising their long term CPU limit. Percent sizes the
+	// burst relative to a server's quota and is capped at 100 by the kernel. Requires
+	// Linux 5.14 or newer, it is skipped silently otherwise.
+	CpuBurst struct {
+		Enabled bool  `default:"true" json:"enabled" yaml:"enabled"`
+		Percent int64 `default:"100" json:"percent" yaml:"percent"`
+	} `json:"cpu_burst" yaml:"cpu_burst"`
+
 	// Overhead controls the memory overhead given to all containers to circumvent certain
 	// software such as the JVM not staying below the maximum memory limit.
 	Overhead Overhead `json:"overhead" yaml:"overhead"`
@@ -112,10 +135,47 @@ type DockerConfiguration struct {
 	// automatically set to true if KVM is available on the host system, otherwise false.
 	EnableNativeKVM bool `json:"enable_native_kvm" yaml:"enable_native_kvm"`
 
-	LogConfig struct {
-		Type   string            `default:"local" json:"type" yaml:"type"`
-		Config map[string]string `default:"{\"max-size\":\"5m\",\"max-file\":\"1\",\"compress\":\"false\",\"mode\":\"non-blocking\"}" json:"config" yaml:"config"`
-	} `json:"log_config" yaml:"log_config"`
+	LogConfig DockerLogConfiguration `json:"log_config" yaml:"log_config"`
+}
+
+// DockerLogConfiguration is the Docker logging driver, and its options, used for
+// server and installation containers.
+type DockerLogConfiguration struct {
+	Type   string            `default:"local" json:"type" yaml:"type"`
+	Config map[string]string `default:"{\"max-size\":\"5m\",\"max-file\":\"1\",\"compress\":\"false\",\"mode\":\"non-blocking\"}" json:"config" yaml:"config"`
+}
+
+// UnmarshalYAML decodes the logging configuration without leaking the default
+// options of the "local" driver into the options of a different driver. Those
+// defaults are populated before the configuration file is decoded, and decoding
+// into the existing map would merge them with the user's options, which other
+// drivers (fluentd, loki, syslog, ...) reject as unknown log options.
+//
+// Options for the "local" driver are still merged with the defaults so existing
+// configurations that only override some of them keep working.
+func (l *DockerLogConfiguration) UnmarshalYAML(unmarshal func(interface{}) error) error {
+	raw := struct {
+		Type   string            `yaml:"type"`
+		Config map[string]string `yaml:"config"`
+	}{Type: l.Type}
+	if err := unmarshal(&raw); err != nil {
+		return err
+	}
+
+	if raw.Type == "local" {
+		merged := make(map[string]string, len(l.Config)+len(raw.Config))
+		for k, v := range l.Config {
+			merged[k] = v
+		}
+		for k, v := range raw.Config {
+			merged[k] = v
+		}
+		l.Config = merged
+	} else {
+		l.Config = raw.Config
+	}
+	l.Type = raw.Type
+	return nil
 }
 
 // RuntimeReconciliationConfiguration controls detection and recovery of Docker
@@ -150,6 +210,15 @@ type RuntimeReconciliationConfiguration struct {
 	RecoveryCooldownSeconds int `default:"300" json:"recovery_cooldown_seconds" yaml:"recovery_cooldown_seconds"`
 }
 
+// CpuPeriodMicroseconds returns the configured CFS period clamped to the range
+// the kernel accepts. A zero value (unset) falls back to the 100ms default.
+func (c DockerConfiguration) CpuPeriodMicroseconds() int64 {
+	if c.CpuPeriod == 0 {
+		return 100_000
+	}
+	return min(max(c.CpuPeriod, 1_000), 1_000_000)
+}
+
 func (c DockerConfiguration) ContainerLogConfig() container.LogConfig {
 	if c.LogConfig.Type == "" {
 		return container.LogConfig{}
@@ -160,6 +229,7 @@ func (c DockerConfiguration) ContainerLogConfig() container.LogConfig {
 		Config: c.LogConfig.Config,
 	}
 }
+
 // RegistryCredentialsForImage returns registry credentials for an image only
 // when the configured registry and image reference share the same registry
 // identity.
@@ -257,7 +327,7 @@ type RegistryConfiguration struct {
 // Base64 returns the authentication for a given registry as a base64 encoded
 // string value.
 func (c RegistryConfiguration) Base64() (string, error) {
-	b, err := json.Marshal(registry.AuthConfig{
+	b, err := json.Marshal(registry.AuthConfig{ //nolint:gosec // the Docker API needs these credentials to pull images
 		Username: c.Username,
 		Password: c.Password,
 	})

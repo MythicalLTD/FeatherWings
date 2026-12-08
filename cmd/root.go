@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	log2 "log"
+	"net"
 	"net/http"
-	_ "net/http/pprof"
+	_ "net/http/pprof" //nolint:gosec // only served on localhost with --pprof; nothing else uses http.DefaultServeMux
 	"os"
+	"os/signal"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -31,14 +33,16 @@ import (
 
 	"github.com/mythicalltd/featherwings/config"
 	"github.com/mythicalltd/featherwings/environment"
+	"github.com/mythicalltd/featherwings/fastdl"
 	"github.com/mythicalltd/featherwings/firewall"
 	"github.com/mythicalltd/featherwings/internal/cron"
 	"github.com/mythicalltd/featherwings/internal/database"
+	"github.com/mythicalltd/featherwings/internal/network"
 	"github.com/mythicalltd/featherwings/loggers/cli"
 	"github.com/mythicalltd/featherwings/remote"
-	"github.com/mythicalltd/featherwings/fastdl"
 	"github.com/mythicalltd/featherwings/router"
 	"github.com/mythicalltd/featherwings/server"
+	"github.com/mythicalltd/featherwings/server/backup"
 	"github.com/mythicalltd/featherwings/sftp"
 	"github.com/mythicalltd/featherwings/system"
 )
@@ -159,6 +163,10 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 	}
 	if err := config.EnsureFeatherUser(); err != nil {
 		log.WithField("error", err).Fatal("failed to create featherpanel system user")
+		return
+	}
+	if err := config.ConfigurePasswd(); err != nil {
+		log.WithField("error", err).Fatal("failed to write passwd and group files for containers")
 		return
 	}
 	log.WithFields(log.Fields{
@@ -310,7 +318,14 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 			//
 			// This does mean that booting wings after a catastrophic machine crash and wiping out the Docker images
 			// as a result will result in a slow boot.
-			if !r && (st == environment.ProcessRunningState || st == environment.ProcessStartingState) {
+			wasRunning := st == environment.ProcessRunningState || st == environment.ProcessStartingState
+			if !r && wasRunning && !s.Config().ShouldRestoreOnBoot() {
+				// The owner turned auto start off (or stopped the server by hand) on the Panel,
+				// so do not bring it back just because it was running before Wings stopped.
+				s.Log().Info("server was running before boot but auto start is disabled on the panel, leaving it offline")
+				s.Environment.SetState(environment.ProcessOfflineState)
+				s.OnStateChange()
+			} else if !r && wasRunning {
 				if err := s.HandlePowerAction(server.PowerActionStart); err != nil {
 					s.Log().WithField("error", err).Warn("failed to return server to running state")
 				}
@@ -377,9 +392,14 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 		s.Start()
 	}
 
+	httpConnections, sftpConnections := connectionLimits()
+	log.WithFields(log.Fields{"http": httpConnections, "sftp": sftpConnections}).Info("limiting the number of open connections, raise the open file limit for Wings to allow more")
+
 	go func() {
 		// Run the SFTP server.
-		if err := sftp.New(manager).Run(); err != nil {
+		srv := sftp.New(manager)
+		srv.MaxConnections = sftpConnections
+		if err := srv.Run(); err != nil {
 			log.WithError(err).Fatal("failed to initialize the sftp server")
 			return
 		}
@@ -404,14 +424,29 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 
 	sys := config.Get().System
 	// Ensure the archive directory exists.
-	if err := os.MkdirAll(sys.ArchiveDirectory, 0o755); err != nil {
+	if err := os.MkdirAll(sys.ArchiveDirectory, 0o700); err != nil {
 		log.WithField("error", err).Error("failed to create archive directory")
 	}
 
 	// Ensure the backup directory exists.
-	if err := os.MkdirAll(sys.BackupDirectory, 0o755); err != nil {
+	if err := os.MkdirAll(sys.BackupDirectory, 0o700); err != nil {
 		log.WithField("error", err).Error("failed to create backup directory")
 	}
+
+	// Report local backups still stored in the legacy flat layout (Pterodactyl
+	// Wings and older versions). They are moved into their server's backup
+	// directory when the Panel next accesses them.
+	if count, size, err := backup.LegacyLocalArchives(); err != nil {
+		log.WithField("error", err).Warn("failed to check for local backups in the legacy location")
+	} else if count > 0 {
+		log.WithFields(log.Fields{
+			"count":      count,
+			"size_bytes": size,
+			"path":       sys.BackupDirectory,
+		}).Warn("found local backups stored in the legacy location, they will be moved into their server's backup directory when next downloaded, restored, deleted or transferred")
+	}
+
+	startMetricsListener()
 
 	autotls, _ := cmd.Flags().GetBool("auto-tls")
 	tlshostname, _ := cmd.Flags().GetString("tls-hostname")
@@ -429,11 +464,19 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 
 	// Create a new HTTP server instance to handle inbound requests from the Panel
 	// and external clients.
-	s := &http.Server{
-		Addr:      api.Host + ":" + strconv.Itoa(api.Port),
-		Handler:   router.Configure(manager, pclient),
-		TLSConfig: config.DefaultTLSConfig,
+	s := router.NewServer(api.Host+":"+strconv.Itoa(api.Port), router.Configure(manager, pclient), config.DefaultTLSConfig)
+	listener, err := net.Listen("tcp", s.Addr)
+	if err != nil {
+		log.WithField("error", err).Fatal("failed to configure HTTP server")
 	}
+	listener = network.LimitListener(listener, httpConnections, "http")
+
+	// Save the state of every server and stop serving requests when Wings is asked
+	// to stop. The servers themselves keep running, and are picked up again when
+	// Wings next starts.
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
+	go shutdownOnSignal(signals, manager, s)
 
 	profile, _ := cmd.Flags().GetBool("pprof")
 	if profile {
@@ -445,7 +488,11 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 
 		profilePort, _ := cmd.Flags().GetInt("pprof-port")
 		go func() {
-			http.ListenAndServe(fmt.Sprintf("localhost:%d", profilePort), nil)
+			srv := &http.Server{
+				Addr:              fmt.Sprintf("localhost:%d", profilePort),
+				ReadHeaderTimeout: time.Second * 10,
+			}
+			_ = srv.ListenAndServe()
 		}()
 	}
 
@@ -465,12 +512,12 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 
 		// Start the autocert server.
 		go func() {
-			if err := http.ListenAndServe(":http", m.HTTPHandler(nil)); err != nil {
+			if err := router.NewServer(":http", m.HTTPHandler(nil), nil).ListenAndServe(); err != nil {
 				log.WithError(err).Error("failed to serve autocert http server")
 			}
 		}()
 		// Start the main http server with TLS using autocert.
-		if err := s.ListenAndServeTLS("", ""); err != nil {
+		if err := s.ServeTLS(listener, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.WithFields(log.Fields{"auto_tls": true, "tls_hostname": tlshostname, "error": err}).Fatal("failed to configure HTTP server using auto-tls")
 		}
 		return
@@ -479,15 +526,51 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 	// Check if main http server should run with TLS. Otherwise, reset the TLS
 	// config on the server and then serve it over normal HTTP.
 	if api.Ssl.Enabled {
-		if err := s.ListenAndServeTLS(api.Ssl.CertificateFile, api.Ssl.KeyFile); err != nil {
+		if err := s.ServeTLS(listener, api.Ssl.CertificateFile, api.Ssl.KeyFile); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.WithFields(log.Fields{"auto_tls": false, "error": err}).Fatal("failed to configure HTTPS server")
 		}
 		return
 	}
 	s.TLSConfig = nil
-	if err := s.ListenAndServe(); err != nil {
+	if err := s.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.WithField("error", err).Fatal("failed to configure HTTP server")
 	}
+}
+
+// shutdownOnSignal waits for a signal, then saves the state of every server and
+// stops the HTTP server, which returns from Serve so that Wings can exit.
+func shutdownOnSignal(signals <-chan os.Signal, manager *server.Manager, srv *http.Server) {
+	sig := <-signals
+	log.WithField("signal", sig.String()).Info("received signal, shutting down")
+	if err := manager.PersistStates(); err != nil {
+		log.WithField("error", err).Warn("failed to persist server states to disk")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(ctx); err != nil {
+		log.WithField("error", err).Warn("failed to stop the HTTP server cleanly")
+		_ = srv.Close()
+	}
+}
+
+// connectionLimits returns the number of connections the HTTP and SFTP servers
+// may each have open at once. Every connection uses a file descriptor, so the
+// limits are based on the open file limit for the process, leaving room for
+// everything else Wings does. Raise the open file limit to allow more.
+func connectionLimits() (int, int) {
+	var rl syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &rl); err != nil {
+		return 3072, 1024
+	}
+	limit := rl.Cur
+	if limit > 1<<20 {
+		limit = 1 << 20
+	}
+	available := int(limit) - 1024
+	if available < int(limit)/2 {
+		available = int(limit) / 2
+	}
+	return available * 3 / 4, available / 4
 }
 
 // Reads the configuration from the disk and then sets up the global singleton
@@ -530,7 +613,7 @@ func initLogging() {
 	} else if config.Get().Quiet {
 		log.SetLevel(log.WarnLevel)
 	}
-	log.SetHandler(multi.New(cli.Default, cli.New(w.File, false)))
+	log.SetHandler(multi.New(cli.Default, cli.New(w, false)))
 	log.WithField("path", p).Info("writing log files to disk")
 }
 
@@ -646,4 +729,40 @@ for this issue, it will be closed.[reset]
 
 `))
 	os.Exit(1)
+}
+
+// startMetricsListener serves /metrics and the health probes on their own
+// address when a metrics port is configured. A listener on a public address is
+// refused unless it is protected by a token or an IP allowlist.
+func startMetricsListener() {
+	mc := config.Get().Metrics
+	if !mc.Enabled {
+		return
+	}
+	if mc.Port == 0 {
+		if strings.TrimSpace(mc.Token) == "" && len(mc.AllowedIPs) == 0 {
+			log.Warn("metrics: enabled on the main API listener without a token or allowed_ips, /metrics will answer 404 until one is set")
+		} else {
+			log.Info("metrics: serving /metrics on the main API listener")
+		}
+		return
+	}
+	if !router.MetricsListenerProtected(mc) {
+		log.WithField("host", mc.Host).Error("metrics: refusing to listen on a non-loopback address without a token or allowed_ips")
+		return
+	}
+	addr := net.JoinHostPort(mc.Host, strconv.Itoa(mc.Port))
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           router.MetricsHandler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+	}
+	log.WithField("listen", addr).Info("metrics: serving /metrics and /health on a dedicated listener")
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.WithError(err).Error("metrics: listener stopped")
+		}
+	}()
 }

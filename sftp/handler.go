@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"emperror.dev/errors"
 	"github.com/apex/log"
@@ -23,6 +25,9 @@ const (
 	PermissionFileCreate      = "file.create"
 	PermissionFileUpdate      = "file.update"
 	PermissionFileDelete      = "file.delete"
+	sftpAttributeExtended     = 1 << 31
+	// maxOpenFiles is the number of files a session may have open at once.
+	maxOpenFiles = 64
 )
 
 type Handler struct {
@@ -33,11 +38,49 @@ type Handler struct {
 	permissions []string
 	logger      *log.Entry
 	ro          bool
+	open        atomic.Int32
+}
+
+// openFile returns a slot for a file opened by the session, or nil if the
+// session already has the most files open that it may.
+func (h *Handler) openFile() *openFile {
+	if h.open.Add(1) > maxOpenFiles {
+		h.open.Add(-1)
+		return nil
+	}
+	return &openFile{release: func() { h.open.Add(-1) }}
+}
+
+// openFile is a session's slot for an open file, released when it is closed.
+type openFile struct {
+	once    sync.Once
+	release func()
+}
+
+func (f *openFile) close() {
+	if f != nil {
+		f.once.Do(f.release)
+	}
+}
+
+// readerAt is a file opened for reading by a session.
+type readerAt struct {
+	io.ReaderAt
+	slot *openFile
+}
+
+func (r readerAt) Close() error {
+	r.slot.close()
+	if c, ok := r.ReaderAt.(io.Closer); ok {
+		return c.Close()
+	}
+	return nil
 }
 
 type quotaWriterAt struct {
 	io.WriterAt
 	server *server.Server
+	slot   *openFile
 }
 
 func (w quotaWriterAt) WriteAt(p []byte, off int64) (int, error) {
@@ -53,6 +96,7 @@ func (w quotaWriterAt) WriteAt(p []byte, off int64) (int, error) {
 }
 
 func (w quotaWriterAt) Close() error {
+	w.slot.close()
 	if c, ok := w.WriterAt.(io.Closer); ok {
 		return c.Close()
 	}
@@ -101,20 +145,25 @@ func (h *Handler) Fileread(request *sftp.Request) (io.ReaderAt, error) {
 	if !h.can(PermissionFileReadContent) {
 		return nil, sftp.ErrSSHFxPermissionDenied
 	}
+	slot := h.openFile()
+	if slot == nil {
+		return nil, sftp.ErrSSHFxFailure
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if err := h.fs.IsIgnored(request.Filepath); err != nil {
 		return nil, err
-	}	
+	}
 	f, _, err := h.fs.File(request.Filepath)
 	if err != nil {
+		slot.close()
 		if !errors.Is(err, os.ErrNotExist) {
 			h.logger.WithField("error", err).Error("error processing readfile request")
 			return nil, sftp.ErrSSHFxFailure
 		}
 		return nil, sftp.ErrSSHFxNoSuchFile
 	}
-	return f, nil
+	return readerAt{ReaderAt: f, slot: slot}, nil
 }
 
 // Filewrite handles the write actions for a file on the system.
@@ -134,7 +183,7 @@ func (h *Handler) Filewrite(request *sftp.Request) (io.WriterAt, error) {
 
 	if err := h.fs.IsIgnored(request.Filepath); err != nil {
 		return nil, err
-	}	
+	}
 	// The specific permission required to perform this action. If the file exists on the
 	// system already it only needs to be an update, otherwise we'll check for a create.
 	permission := PermissionFileUpdate
@@ -152,8 +201,26 @@ func (h *Handler) Filewrite(request *sftp.Request) (io.WriterAt, error) {
 	if !h.can(permission) {
 		return nil, sftp.ErrSSHFxPermissionDenied
 	}
-	f, err := h.fs.Touch(request.Filepath, os.O_RDWR|os.O_TRUNC)
+	slot := h.openFile()
+	if slot == nil {
+		return nil, sftp.ErrSSHFxFailure
+	}
+	pflags := request.Pflags()
+	if pflags.Creat && pflags.Excl && sterr == nil {
+		slot.close()
+		return nil, sftp.ErrSSHFxFailure
+	}
+	// Only truncate the file when the client asked for it. Clients resuming an
+	// upload open the existing file without SSH_FXF_TRUNC and continue writing
+	// at its current size, so truncating it here would drop what was already
+	// uploaded.
+	flag := os.O_RDWR
+	if pflags.Trunc {
+		flag |= os.O_TRUNC
+	}
+	f, err := h.fs.Touch(request.Filepath, flag)
 	if err != nil {
+		slot.close()
 		l.WithField("flags", request.Flags).WithField("error", err).Error("failed to open existing file on system")
 		return nil, sftp.ErrSSHFxFailure
 	}
@@ -165,7 +232,58 @@ func (h *Handler) Filewrite(request *sftp.Request) (io.WriterAt, error) {
 		event = server.ActivitySftpCreate
 	}
 	h.events.MustLog(event, FileAction{Entity: request.Filepath})
-	return quotaWriterAt{WriterAt: f, server: h.server}, nil
+	return quotaWriterAt{WriterAt: f, server: h.server, slot: slot}, nil
+}
+
+// setstatChanges are the changes a Setstat request asks for. Only the
+// attributes the client sent are applied, so a request that only sets the
+// times does not change the permissions.
+type setstatChanges struct {
+	mode         *os.FileMode
+	times        bool
+	atime, mtime time.Time
+}
+
+func parseSetstat(request *sftp.Request) (setstatChanges, error) {
+	var changes setstatChanges
+	mode, err := setstatMode(request)
+	if err != nil {
+		return changes, err
+	}
+	flags := request.AttrFlags()
+	if flags.Permissions {
+		changes.mode = &mode
+	}
+	if flags.Acmodtime {
+		attrs := request.Attributes()
+		changes.times = true
+		changes.atime = time.Unix(int64(attrs.Atime), 0)
+		changes.mtime = time.Unix(int64(attrs.Mtime), 0)
+	}
+	return changes, nil
+}
+
+func setstatMode(request *sftp.Request) (os.FileMode, error) {
+	// pkg/sftp allocates the client-provided extended attribute count before
+	// validating the remaining packet length. Reject it before parsing to avoid
+	// allowing a small packet to request an effectively unbounded allocation.
+	if request.Flags&sftpAttributeExtended != 0 {
+		return 0, sftp.ErrSSHFxBadMessage
+	}
+	attrs := request.Attributes()
+	if attrs == nil {
+		return 0, sftp.ErrSSHFxBadMessage
+	}
+	mode := attrs.FileMode().Perm()
+	// If the client passes an invalid FileMode just use the default 0644.
+	if mode == 0o000 {
+		mode = os.FileMode(0o644)
+	}
+	// Force directories to be 0755.
+	if attrs.FileMode().IsDir() {
+		mode = 0o755
+	}
+	return mode, nil
 }
 
 // Filecmd hander for basic SFTP system calls related to files, but not anything to do with reading
@@ -178,10 +296,18 @@ func (h *Handler) Filecmd(request *sftp.Request) error {
 	if request.Target != "" {
 		l = l.WithField("target", request.Target)
 	}
-	
+
+	// Enforce the egg file denylist before performing any operation.
 	if err := h.fs.IsIgnored(request.Filepath); err != nil {
 		return err
-	}	
+	}
+	// Also check the target path (Rename/Symlink). Otherwise a file could be renamed
+	// or linked onto a denylisted path, bypassing the Fileread/Filewrite checks.
+	if request.Target != "" {
+		if err := h.fs.IsIgnored(request.Target); err != nil {
+			return err
+		}
+	}
 
 	switch request.Method {
 	// Allows a user to make changes to the permissions of a given file or directory
@@ -190,21 +316,27 @@ func (h *Handler) Filecmd(request *sftp.Request) error {
 		if !h.can(PermissionFileUpdate) {
 			return sftp.ErrSSHFxPermissionDenied
 		}
-		mode := request.Attributes().FileMode().Perm()
-		// If the client passes an invalid FileMode just use the default 0644.
-		if mode == 0o000 {
-			mode = os.FileMode(0o644)
+		changes, err := parseSetstat(request)
+		if err != nil {
+			return err
 		}
-		// Force directories to be 0755.
-		if request.Attributes().FileMode().IsDir() {
-			mode = 0o755
-		}
-		if err := h.fs.Chmod(request.Filepath, mode); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return sftp.ErrSSHFxNoSuchFile
+		if changes.mode != nil {
+			if err := h.fs.Chmod(request.Filepath, *changes.mode); err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					return sftp.ErrSSHFxNoSuchFile
+				}
+				l.WithField("error", err).Error("failed to perform setstat on item")
+				return sftp.ErrSSHFxFailure
 			}
-			l.WithField("error", err).Error("failed to perform setstat on item")
-			return sftp.ErrSSHFxFailure
+		}
+		if changes.times {
+			if err := h.fs.Chtimes(request.Filepath, changes.atime, changes.mtime); err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					return sftp.ErrSSHFxNoSuchFile
+				}
+				l.WithField("error", err).Error("failed to set times on item")
+				return sftp.ErrSSHFxFailure
+			}
 		}
 		break
 	// Support renaming a file (aka Move).
@@ -307,7 +439,17 @@ func (h *Handler) Filelist(request *sftp.Request) (sftp.ListerAt, error) {
 			h.logger.WithField("source", request.Filepath).WithField("error", err).Error("error while listing directory")
 			return nil, sftp.ErrSSHFxFailure
 		}
-		return ListerAt(entries), nil
+		visible := entries[:0:0]
+		for _, e := range entries {
+			item := filepath.Join(request.Filepath, e.Name())
+			if e.IsDir() {
+				item += "/"
+			}
+			if h.fs.IsIgnored(item) == nil {
+				visible = append(visible, e)
+			}
+		}
+		return ListerAt(visible), nil
 	case "Stat":
 		st, err := h.fs.Stat(request.Filepath)
 		if err != nil {

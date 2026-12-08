@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"sync"
 
+	"github.com/mythicalltd/featherwings/config"
 	"github.com/mythicalltd/featherwings/environment"
 	"github.com/mythicalltd/featherwings/server/filesystem"
 )
@@ -51,9 +52,16 @@ type FileTrashConfiguration struct {
 	RetentionDays int   `json:"retention_days"`
 }
 
+// Configuration holds the configuration of a server. Its values live in an
+// embedded struct, so that a sync from the Panel can replace all of them without
+// also overwriting the mutex that guards them.
 type Configuration struct {
 	mu sync.RWMutex
 
+	configurationData
+}
+
+type configurationData struct {
 	// The unique identifier for the server that should be used when referencing
 	// it against the Panel API (and internally). This will be used when naming
 	// docker containers as well as in log output.
@@ -86,8 +94,11 @@ type Configuration struct {
 	Allocations           environment.Allocations `json:"allocations"`
 	Build                 environment.Limits      `json:"build"`
 	CrashDetectionEnabled bool                    `json:"crash_detection_enabled"`
-	Mounts                []Mount                 `json:"mounts"`
-	Egg                   EggConfiguration        `json:"egg,omitempty"`
+	// crashDetectionFromPanel is true when the panel sent crash_detection_enabled for this
+	// server. Otherwise the node wide setting is read live (see CrashDetection).
+	crashDetectionFromPanel bool
+	Mounts                  []Mount          `json:"mounts"`
+	Egg                     EggConfiguration `json:"egg,omitempty"`
 
 	Container struct {
 		// Defines the Docker image that will be used for this server
@@ -105,12 +116,42 @@ type Configuration struct {
 		// Example: "csgo" would serve files from /var/lib/featherpanel/volumes/{uuid}/csgo/
 		Directory string `json:"directory" default:""`
 	} `json:"fastdl,omitempty"`
+
+	// AutoStart mirrors the panel setting "Start after node reconnect". It is nil when the
+	// panel does not send it (older panels), which keeps the previous restore on boot behavior.
+	AutoStart *AutoStartConfiguration `json:"auto_start,omitempty"`
+}
+
+// AutoStartConfiguration is the per server auto start block sent by the panel.
+type AutoStartConfiguration struct {
+	Enabled         bool `json:"enabled"`
+	ManuallyStopped bool `json:"manually_stopped"`
+	Delay           int  `json:"delay"`
+}
+
+// ShouldRestoreOnBoot reports whether a server that was running before Wings stopped
+// may be started again when Wings boots.
+func (c *Configuration) ShouldRestoreOnBoot() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.AutoStart == nil {
+		return true
+	}
+	return c.AutoStart.Enabled && !c.AutoStart.ManuallyStopped
 }
 
 func (s *Server) Config() *Configuration {
 	s.cfg.mu.RLock()
 	defer s.cfg.mu.RUnlock()
 	return &s.cfg
+}
+
+// snapshot returns a copy of the configuration that is read while holding the
+// lock, so it is consistent and safe to use without holding the lock.
+func (c *Configuration) snapshot() Configuration {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return Configuration{configurationData: c.configurationData}
 }
 
 // DiskSpace returns the amount of disk space available to a server in bytes.
@@ -174,4 +215,19 @@ func (s *Server) FileTrashLimits() filesystem.TrashLimits {
 		MaxSizeBytes:  s.cfg.FileTrash.MaxSizeBytes,
 		RetentionDays: s.cfg.FileTrash.RetentionDays,
 	}
+}
+
+// CrashDetection reports whether Wings may restart this server after a crash. The node
+// wide crash_detection.enabled setting is read live, so turning it off in the config
+// applies right away instead of waiting for the next server sync or a Wings restart.
+func (c *Configuration) CrashDetection() bool {
+	if !config.Get().System.CrashDetection.CrashDetectionEnabled {
+		return false
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.crashDetectionFromPanel {
+		return c.CrashDetectionEnabled
+	}
+	return true
 }

@@ -91,7 +91,7 @@ func LocatePBS(client remote.Client, uuid string, suuid string) (*PBSBackup, err
 // The snapshot must belong to the requested server backup group.
 func LocatePBSBySnapshot(client remote.Client, uuid string, suuid string, snapshot string) (*PBSBackup, error) {
 	b := NewPBS(client, uuid, suuid, "")
-	snap, size, err := b.findSnapshotByPath(context.Background(), snapshot)
+	snap, size, err := b.findSnapshotByPath(context.Background(), snapshot, uuid)
 	if err != nil {
 		return nil, err
 	}
@@ -428,7 +428,11 @@ func (b *PBSBackup) findSnapshotByNotes(ctx context.Context, panelUUID string) (
 	return "", 0, errors.WithStack(os.ErrNotExist)
 }
 
-func (b *PBSBackup) findSnapshotByPath(ctx context.Context, snapshot string) (string, int64, error) {
+// findSnapshotByPath finds a snapshot of this server by its path. When the
+// snapshot carries panel notes they must name panelUUID, so a request for one
+// backup cannot select the snapshot of another backup of the same server.
+// Snapshots without notes (older backups) are still matched by path alone.
+func (b *PBSBackup) findSnapshotByPath(ctx context.Context, snapshot string, panelUUID string) (string, int64, error) {
 	snapshot = strings.TrimSpace(snapshot)
 	if snapshot == "" || strings.HasPrefix(snapshot, "/") || strings.Contains(snapshot, "\x00") || strings.Contains(snapshot, "..") {
 		return "", 0, errors.WithStack(os.ErrNotExist)
@@ -442,11 +446,29 @@ func (b *PBSBackup) findSnapshotByPath(ctx context.Context, snapshot string) (st
 	if err != nil {
 		return "", 0, err
 	}
+	panelUUID = strings.TrimSpace(panelUUID)
 	for _, s := range snaps {
 		path := s.fullPath(b.ServerId())
-		if path == snapshot {
-			return path, s.Size, nil
+		if path != snapshot {
+			continue
 		}
+		note := strings.TrimSpace(s.Notes)
+		if note == "" {
+			note = strings.TrimSpace(s.Comment)
+		}
+		if note == "" && panelUUID != "" {
+			// The notes decide which backup this snapshot belongs to, so a failed read
+			// must not let the path alone select it.
+			n, nerr := b.getSnapshotNotes(ctx, path)
+			if nerr != nil {
+				return "", 0, errors.Wrap(nerr, "backup: failed to read PBS snapshot notes")
+			}
+			note = strings.TrimSpace(n)
+		}
+		if note != "" && panelUUID != "" && note != panelUUID {
+			return "", 0, errors.WithStack(os.ErrNotExist)
+		}
+		return path, s.Size, nil
 	}
 	return "", 0, errors.WithStack(os.ErrNotExist)
 }

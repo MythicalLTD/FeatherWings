@@ -2,7 +2,7 @@ package backup
 
 import (
 	"context"
-	"crypto/sha1"
+	"crypto/sha1" //nolint:gosec // see Checksum
 	"encoding/hex"
 	"io"
 	"io/fs"
@@ -33,6 +33,9 @@ const (
 	LocalBackupAdapter AdapterType = "wings"
 	S3BackupAdapter    AdapterType = "s3"
 	PBSBackupAdapter   AdapterType = "pbs"
+	// ResumableBackupAdapter uploads to a provider resumable upload session
+	// (Google Drive, OneDrive, Dropbox) created by the panel.
+	ResumableBackupAdapter AdapterType = "resumable"
 )
 
 // RestoreCallback is a generic restoration callback that exists for both local
@@ -112,7 +115,11 @@ func (b *Backup) validateIdentifier() error {
 	if err != nil {
 		return err
 	}
-	b.Uuid = identifier
+	// Only write when the value changes: Details calls this from two
+	// goroutines at once, and an unconditional write is a data race.
+	if b.Uuid != identifier {
+		b.Uuid = identifier
+	}
 	return nil
 }
 
@@ -140,12 +147,12 @@ func (b *Backup) Size() (int64, error) {
 	return st.Size(), nil
 }
 
-// Checksum returns the SHA256 checksum of a backup.
+// Checksum returns the SHA1 checksum of a backup.
 func (b *Backup) Checksum() ([]byte, error) {
 	if err := b.validateIdentifier(); err != nil {
 		return nil, err
 	}
-	h := sha1.New()
+	h := sha1.New() //nolint:gosec // integrity checksum; the Panel expects checksum_type "sha1"
 
 	f, err := os.Open(b.Path())
 	if err != nil {
@@ -210,6 +217,7 @@ type ArchiveDetails struct {
 	ChecksumType string              `json:"checksum_type"`
 	Size         int64               `json:"size"`
 	Parts        []remote.BackupPart `json:"parts"`
+	ContentHash  string              `json:"content_hash,omitempty"`
 }
 
 // ToRequest returns a request object.
@@ -220,5 +228,6 @@ func (ad *ArchiveDetails) ToRequest(successful bool) remote.BackupRequest {
 		Size:         ad.Size,
 		Successful:   successful,
 		Parts:        ad.Parts,
+		ContentHash:  ad.ContentHash,
 	}
 }

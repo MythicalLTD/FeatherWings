@@ -54,6 +54,16 @@ type Environment struct {
 	// previous reader when pollResources reopens after EOF/stall.
 	stats io.ReadCloser
 
+	// Guards the single resource polling goroutine. Re-attaching to a container
+	// that Wings already believes it is attached to (crash/restart races) never
+	// started a poller, which left CPU and memory at 0 while the console worked.
+	// pollNext holds a request made while a loop was running (for example by a
+	// replacement attach session); the running loop hands over to it on exit.
+	pollMu     sync.Mutex
+	pollActive bool
+	pollCtx    context.Context
+	pollNext   context.Context
+
 	emitter *events.Bus
 
 	logCallbackMx sync.Mutex
@@ -61,6 +71,16 @@ type Environment struct {
 
 	// Tracks the environment state.
 	st *system.AtomicString
+
+	// reattachedAt and reattachedCount track how often attaching to a container
+	// Docker reports running failed, so one that can't be attached to is
+	// terminated instead of left running unmanaged. droppedAt and droppedCount
+	// track lost streams, to slow down attaching to one that keeps losing it.
+	// Guarded by mu.
+	reattachedAt    time.Time
+	reattachedCount int
+	droppedAt       time.Time
+	droppedCount    int
 }
 
 // New creates a new base Docker environment. The ID passed through will be the

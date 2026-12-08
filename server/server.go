@@ -16,6 +16,7 @@ import (
 
 	"emperror.dev/errors"
 	"github.com/apex/log"
+	"github.com/asaskevich/govalidator"
 	"github.com/creasty/defaults"
 	"github.com/goccy/go-json"
 
@@ -72,6 +73,9 @@ type Server struct {
 	installing   *system.AtomicBool
 	transferring *system.AtomicBool
 	restoring    *system.AtomicBool
+	// lifecycleMu makes the check-and-set of the installing, transferring and
+	// restoring states a single step, so that only one of them runs at a time.
+	lifecycleMu sync.Mutex
 
 	// The console throttler instance used to control outputs.
 	throttler    *ConsoleThrottle
@@ -227,12 +231,18 @@ func parseInvocation(invocation string, envvars map[string]interface{}, memory i
 // Returns all of the environment variables that should be assigned to a running
 // server instance.
 func (s *Server) GetEnvironmentVariables() []string {
+	var defaultIp string
+	var defaultPort int
+	if m := s.Config().Allocations.DefaultMapping; m != nil {
+		defaultIp, defaultPort = m.Ip, m.Port
+	}
+
 	out := []string{
 		fmt.Sprintf("TZ=%s", DetermineServerTimezone(s.Config().EnvVars, config.Get().System.Timezone)),
-		fmt.Sprintf("STARTUP=%s", parseInvocation(s.Config().Invocation, s.Config().EnvVars, s.MemoryLimit(), s.Config().Allocations.DefaultMapping.Port, s.Config().Allocations.DefaultMapping.Ip)),
+		fmt.Sprintf("STARTUP=%s", parseInvocation(s.Config().Invocation, s.Config().EnvVars, s.MemoryLimit(), defaultPort, defaultIp)),
 		fmt.Sprintf("SERVER_MEMORY=%d", s.MemoryLimit()),
-		fmt.Sprintf("SERVER_IP=%s", s.Config().Allocations.DefaultMapping.Ip),
-		fmt.Sprintf("SERVER_PORT=%d", s.Config().Allocations.DefaultMapping.Port),
+		fmt.Sprintf("SERVER_IP=%s", defaultIp),
+		fmt.Sprintf("SERVER_PORT=%d", defaultPort),
 	}
 
 eloop:
@@ -275,12 +285,8 @@ func (s *Server) Sync() error {
 
 	// Update the disk space limits for the server whenever the configuration for
 	// it changes.
-	if config.Get().System.Quotas.Enabled {
-		if err = quotas.SetQuota(s.DiskSpace(), s.ID()); err != nil {
-			return err
-		}
-	} else {
-		s.fs.SetDiskLimit(s.DiskSpace())
+	if err := s.syncDiskLimit(); err != nil {
+		return err
 	}
 
 	s.SyncWithEnvironment()
@@ -307,16 +313,26 @@ func (s *Server) Sync() error {
 func (s *Server) SyncWithConfiguration(cfg remote.ServerConfigurationResponse) error {
 	prevEnabled, prevDirectory := s.Config().GetFastDL()
 
-	c := Configuration{
+	c := configurationData{
 		CrashDetectionEnabled: config.Get().System.CrashDetection.CrashDetectionEnabled,
 	}
 	if err := json.Unmarshal(cfg.Settings, &c); err != nil {
 		return errors.WithStackIf(err)
 	}
 
+	// Only accept a UUID from the Panel, and never allow it to change once the
+	// server has been created.
+	if !govalidator.IsUUID(c.Uuid) {
+		return errors.New("server: configuration returned by the Panel contains an invalid server uuid")
+	}
+	if id := s.ID(); id != "" && id != c.Uuid {
+		return errors.New("server: configuration returned by the Panel is for a different server")
+	}
+
 	// Older panels omit fastdl from settings; preserve in-memory FastDL across Sync/restart.
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(cfg.Settings, &raw); err == nil {
+		_, c.crashDetectionFromPanel = raw["crash_detection_enabled"]
 		if _, ok := raw["fastdl"]; !ok {
 			c.FastDL.Enabled = prevEnabled
 			c.FastDL.Directory = prevDirectory
@@ -326,14 +342,9 @@ func (s *Server) SyncWithConfiguration(cfg remote.ServerConfigurationResponse) e
 	s.cfg.mu.Lock()
 	defer s.cfg.mu.Unlock()
 
-	// Lock the new configuration. Since we have the deferred Unlock above we need
-	// to make sure that the NEW configuration object is already locked since that
-	// defer is running on the memory address for "s.cfg.mu" which we're explicitly
-	// changing on the next line.
-	c.mu.Lock()
-
-	//goland:noinspection GoVetCopyLock
-	s.cfg = c
+	// Only replace the values, never the mutex, since other goroutines may be
+	// waiting to acquire it and would never be woken if it were overwritten.
+	s.cfg.configurationData = c
 
 	s.Lock()
 	s.procConfig = cfg.ProcessConfiguration
@@ -385,6 +396,30 @@ func (s *Server) ProcessConfiguration() *remote.ProcessConfiguration {
 // Filesystem returns an instance of the filesystem for this server.
 func (s *Server) Filesystem() *filesystem.Filesystem {
 	return s.fs
+}
+
+var (
+	ensureQuota = quotas.EnsureQuota
+	setQuota    = quotas.SetQuota
+)
+
+// syncDiskLimit applies the server's disk limit. With quotas the server's data
+// directory is made first when it is missing, for example after it was
+// removed by hand, and its quota project is set on it again; otherwise the
+// quota can't be applied and a reinstall, which is the way to restore the
+// directory, would fail before it gets to make it.
+func (s *Server) syncDiskLimit() error {
+	if !config.Get().System.Quotas.Enabled {
+		s.fs.SetDiskLimit(s.DiskSpace())
+		return nil
+	}
+	if err := s.EnsureDataDirectoryExists(); err != nil {
+		return err
+	}
+	if err := ensureQuota(s.Config().Pid, s.ID()); err != nil {
+		return err
+	}
+	return setQuota(s.DiskSpace(), s.ID())
 }
 
 // EnsureDataDirectoryExists ensures that the data directory for the server
@@ -510,7 +545,7 @@ func (s *Server) ToAPIResponse() APIResponse {
 		State:         s.Environment.State(),
 		IsSuspended:   s.IsSuspended(),
 		Utilization:   s.Proc(),
-		Configuration: *s.Config(),
+		Configuration: s.cfg.snapshot(),
 		Runtime:       s.Runtime(),
 	}
 }

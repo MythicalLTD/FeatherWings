@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"github.com/mythicalltd/featherwings/internal/metrics"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mythicalltd/featherwings/internal/models"
@@ -28,18 +30,20 @@ type Client interface {
 	ResetServersState(ctx context.Context) error
 	SetArchiveStatus(ctx context.Context, uuid string, successful bool) error
 	SetBackupStatus(ctx context.Context, backup string, data BackupRequest) error
-	SendRestorationStatus(ctx context.Context, backup string, successful bool) error
+	SendRestorationStatus(ctx context.Context, backup string, server string, successful bool) error
 	SetInstallationStatus(ctx context.Context, uuid string, data InstallStatusRequest) error
 	SetTransferStatus(ctx context.Context, uuid string, successful bool) error
 	SetImportStatus(ctx context.Context, uuid string, data ImportStatusRequest) error
 	ValidateSftpCredentials(ctx context.Context, request SftpAuthRequest) (SftpAuthResponse, error)
 	SendActivityLogs(ctx context.Context, activity []models.Activity) error
 	PushServerStateChange(ctx context.Context, sid string, stateChange ServerStateChange) error
+	SetCredentials(id, token string)
 }
 
 type client struct {
 	httpClient    *http.Client
 	baseUrl       string
+	mu            sync.RWMutex
 	tokenId       string
 	token         string
 	maxAttempts   int
@@ -69,6 +73,22 @@ func WithCredentials(id, token string) ClientOption {
 		c.tokenId = id
 		c.token = token
 	}
+}
+
+// SetCredentials replaces the credentials used when making requests to the
+// remote API endpoint.
+func (c *client) SetCredentials(id, token string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.tokenId = id
+	c.token = token
+}
+
+// credentials returns the credentials currently in use by this client.
+func (c *client) credentials() (string, string) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.tokenId, c.token
 }
 
 // WithHttpClient sets the underlying HTTP client instance to use when making
@@ -116,10 +136,11 @@ func (c *client) requestOnce(ctx context.Context, method, path string, body io.R
 		return nil, err
 	}
 
-	req.Header.Set("User-Agent", fmt.Sprintf("FeatherPanel Wings/v%s (id:%s)", system.Version, c.tokenId))
+	tokenId, token := c.credentials()
+	req.Header.Set("User-Agent", fmt.Sprintf("FeatherPanel Wings/v%s (id:%s)", system.Version, tokenId))
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s.%s", c.tokenId, c.token))
+	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s.%s", tokenId, token))
 
 	// Add custom headers if they exist
 	if c.customHeaders != nil {
@@ -137,8 +158,12 @@ func (c *client) requestOnce(ctx context.Context, method, path string, body io.R
 
 	res, err := c.httpClient.Do(req)
 	if err != nil {
+		if ctx.Err() == nil {
+			metrics.RecordPanelResponse(0, err)
+		}
 		return nil, err
 	}
+	metrics.RecordPanelResponse(res.StatusCode, nil)
 
 	bodyBytes, err := io.ReadAll(res.Body)
 	if err != nil {

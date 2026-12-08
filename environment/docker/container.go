@@ -3,6 +3,7 @@ package docker
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"runtime"
@@ -12,7 +13,6 @@ import (
 
 	"emperror.dev/errors"
 	"github.com/apex/log"
-	"github.com/buger/jsonparser"
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 	dockerImage "github.com/docker/docker/api/types/image"
@@ -89,40 +89,18 @@ func (e *Environment) Attach(ctx context.Context) error {
 				return
 			}
 
-			// Stream ended; only mark offline if Docker agrees the container is gone/stopped.
-			// If it is still running (unexpected detach / race), try to re-attach instead of
-			// leaving the panel stuck on offline while console may still briefly stream.
-			rctx, rcancel := context.WithTimeout(context.Background(), DefaultDockerOpTimeout)
-			running, rerr := e.IsRunning(rctx)
-			rcancel()
-			if rerr == nil && running {
-				e.log().Warn("attach stream closed while container is still running; attempting re-attach")
-				rctx, rcancel := context.WithTimeout(context.Background(), time.Second*15)
-				defer rcancel()
-				if aerr := e.Attach(rctx); aerr != nil {
-					e.log().WithField("error", aerr).Error("failed to re-attach after unexpected stream close")
-					sctx, scancel := context.WithTimeout(context.Background(), DefaultDockerOpTimeout)
-					stillRunning, serr := e.IsRunning(sctx)
-					scancel()
-					if serr != nil || !stillRunning {
-						e.SetState(environment.ProcessOfflineState)
-					}
-				}
+			// Stream ended. Only mark the server offline once Docker confirms the
+			// container stopped or is gone; a container that keeps running is
+			// attached to again, or terminated if that keeps failing.
+			if e.reattach() {
 				return
 			}
-
 			e.SetState(environment.ProcessOfflineState)
 		}()
 
-		go func() {
-			if err := e.pollResources(pollCtx); err != nil {
-				if !errors.Is(err, context.Canceled) {
-					e.log().WithField("error", err).Error("error during environment resource polling")
-				} else {
-					e.log().Warn("stopping server resource polling: context canceled")
-				}
-			}
-		}()
+		// Single entry point for the stats poller so a later EnsureResourcePolling
+		// (runtime reconcile) cannot start a second loop for the same container.
+		e.EnsureResourcePolling(pollCtx)
 
 		if err := system.ScanReader(stream.Reader, func(v []byte) {
 			e.logCallbackMx.Lock()
@@ -137,6 +115,202 @@ func (e *Environment) Attach(ctx context.Context) error {
 	return nil
 }
 
+// maxAttachFailuresPerWindow is how many times attaching to a container that
+// Docker confirms is running may fail within reattachWindow before the
+// container is terminated. A container whose stream is lost but that can be
+// attached to again is never terminated for it; frequent losses only slow
+// down how fast it is attached to again.
+const (
+	maxAttachFailuresPerWindow = 3
+	reattachWindow             = 5 * time.Minute
+	// maxDropsBeforeSlowdown is how many lost streams within reattachWindow
+	// are attached to again straight away.
+	maxDropsBeforeSlowdown = 3
+)
+
+// reattachInspectDelay is the first wait between two attempts to reach Docker
+// and reattachMaxDelay the longest one. reattachWaitLimit bounds how long
+// Wings waits for Docker to answer before it stops waiting; the container is
+// not terminated in that case.
+var (
+	reattachInspectDelay = time.Second
+	reattachMaxDelay     = 30 * time.Second
+	reattachWaitLimit    = 10 * time.Minute
+)
+
+// reattach is called when the attached stream of a session ends. It returns
+// false when Docker reports the container stopped or gone, so the caller marks
+// the server offline, and true when the stream was taken care of here.
+//
+//   - While Docker does not answer (for example while dockerd restarts with
+//     live-restore), Wings keeps asking with a backoff and never terminates
+//     the container. If Docker still doesn't answer after reattachWaitLimit,
+//     the server is marked offline without a crash being detected; the
+//     runtime reconciliation attaches to the container again once Docker
+//     reports it running.
+//   - A running container is attached to again.
+//   - The container is only terminated when Docker confirms it is running and
+//     attaching to it failed maxAttachFailuresPerWindow times within
+//     reattachWindow, since it would otherwise run without console, stats or
+//     disk limit.
+//
+// Waiting stops, leaving the state alone, as soon as another attach session
+// takes over or the server's state is changed elsewhere, for example by a
+// power action or the server being deleted.
+func (e *Environment) reattach() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), reattachWaitLimit)
+	defer cancel()
+
+	startState := e.State()
+	takenOver := func() bool {
+		return e.IsAttached() || e.State() != startState
+	}
+
+	delay := reattachInspectDelay
+	wait := func() bool {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(delay):
+		}
+		delay = min(delay*2, reattachMaxDelay)
+		return true
+	}
+
+	drops := e.recordStreamDrop()
+	if drops > maxDropsBeforeSlowdown {
+		// The stream keeps getting lost; don't hammer Docker with attaches.
+		delay = min(reattachInspectDelay*time.Duration(1<<min(drops-maxDropsBeforeSlowdown, 5)), reattachMaxDelay)
+		if !wait() {
+			return e.stopWaiting(takenOver)
+		}
+	}
+
+	for {
+		if takenOver() {
+			return true
+		}
+		running, err := e.inspectRunning(ctx)
+		switch {
+		case client.IsErrNotFound(err):
+			return false
+		case err != nil:
+			e.log().WithField("error", err).Warn("attach stream closed and Docker is not answering; waiting for it before deciding anything")
+			if !wait() {
+				return e.stopWaiting(takenOver)
+			}
+			continue
+		case !running:
+			return false
+		}
+
+		e.log().Warn("attach stream closed while container is still running; attempting re-attach")
+		actx, acancel := context.WithTimeout(ctx, DefaultDockerOpTimeout)
+		aerr := e.Attach(actx)
+		acancel()
+		if aerr == nil {
+			return true
+		}
+
+		// Only a failure Docker confirms right away, by reporting the container
+		// as still running, counts towards terminating it. When Docker can't
+		// be reached the attach is simply tried again once it answers.
+		running, err = e.inspectRunning(ctx)
+		switch {
+		case client.IsErrNotFound(err):
+			return false
+		case err == nil && !running:
+			return false
+		case err == nil && running:
+			if e.recordAttachFailure() >= maxAttachFailuresPerWindow {
+				e.log().WithField("error", aerr).Error("unable to attach to running container, terminating it")
+				if e.terminateUnmanaged(ctx) {
+					return false
+				}
+				return e.stopWaiting(takenOver)
+			}
+			e.log().WithField("error", aerr).Error("failed to re-attach after unexpected stream close, retrying")
+		default:
+			e.log().WithField("error", aerr).Warn("failed to re-attach while Docker is not answering, retrying")
+		}
+		if !wait() {
+			return e.stopWaiting(takenOver)
+		}
+	}
+}
+
+// stopWaiting is used when reattach stops waiting for Docker. Unless another
+// session took over, the server is marked offline through stopping, so it is
+// not treated as a crash, and the container is left alone.
+func (e *Environment) stopWaiting(takenOver func() bool) bool {
+	if takenOver() {
+		return true
+	}
+	e.log().Error("Docker did not answer in time after the attach stream closed; marking the server offline without terminating the container")
+	e.SetState(environment.ProcessStoppingState)
+	e.SetState(environment.ProcessOfflineState)
+	return true
+}
+
+// inspectRunning reports whether Docker says the container is running.
+func (e *Environment) inspectRunning(ctx context.Context) (bool, error) {
+	ictx, icancel := context.WithTimeout(ctx, DefaultDockerOpTimeout)
+	defer icancel()
+	c, err := e.ContainerInspect(ictx)
+	if err != nil {
+		return false, err
+	}
+	return c.State != nil && c.State.Running, nil
+}
+
+// recordStreamDrop counts a lost stream and returns how many were lost within
+// the current reattachWindow.
+func (e *Environment) recordStreamDrop() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if time.Since(e.droppedAt) > reattachWindow {
+		e.droppedAt = time.Now()
+		e.droppedCount = 0
+	}
+	e.droppedCount++
+	return e.droppedCount
+}
+
+// recordAttachFailure counts a confirmed failure to attach to the running
+// container and returns how many happened within the current reattachWindow.
+func (e *Environment) recordAttachFailure() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if time.Since(e.reattachedAt) > reattachWindow {
+		e.reattachedAt = time.Now()
+		e.reattachedCount = 0
+	}
+	e.reattachedCount++
+	return e.reattachedCount
+}
+
+// terminateUnmanaged SIGKILLs a container that Docker reports running but that
+// can't be attached to. A failed kill is retried with a backoff until ctx ends;
+// it returns true once the container is known to be stopped or gone.
+func (e *Environment) terminateUnmanaged(ctx context.Context) bool {
+	backoff := reattachInspectDelay
+	for attempt := 1; ; attempt++ {
+		tctx, tcancel := context.WithTimeout(ctx, time.Second*30)
+		err := e.Terminate(tctx, "SIGKILL")
+		tcancel()
+		if err == nil {
+			return true
+		}
+		e.log().WithField("error", err).WithField("attempt", attempt).Error("failed to terminate container that could not be attached to, retrying")
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(backoff):
+		}
+		backoff = min(backoff*2, reattachMaxDelay)
+	}
+}
+
 // InSituUpdate performs an in-place update of the Docker container's resource
 // limits without actually making any changes to the operational state of the
 // container. This allows memory, cpu, and IO limitations to be adjusted on the
@@ -145,7 +319,8 @@ func (e *Environment) InSituUpdate() error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second*10)
 	defer cancel()
 
-	if _, err := e.ContainerInspect(ctx); err != nil {
+	c, err := e.ContainerInspect(ctx)
+	if err != nil {
 		// If the container doesn't exist for some reason there really isn't anything
 		// we can do to fix that in this process (it doesn't make sense at least). In those
 		// cases just return without doing anything since we still want to save the configuration
@@ -158,6 +333,12 @@ func (e *Environment) InSituUpdate() error {
 		return errors.Wrap(err, "environment/docker: could not inspect container")
 	}
 
+	// The kernel rejects a CFS quota lower than the current burst, so remove the
+	// burst before updating the limits and re-apply it afterwards.
+	if c.State != nil {
+		e.clearCpuBurst(c.ID, c.State.Pid)
+	}
+
 	// CPU pinning cannot be removed once it is applied to a container. The same is true
 	// for removing memory limits, a container must be re-created.
 	//
@@ -167,6 +348,8 @@ func (e *Environment) InSituUpdate() error {
 	}); err != nil {
 		return errors.Wrap(err, "environment/docker: could not update container")
 	}
+
+	e.applyCpuBurst(ctx)
 	return nil
 }
 
@@ -385,22 +568,37 @@ func (e *Environment) Destroy() error {
 // SendCommand sends the specified command to the stdin of the running container
 // instance. There is no confirmation that this data is sent successfully, only
 // that it gets pushed into the stdin.
+// commandWriteTimeout is the amount of time allowed for a command to be written
+// to the container before giving up.
+var commandWriteTimeout = time.Second * 10
+
 func (e *Environment) SendCommand(c string) error {
-	if !e.IsAttached() {
-		return errors.Wrap(ErrNotAttached, "environment/docker: cannot send command to container")
+	// Commands may not contain control characters, other than tabs.
+	if strings.ContainsFunc(c, func(r rune) bool {
+		return (r < 0x20 && r != '\t' && r != '\n' && r != '\r') || r == 0x7f
+	}) {
+		return errors.New("environment/docker: command contains control characters")
 	}
 
 	e.mu.RLock()
-	defer e.mu.RUnlock()
+	stream := e.stream
+	stop := e.meta.Stop
+	e.mu.RUnlock()
+	if stream == nil {
+		return errors.Wrap(ErrNotAttached, "environment/docker: cannot send command to container")
+	}
 
 	// If the command being processed is the same as the process stop command then we
 	// want to mark the server as entering the stopping state otherwise the process will
 	// stop and Wings will think it has crashed and attempt to restart it.
-	if e.meta.Stop.Type == "command" && c == e.meta.Stop.Value {
+	if stop.Type == "command" && c == stop.Value {
 		e.SetState(environment.ProcessStoppingState)
 	}
 
-	_, err := e.stream.Conn.Write([]byte(c + "\n"))
+	// The process may never read its input, so don't wait forever for there to be
+	// room for the command.
+	_ = stream.Conn.SetWriteDeadline(time.Now().Add(commandWriteTimeout))
+	_, err := stream.Conn.Write([]byte(c + "\n"))
 
 	return errors.Wrap(err, "environment/docker: could not write to container stream")
 }
@@ -469,58 +667,175 @@ func (e *Environment) ensureImageExists(image string) error {
 		imagePullOptions.RegistryAuth = b64
 	}
 
+	// fallbackToLocal is used when the pull fails, either when it is requested or
+	// part way through the stream. If the image already exists locally the error
+	// is logged and the local image is used.
+	// fallbackToLocal is used when the pull fails, either when it is requested or
+	// part way through the stream. If the image already exists locally the error
+	// is logged and the local image is used. The image is looked up by reference,
+	// so equivalent forms such as "alpine:latest" and
+	// "docker.io/library/alpine:latest" both match.
+	fallbackToLocal := func(pullErr error) error {
+		if _, ierr := e.client.ImageInspect(ctx, image); ierr != nil {
+			if !client.IsErrNotFound(ierr) {
+				return errors.Wrap(ierr, "environment/docker: failed to inspect local image")
+			}
+			return errors.Wrapf(pullErr, "environment/docker: failed to pull \"%s\" image for server", image)
+		}
+
+		log.WithFields(log.Fields{
+			"image":        image,
+			"container_id": e.Id,
+			"err":          pullErr.Error(),
+		}).Warn("unable to pull requested image from remote source, however the image exists locally")
+		return nil
+	}
+
 	out, err := e.client.ImagePull(ctx, image, imagePullOptions)
 	if err != nil {
-		images, ierr := e.client.ImageList(ctx, dockerImage.ListOptions{})
-		if ierr != nil {
-			// Well damn, something has gone really wrong here, just go ahead and abort there
-			// isn't much anything we can do to try and self-recover from this.
-			return errors.Wrap(ierr, "environment/docker: failed to list images")
-		}
-
-		for _, img := range images {
-			for _, t := range img.RepoTags {
-				if t != image {
-					continue
-				}
-
-				log.WithFields(log.Fields{
-					"image":        image,
-					"container_id": e.Id,
-					"err":          err.Error(),
-				}).Warn("unable to pull requested image from remote source, however the image exists locally")
-
-				// Okay, we found a matching container image, in that case just go ahead and return
-				// from this function, since there is nothing else we need to do here.
-				return nil
-			}
-		}
-
-		return errors.Wrapf(err, "environment/docker: failed to pull \"%s\" image for server", image)
+		return fallbackToLocal(err)
 	}
 	defer out.Close()
 
 	log.WithField("image", image).Debug("pulling docker image... this could take a bit of time")
 
-	// I'm not sure what the best approach here is, but this will block execution until the image
-	// is done being pulled, which is what we need.
-	scanner := bufio.NewScanner(out)
-
-	for scanner.Scan() {
-		b := scanner.Bytes()
-		status, _ := jsonparser.GetString(b, "status")
-		progress, _ := jsonparser.GetString(b, "progress")
-
-		e.Events().Publish(environment.DockerImagePullStatus, status+" "+progress)
-	}
-
-	if err := scanner.Err(); err != nil {
+	// This blocks until the image is done being pulled, which is what we need.
+	if err := ReadImagePull(out, func(status string) {
+		e.Events().Publish(environment.DockerImagePullStatus, status)
+	}); err != nil {
+		if IsImagePullStreamError(err) {
+			return fallbackToLocal(err)
+		}
 		return err
 	}
 
 	log.WithField("image", image).Debug("completed docker image pull")
 
 	return nil
+}
+
+// imagePullMessage is a single message of the JSON stream Docker returns for
+// an image pull.
+type imagePullMessage struct {
+	ID             string `json:"id"`
+	Status         string `json:"status"`
+	Progress       string `json:"progress"`
+	ProgressDetail *struct {
+		Current int64  `json:"current"`
+		Total   int64  `json:"total"`
+		Units   string `json:"units"`
+	} `json:"progressDetail"`
+	Error       string `json:"error"`
+	ErrorDetail *struct {
+		Message string `json:"message"`
+	} `json:"errorDetail"`
+}
+
+// imagePullStreamError is an error Docker reported inside the pull stream,
+// after the pull request itself was accepted, such as a missing manifest, a
+// registry rate limit or a failed layer download.
+type imagePullStreamError struct {
+	message string
+}
+
+func (e *imagePullStreamError) Error() string {
+	return e.message
+}
+
+// IsImagePullStreamError reports whether err is a failure Docker reported in
+// the stream of an image pull, as returned by ReadImagePull.
+func IsImagePullStreamError(err error) bool {
+	var streamErr *imagePullStreamError
+	return errors.As(err, &streamErr)
+}
+
+// ReadImagePull reads the JSON stream returned by an image pull until it ends,
+// passing a status line for each progress message to publish. Docker answers a
+// pull with 200 and reports failures as a message in the stream, so those are
+// returned as an *imagePullStreamError.
+func ReadImagePull(r io.Reader, publish func(string)) error {
+	decoder := json.NewDecoder(r)
+	for {
+		var msg imagePullMessage
+		if err := decoder.Decode(&msg); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return errors.Wrap(err, "environment/docker: failed to read image pull progress")
+		}
+
+		if msg.ErrorDetail != nil && msg.ErrorDetail.Message != "" {
+			return &imagePullStreamError{message: msg.ErrorDetail.Message}
+		}
+		if msg.Error != "" {
+			return &imagePullStreamError{message: msg.Error}
+		}
+		if msg.ErrorDetail != nil {
+			return &imagePullStreamError{message: "image pull failed without an error message"}
+		}
+
+		progress := msg.Progress
+		if p := msg.ProgressDetail; p != nil && (p.Current > 0 || p.Total > 0) {
+			progress = formatPullProgress(p.Current, p.Total, p.Units)
+		}
+
+		parts := make([]string, 0, 3)
+		for _, part := range []string{msg.ID, msg.Status, progress} {
+			if part = strings.TrimSpace(part); part != "" {
+				parts = append(parts, part)
+			}
+		}
+		if len(parts) > 0 {
+			publish(strings.Join(parts, " "))
+		}
+	}
+}
+
+// formatPullProgress formats the progress of a single layer of an image pull,
+// such as "[=========>          ] 45% (20.3 MiB/45.0 MiB)".
+func formatPullProgress(current, total int64, units string) string {
+	const width = 20
+
+	if current < 0 {
+		current = 0
+	}
+	if units == "s" {
+		return fmt.Sprintf("%ds elapsed", current)
+	}
+	if units != "" && units != "bytes" {
+		return fmt.Sprintf("%d %s", current, units)
+	}
+	if total <= 0 {
+		if current > 0 {
+			return formatPullBytes(current)
+		}
+		return ""
+	}
+	if current > total {
+		current = total
+	}
+
+	ratio := float64(current) / float64(total)
+	filled := int(ratio * width)
+	bar := strings.Repeat("=", filled)
+	if filled < width {
+		bar += ">" + strings.Repeat(" ", width-filled-1)
+	}
+	return fmt.Sprintf("[%s] %d%% (%s/%s)", bar, int(ratio*100), formatPullBytes(current), formatPullBytes(total))
+}
+
+// formatPullBytes formats a byte count using binary units.
+func formatPullBytes(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for m := n / unit; m >= unit && exp < 5; m /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
 }
 
 func (e *Environment) convertMounts() []mount.Mount {

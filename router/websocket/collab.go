@@ -4,18 +4,20 @@ import (
 	"emperror.dev/errors"
 
 	"github.com/mythicalltd/featherwings/internal/models"
+	"github.com/mythicalltd/featherwings/router/tokens"
 	"github.com/mythicalltd/featherwings/server"
 	"github.com/mythicalltd/featherwings/server/collab"
 )
 
 const ErrMissingPermissionMessage = "missing permission"
 
-func (h *Handler) handleCollab(m Message) error {
+// handleCollab handles a collaborative editing event. jwt is the token that was
+// validated for this message, which is used for every permission check.
+func (h *Handler) handleCollab(m Message, jwt *tokens.WebsocketPayload) error {
 	if len(m.Args) < 1 {
 		return nil
 	}
 	path := m.Args[0]
-	jwt := h.GetJwt()
 	if jwt == nil {
 		return ErrJwtNotPresent
 	}
@@ -78,7 +80,7 @@ func (h *Handler) handleCollab(m Message) error {
 		}
 		err = manager.Save(h.Uuid(), userUUID, path, force, expected)
 		if err == nil {
-			h.server.SaveActivity(h.ra, server.ActivitySftpWrite, models.ActivityMeta{
+			h.server.SaveActivity(h.activity(jwt), server.ActivitySftpWrite, models.ActivityMeta{
 				"file": path,
 			})
 		}

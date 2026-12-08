@@ -23,6 +23,9 @@ type MotdServer struct {
 	cancel     context.CancelFunc
 	wg         sync.WaitGroup
 	logger     *log.Entry
+
+	slotsOnce sync.Once
+	slots     chan struct{}
 }
 
 // NewMotdServer creates a new MOTD server instance
@@ -78,13 +81,48 @@ func (s *MotdServer) acceptConnections() {
 	}
 }
 
+const (
+	// javaMaxPacketLength is the largest packet accepted from a client. The
+	// handshake, status, ping and login start packets are all far smaller.
+	javaMaxPacketLength = 32 * 1024
+	// javaMaxConnections is the most connections handled at once for a port.
+	javaMaxConnections = 128
+)
+
+var (
+	// javaReadTimeout is how long a client may take to send the next data.
+	javaReadTimeout = 10 * time.Second
+	// javaWriteTimeout is how long a single write to a client may take.
+	javaWriteTimeout = 10 * time.Second
+	// javaConnectionLifetime is the longest a connection is kept open, not
+	// counting the configured response delays.
+	javaConnectionLifetime = 30 * time.Second
+)
+
 // handleConnection handles a single client connection
 func (s *MotdServer) handleConnection(conn net.Conn) {
 	defer s.wg.Done()
 	defer conn.Close()
+	defer func() {
+		if r := recover(); r != nil {
+			s.logger.WithField("panic", r).Error("recovered from a panic while handling a MOTD connection")
+		}
+	}()
+
+	if !s.acquireSlot() {
+		return
+	}
+	defer s.releaseSlot()
+
+	lifetime := javaConnectionLifetime
+	if s.javaConfig != nil {
+		lifetime += time.Duration(max(s.javaConfig.StatusResponseDelay, 0)+max(s.javaConfig.DisconnectDelay, 0)) * time.Millisecond
+	}
+	closeAt := time.Now().Add(lifetime)
 
 	var buffer []byte
 	state := "handshake"
+	readBuf := make([]byte, 4096)
 
 	for {
 		select {
@@ -92,7 +130,11 @@ func (s *MotdServer) handleConnection(conn net.Conn) {
 			return
 		default:
 			// Read data
-			readBuf := make([]byte, 4096)
+			deadline := time.Now().Add(javaReadTimeout)
+			if deadline.After(closeAt) {
+				deadline = closeAt
+			}
+			_ = conn.SetReadDeadline(deadline)
 			n, err := conn.Read(readBuf)
 			if err != nil {
 				return
@@ -102,12 +144,22 @@ func (s *MotdServer) handleConnection(conn net.Conn) {
 
 			// Process packets
 			for len(buffer) > 0 {
+				if !time.Now().Before(closeAt) {
+					return
+				}
 				length, lengthBytes, ok := readVarInt(buffer, 0)
 				if !ok {
-					return
+					// Wait for the rest of the length, unless it can never be valid.
+					if len(buffer) >= 5 {
+						return
+					}
+					break
 				}
 
 				packetLength := int(length)
+				if packetLength < 0 || packetLength > javaMaxPacketLength {
+					return
+				}
 				totalLength := lengthBytes + packetLength
 
 				if len(buffer) < totalLength {
@@ -137,14 +189,19 @@ func (s *MotdServer) handleConnection(conn net.Conn) {
 						}
 					}
 				} else if state == "status" && packetID == 0x00 {
-					// Status request - send response immediately with status info
-					s.sendStatusResponse(conn)
-				} else if state == "status" && packetID == 0x01 {
+					// Status request - send response immediately with status info.
+					// Only one status response is sent per connection, after which
+					// only the ping is answered.
+					if !s.sendStatusResponse(conn, closeAt) {
+						return
+					}
+					state = "ping"
+				} else if (state == "status" || state == "ping") && packetID == 0x01 {
 					// Ping request - handle based on config
 					if s.javaConfig != nil && !s.javaConfig.ShowAsUnhealthy {
 						// Respond to ping if configured to show as healthy
 						// Send ping response (same data back)
-						conn.Write(fullPacket)
+						_ = writeWithTimeout(conn, fullPacket, closeAt)
 					}
 					// Otherwise don't respond to make server show as unhealthy/trying to connect
 					// Not responding to ping makes the client mark it as unhealthy
@@ -152,7 +209,7 @@ func (s *MotdServer) handleConnection(conn net.Conn) {
 					return
 				} else if state == "login" && packetID == 0x00 {
 					// Login attempt - send disconnect
-					s.sendDisconnect(conn)
+					s.sendDisconnect(conn, closeAt)
 					return
 				}
 			}
@@ -160,11 +217,63 @@ func (s *MotdServer) handleConnection(conn net.Conn) {
 	}
 }
 
-// sendStatusResponse sends a status response to the client
-func (s *MotdServer) sendStatusResponse(conn net.Conn) {
+// acquireSlot reserves one of the connections that may be handled at once,
+// returning false when all of them are in use.
+func (s *MotdServer) acquireSlot() bool {
+	s.slotsOnce.Do(func() {
+		s.slots = make(chan struct{}, javaMaxConnections)
+	})
+	select {
+	case s.slots <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *MotdServer) releaseSlot() {
+	<-s.slots
+}
+
+// writeWithTimeout writes b to the connection, giving up after javaWriteTimeout
+// or when the connection reaches the end of its lifetime at closeAt.
+func writeWithTimeout(conn net.Conn, b []byte, closeAt time.Time) error {
+	deadline := time.Now().Add(javaWriteTimeout)
+	if deadline.After(closeAt) {
+		deadline = closeAt
+	}
+	_ = conn.SetWriteDeadline(deadline)
+	_, err := conn.Write(b)
+	return err
+}
+
+// wait waits for the given delay, returning false without waiting when the
+// delay would end after closeAt, or early when the server is stopped.
+func (s *MotdServer) wait(delay time.Duration, closeAt time.Time) bool {
+	if delay <= 0 {
+		return true
+	}
+	if time.Now().Add(delay).After(closeAt) {
+		return false
+	}
+	t := time.NewTimer(delay)
+	defer t.Stop()
+	select {
+	case <-s.ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// sendStatusResponse sends a status response to the client, returning false
+// when the connection should be closed.
+func (s *MotdServer) sendStatusResponse(conn net.Conn, closeAt time.Time) bool {
 	// Apply status response delay if configured
 	if s.javaConfig != nil && s.javaConfig.StatusResponseDelay > 0 {
-		time.Sleep(time.Duration(s.javaConfig.StatusResponseDelay) * time.Millisecond)
+		if !s.wait(time.Duration(s.javaConfig.StatusResponseDelay)*time.Millisecond, closeAt) {
+			return false
+		}
 	}
 
 	// Use Java-specific description if available, otherwise fall back to regular description
@@ -205,10 +314,10 @@ func (s *MotdServer) sendStatusResponse(conn net.Conn) {
 	packet, err := createStatusPacket(response)
 	if err != nil {
 		s.logger.WithError(err).Error("failed to create status packet")
-		return
+		return false
 	}
 
-	conn.Write(packet)
+	return writeWithTimeout(conn, packet, closeAt) == nil
 }
 
 // parseDescription converts description config to DescriptionInfo
@@ -277,7 +386,7 @@ func (s *MotdServer) parseJSONComponent(v map[string]interface{}) DescriptionInf
 }
 
 // sendDisconnect sends a disconnect message to the client
-func (s *MotdServer) sendDisconnect(conn net.Conn) {
+func (s *MotdServer) sendDisconnect(conn net.Conn, closeAt time.Time) {
 	var message string
 
 	// Use Java-specific description if available, otherwise fall back to regular description
@@ -313,11 +422,13 @@ func (s *MotdServer) sendDisconnect(conn net.Conn) {
 		return
 	}
 
-	conn.Write(packet)
+	if err := writeWithTimeout(conn, packet, closeAt); err != nil {
+		return
+	}
 
 	// Apply disconnect delay if configured
 	if s.javaConfig != nil && s.javaConfig.DisconnectDelay > 0 {
-		time.Sleep(time.Duration(s.javaConfig.DisconnectDelay) * time.Millisecond)
+		s.wait(time.Duration(s.javaConfig.DisconnectDelay)*time.Millisecond, closeAt)
 	}
 }
 

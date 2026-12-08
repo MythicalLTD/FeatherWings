@@ -12,6 +12,7 @@ import (
 	"github.com/mythicalltd/featherwings/config"
 	"github.com/mythicalltd/featherwings/environment"
 	"github.com/mythicalltd/featherwings/server/filesystem/quotas"
+	"github.com/mythicalltd/featherwings/system"
 )
 
 type PowerAction string
@@ -40,6 +41,18 @@ func (pa PowerAction) IsValid() bool {
 
 func (pa PowerAction) IsStart() bool {
 	return pa == PowerActionStart || pa == PowerActionRestart
+}
+
+// terminateBootWait is how long a termination event waits for a start or restart
+// that is still booting the server before terminating without the power lock.
+var terminateBootWait = 30 * time.Second
+
+// isBooting reports whether the server process is offline or starting. When the
+// power lock is held in one of these states, a start or restart is running its
+// pre-boot steps or creating and starting the container.
+func (s *Server) isBooting() bool {
+	st := s.Environment.State()
+	return st == environment.ProcessOfflineState || st == environment.ProcessStartingState
 }
 
 // ExecutingPowerAction checks if there is currently a power action being
@@ -118,9 +131,28 @@ func (s *Server) handlePowerAction(action PowerAction, fromCrashDetection bool, 
 		//
 		// If we did successfully acquire the lock, make sure we release it once we're done
 		// executiong the power actions.
-		if err := s.powerLock.Acquire(); err == nil {
+		err := s.powerLock.Acquire()
+
+		// If the lock is held while the server is offline or starting, a start or restart is
+		// running its pre-boot steps or creating and starting the container. Terminating now
+		// races that boot: the kill is either lost because there is no container to kill yet,
+		// or the server is marked offline right before the boot starts the container, leaving
+		// a running server that reports itself as offline. Wait for the boot to finish and
+		// then terminate the process it started. If the boot does not finish in time, fall
+		// back to terminating without the lock so a stuck process can still be killed.
+		if errors.Is(err, system.ErrLockerLocked) && s.isBooting() {
+			log.Info("waiting for the server to finish booting before processing termination event")
+			ctx, cancel := context.WithTimeout(s.ctx, terminateBootWait)
+			defer cancel()
+			err = s.powerLock.TryAcquire(ctx)
+		}
+
+		if err == nil {
 			log.Info("acquired exclusive lock on power actions, processing event...")
 			defer cleanup()
+		} else if errors.Is(err, system.ErrLockerDestroyed) {
+			// The server is being deleted.
+			return err
 		} else {
 			log.Warn("failed to acquire exclusive lock, ignoring failure for termination event")
 		}
@@ -182,6 +214,8 @@ func (s *Server) handlePowerAction(action PowerAction, fromCrashDetection bool, 
 // Execute a few functions before actually calling the environment start commands. This ensures
 // that everything is ready to go for environment booting, and that the server can even be started.
 func (s *Server) onBeforeStart() error {
+	// Sync also applies the new environment variables and process resource limits
+	// to the environment.
 	s.Log().Info("syncing server configuration with panel")
 	if err := s.Sync(); err != nil {
 		return errors.WithMessage(err, "unable to sync server data from Panel instance")
@@ -192,10 +226,6 @@ func (s *Server) onBeforeStart() error {
 	if s.IsSuspended() {
 		return ErrSuspended
 	}
-
-	// Ensure we sync the server information with the environment so that any new environment variables
-	// and process resource limits are correctly applied.
-	s.SyncWithEnvironment()
 
 	// If a server has unlimited disk space, we don't care enough to block the startup to check remaining.
 	// However, we should trigger a size anyway, as it'd be good to kick it off for other processes.

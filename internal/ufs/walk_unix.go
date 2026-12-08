@@ -46,6 +46,12 @@ func (fs *UnixFS) walkDir(b []byte, parentfd int, name, relative string, d DirEn
 		defer unix.Close(dirfd)
 	}
 	if err != nil {
+		// Report the error to the callback, the same as a failed read below, so
+		// that it can decide whether to continue.
+		err = walkDirFn(parentfd, name, relative, d, err)
+		if err == SkipDir && d.IsDir() {
+			err = nil
+		}
 		return err
 	}
 
@@ -87,8 +93,11 @@ func (fs *UnixFS) walkDir(b []byte, parentfd int, name, relative string, d DirEn
 	return nil
 }
 
-// ReadDirMap .
-// TODO: document
+// ReadDirMap reads the directory at path and calls fn once for each entry.
+// path is resolved relative to fs's root using UnixFS's safe path handling.
+// The entries "." and ".." are omitted. Entries are visited in the order
+// returned by the underlying filesystem; that order is not guaranteed.
+// If fn returns a non-nil error, ReadDirMap stops and returns that error.
 func ReadDirMap[T any](fs *UnixFS, path string, fn func(DirEntry) (T, error)) ([]T, error) {
 	dirfd, name, closeFd, err := fs.safePath(path)
 	defer closeFd()
@@ -196,6 +205,7 @@ func (fs *UnixFS) readDir(fd int, name, relative string, b []byte) ([]DirEntry, 
 		}
 
 		// "Go is like C, except that you just put `unsafe` all over the place".
+		//nolint:gosec // bounded by the size of sde
 		copy((*[unsafe.Sizeof(unix.Dirent{})]byte)(unsafe.Pointer(&sde))[:], workBuffer)
 		workBuffer = workBuffer[sde.Reclen:] // advance buffer for next iteration through loop
 

@@ -119,6 +119,7 @@ func (e *Environment) Start(ctx context.Context) error {
 		// If the server is running update our internal state and continue on with the attach.
 		if c.State.Running {
 			e.SetState(environment.ProcessRunningState)
+			e.applyCpuBurst(ctx)
 
 			return e.Attach(ctx)
 		}
@@ -171,6 +172,8 @@ func (e *Environment) Start(ctx context.Context) error {
 	if err := e.client.ContainerStart(actx, e.Id, container.StartOptions{}); err != nil {
 		return errors.WrapIf(err, "environment/docker: failed to start container")
 	}
+
+	e.applyCpuBurst(actx)
 
 	// No errors, good to continue through.
 	sawError = false
@@ -280,9 +283,11 @@ func (e *Environment) WaitForStop(ctx context.Context, duration time.Duration, t
 
 	// We pass through the timed context for this stop action so that if one of the
 	// internal docker calls fails to ever finish before we've exhausted the time limit
-	// the resources get cleaned up, and the exection is stopped.
+	// the resources get cleaned up, and the exection is stopped. If the process could
+	// not be asked to stop for any reason, fall back to terminating it when allowed.
 	if err := e.Stop(tctx); err != nil {
-		if terminate && errors.Is(err, context.DeadlineExceeded) {
+		if terminate {
+			e.log().WithField("error", err).Warn("failed to stop container")
 			return doTermination("stop")
 		}
 		return err

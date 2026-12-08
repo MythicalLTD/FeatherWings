@@ -114,8 +114,14 @@ func (l Limits) AsContainerResources() container.Resources {
 		Memory:            l.BoundedMemoryLimit(),
 		MemoryReservation: l.MemoryLimit * 1024 * 1024,
 		MemorySwap:        l.ConvertedSwap(),
-		OomKillDisable:    boolPtr(!l.OOMKiller),
 		PidsLimit:         &pids,
+	}
+
+	// Disabling the OOM killer only exists on cgroup v1; cgroup v2 has no such
+	// setting, so Docker ignores it there with a warning on every create and
+	// update. Leave it unset on cgroup v2.
+	if !cgroupV2() {
+		resources.OomKillDisable = boolPtr(!l.OOMKiller)
 	}
 
 	// Only set the block IO weight when the host's cgroup hierarchy can honor it.
@@ -128,9 +134,20 @@ func (l Limits) AsContainerResources() container.Resources {
 	//
 	// @see https://github.com/pterodactyl/panel/issues/3988
 	if l.CpuLimit > 0 {
-		resources.CPUQuota = l.CpuLimit * 1_000
-		resources.CPUPeriod = 100_000
-		resources.CPUShares = 1024
+		period := config.Get().Docker.CpuPeriodMicroseconds()
+		quota := l.CpuLimit * period / 100
+		// The kernel rejects a CFS quota below 1ms, which a small CPU limit with a
+		// short custom cpu_period could otherwise produce. Raise the quota to 1ms
+		// and lengthen the period with it, so the CPU limit stays the same.
+		if quota < 1_000 {
+			quota = 1_000
+			period = 1_000 * 100 / l.CpuLimit
+		}
+		resources.CPUQuota = quota
+		resources.CPUPeriod = period
+		if shares := config.Get().Docker.CpuShares; shares > 0 {
+			resources.CPUShares = shares
+		}
 	}
 
 	// Similar to above, don't set the specific assigned CPUs if we didn't actually limit
@@ -139,7 +156,6 @@ func (l Limits) AsContainerResources() container.Resources {
 		resources.CpusetCpus = l.Threads
 	}
 
-	
 	// Add KVM device mapping if native KVM support is enabled
 	if config.Get().Docker.EnableNativeKVM {
 		kvmDevice := container.DeviceMapping{
@@ -152,6 +168,15 @@ func (l Limits) AsContainerResources() container.Resources {
 	}
 
 	return resources
+}
+
+// cgroupV2 reports whether the host uses the unified cgroup v2 hierarchy.
+var cgroupV2 = func() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	_, err := os.Stat("/sys/fs/cgroup/cgroup.controllers")
+	return err == nil
 }
 
 // blkioWeightSupported reports whether the host's cgroup hierarchy can honor a
@@ -193,10 +218,12 @@ func (v Variables) Get(key string) string {
 	}
 
 	switch val.(type) {
+	case nil:
+		return ""
 	case int:
 		return strconv.Itoa(val.(int))
 	case int32:
-		return strconv.FormatInt(val.(int64), 10)
+		return strconv.FormatInt(int64(val.(int32)), 10)
 	case int64:
 		return strconv.FormatInt(val.(int64), 10)
 	case float32:
@@ -209,8 +236,6 @@ func (v Variables) Get(key string) string {
 		return val.(string)
 	}
 
-	// TODO: I think we can add a check for val == nil and return an empty string for those
-	//  and this warning should theoretically never happen?
 	log.Warn(fmt.Sprintf("failed to marshal environment variable \"%s\" of type %+v into string", key, val))
 
 	return ""

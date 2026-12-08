@@ -1,4 +1,128 @@
-# Changelog
+## Unreleased
+
+### Added
+
+- Support for creating servers from backups by @nayskutzu:
+  - Restores accept `source_server`, the UUID of the server the backup was made of, so a local or PBS backup of another server on this node, including one kept after its server was deleted, can be restored onto a new server. It must be a UUID because it is part of the backup path. Without it the backup is looked up under the restored server, as before.
+  - `DELETE /api/servers/:server?keep_backups=1` leaves the server's local and PBS backups in place, even when `remove_backups_on_server_delete` is on, and answers with the `X-FeatherWings-Backups-Kept: 1` header.
+  - New route `DELETE /api/backups/:server/:backup` deletes a kept backup of a server that no longer exists on the node. It answers 404 when the backup is not there and 409 when the server still exists.
+  - `/download/backup` serves kept backups when the panel marks the token as `kept`; the server UUID in the token has to be a canonical UUID.
+  - The restore status sent to the panel includes the UUID of the restored server, and `/api/system` lists the `backup_restore_from_source` and `keep_backups_on_delete` features.
+
+### Fixed
+
+- Console output no longer stalls when a websocket client drains its buffer at the same moment an older message is dropped from a full buffer. Dropping the oldest message now never waits, so later console lines and disconnecting clients are not held up. by @nayskutzu
+
+- Harden the MOTD listener, archive browsing, file imports and websocket permission checks by @nayskutzu:
+  - The Java MOTD listener of the AlwaysMOTD module refuses packets with an invalid or oversized length instead of stopping Wings, closes connections that stay idle for 10 seconds or stay open longer than 30 seconds (plus the configured response delays), and handles at most 128 connections per port at once.
+  - Browsing a ZIP archive or extracting selected entries from it indexes folders shared by many entries only once, and refuses archives whose entry names are longer than 4096 bytes or too deeply nested to index, with the same 400 answer as an archive that cannot be browsed.
+  - SFTP and FTP imports write through the server filesystem: names sent by the remote server must be a single path element, paths that go through a symlink outside the server folder are refused, imported files count against the disk limit, skip files on the denylist and are owned by the server user. Wiping the destination before an import removes only what is inside the server folder.
+  - Command suggestions and collaborative editing events check the permissions of the token validated for that message.
+  - The built-in FastDL HTTP server has header read and idle timeouts.
+  - `Proc()` returns the resource usage values without copying their lock.
+- MOTD listener, import and collaborative editing follow-up by @nayskutzu:
+  - The Java MOTD listener sends one status response per connection and also ends the connection at the end of its lifetime while waiting to answer. Writes and the configured delays are limited to that lifetime.
+  - Imports skip files on the denylist before they are read from the remote server. An error while inspecting a remote symlink stops the import instead of leaving the file out; a symlink that points nowhere is still skipped.
+  - The activity for a collaborative editing save names the user of the token that authorized the save.
+- A PBS backup picked by its snapshot path must match the requested backup by @nayskutzu: when the snapshot has panel notes for a different backup, the lookup answers 404 instead of using it, so deleting or restoring backup X with the snapshot of backup Y of the same server no longer touches Y. Snapshots without notes (older backups) are still found by their path; when the notes cannot be read, the lookup fails instead of guessing.
+
+## v1.5.3
+
+### Changed
+
+- Update module versions used by Wings, including compress, brotli, websocket, quic-go, go-jose, OpenTelemetry, pkg/sftp and golang.org/x. by @nayskutzu
+
+### Fixed
+
+- File listing, archive, token and log handling follow-up: transfer tokens issued in the same second as a Wings restart are still accepted, archives skip denylisted files when a selected folder path ends with a slash, and the request error log test restores the original logger. by @nayskutzu
+- Tighten file listing, archive, token and log handling: directory listings and SFTP listings no longer show names from the file denylist, archives skip those files inside selected folders and refuse LZIP input, properties files are updated without expanding `${}` references, one-time upload tokens are remembered until they expire, transfer tokens issued before a Wings restart are refused, and request error logs record the path without the query string. by @nayskutzu
+- Server lifecycle and diagnostics hardening by @nayskutzu:
+  - Installs, backup restores and transfers of a server can no longer run at the same time. A restore, install or reinstall requested while one of them is in progress is answered with 409, and an install that loses the race is reported to the panel as unsuccessful without touching the running operation.
+  - The installation log no longer contains the values of password, token, key, license and similar egg variables. They are shown as `********`, also where they appear inside `STARTUP`.
+  - Diagnostics reports (`wings diagnostics` and `/api/system/diagnostics`) remove the node token, the metrics token, JWTs and `token` query parameters from the whole report, including the included `wings.log` lines, and endpoints are removed from the logs as well when they are not included. Uploads time out after 30 seconds and read at most 64 KiB of the paste service's answer.
+  - Syncing a server's configuration from the panel replaces only its values and keeps the lock that guards them, so requests waiting on the configuration during a sync can no longer stay blocked.
+  - Checksums sent with an incoming transfer are read up to 128 bytes; a larger one is refused with 400.
+  - When the console stream of a running container ends, Wings retries a failed inspect before deciding anything, attaches again up to 3 times in 5 minutes, and terminates the container if its state cannot be read or it cannot be attached to, instead of marking the server offline while the container may still be running.
+- SFTP uploads no longer truncate an existing file unless the client asks for it, so resuming an interrupted upload keeps what was already uploaded instead of filling it with zero bytes (pelican-dev/wings#238). An exclusive create of a file that already exists is refused. Setstat now applies the access and modification times the client sends and only changes the permissions when the client sends them, so preserving timestamps no longer resets files to `0644` (pelican-dev/wings#240) by @nayskutzu.
+- With `system.quotas.enabled`, servers can start, restart and reinstall again instead of failing the Panel sync with `quotactl: no such process`. The quota library reads the project quota back as a user quota; that read-back error is now checked by reading the quota as a project quota (pelican-dev/wings#239) by @nayskutzu.
+- With `system.quotas.enabled`, a server whose data folder was removed can be reinstalled again. The folder is made again and its quota project set on it before the quota is applied, instead of the reinstall failing with `lstat ...: no such file or directory` before it gets to make the folder (pelican-dev/wings#244) by @nayskutzu.
+- Folders of a transferred server keep the mode they had on the source node, so a read-only folder (for example `0555`) no longer arrives as `0755`. Modes are applied after the last file is written, deepest folder first (pelican-dev/wings#241) by @nayskutzu.
+- On cgroup v2 hosts Wings no longer sends `OomKillDisable` when creating or updating containers. cgroup v2 has no such setting, so Docker ignored it and logged a warning each time; on cgroup v1 the egg's OOM killer setting is applied as before by @nayskutzu.
+- Restoring a backup without deleting the server's files first now replaces a file or symlink that is in the way of a symlink from the backup, instead of silently keeping the old entry. A folder in the way is kept by @nayskutzu.
+- TOML configuration files are written with the same size and disk space checks as the other formats, so a result that is too large or doesn't fit in the server's disk space leaves the file as it was instead of truncating it by @nayskutzu.
+- When the console stream of a running container ends, Wings now waits for Docker with a backoff (up to 10 minutes) instead of terminating the container when Docker doesn't answer, for example while dockerd restarts with live-restore. The container is only terminated when Docker confirms it is running and attaching to it failed 3 times within 5 minutes; a stream that keeps getting lost but can be attached to again only slows down re-attaching. If Docker still doesn't answer, the server is marked offline without counting as a crash and the runtime reconciliation attaches to it again once Docker reports it running by @nayskutzu.
+- Resource polling (CPU, memory, disk) keeps running when the console attach stream is replaced while the container is still running. A polling request made by the new attach session while the previous session's loop is still shutting down is kept and taken over when that loop exits, instead of being dropped, so usage no longer stays at 0 when runtime reconciliation is disabled. Follow-up to #44. by @nayskutzu
+- A server's state is no longer changed by its console output: a line that equals the egg's stop command does not put a running server into the stopping state. The stopping state is set when the stop command is actually sent (the egg's stop command is now known from start-up, so this also works for servers that were re-attached after a restart of Wings), so crash detection and feature detection keep working. by @nayskutzu
+
+## v1.5.2
+
+### Added
+
+- Health checks and Prometheus metrics. `/health/live` and `/health/ready` return JSON with a result for each check (Docker, data directory writable, free disk space, SFTP listener, Panel reachability), answering 200 or 503; check messages are only shown to authenticated callers. An optional `/metrics` endpoint (off by default, `metrics:` in config.yml) exports Go and process metrics, API request counts and latency, per-server state, CPU, memory, disk, network and uptime by server UUID, servers by state, backups and transfers in progress and failed, SFTP sessions, websocket connections, Docker reachability and Panel contact. It can use its own listener, and is never served on a public address without a bearer token or an IP allowlist. Example Prometheus scrape config, alert rules and a Grafana dashboard are in `contrib/`, see `docs/observability.md`. by @nayskutzu
+
+### Fixed
+
+- Egg YAML config updates no longer change the type of a value shared through a YAML alias: changing an anchored `1` to `1.0` leaves the alias copy as `1`, and whole floats such as `1.0` stay floats in newly added keys. When a replaced value is shared through an alias, the alias is written as a plain copy of the old value. CI, nightly, release and Docker builds use Go 1.27.4, and tests run on Go 1.26.11 and 1.27.4. by @nayskutzu
+- Ported download and YAML config fixes from pelican/wings by @nayskutzu:
+  - Backup and file download links can be used again until they expire instead of only once, so browsers (Chromium download protection), antivirus software, download managers and reconnects no longer get a 404 near the end of large downloads. Downloads support `Range`, `If-Range` and `HEAD`, so they can be resumed. Upload links stay single-use. Ported from pelican/wings#231.
+  - Egg YAML config files keep their comments, blank lines, key order, indentation and quoting when values are replaced, and are not rewritten at all when nothing changed. Merge keys are written as plain `<<` (no `!!merge` tag), which js-yaml can read. Ported from pelican/wings#234 and the YAML part of pelican/wings#247.
+- Generated nginx server proxy configs forward WebSocket upgrades (`proxy_http_version 1.1`, `Upgrade` and `Connection` headers) and send `X-Forwarded-Proto`, so WebSocket connections work behind the proxy. (#37) by @Crackhead-gsk
+- Container, install and image pull fixes, partly ported from pelican/wings (#41) by @nayskutzu:
+  - `/etc/passwd` is mounted read-only into server containers again when `system.user.mount_passwd` is enabled (default), and a matching `/etc/group` is now generated and mounted too (`system.user.group_file`, default `/etc/featherpanel/group`), so images that look up the container user no longer show "I have no name!". The files are written after the system user is resolved, so they carry the right UID and GID (the container UID and GID in rootless mode), and a custom server mount on `/etc/passwd` or `/etc/group` takes precedence over the generated file.
+  - If the installer container is removed before its output is read (for example by a container prune), the installation log is skipped instead of crashing Wings. A panic during an installation is now reported to the panel as a failed install and no longer stops the daemon. Ported from pelican/wings#254.
+  - Image pulls check the Docker pull stream for errors, so a pull that fails part way (missing manifest, registry rate limit) is reported instead of looking successful, and an existing local image is used as a fallback like for other pull errors. The local image is now looked up by reference, so `alpine:latest` also matches `docker.io/library/alpine:latest`. This also applies to installer images. Pull progress in the console shows a progress bar with percentage and sizes. Ported from pelican/wings#248.
+  - One invalid `replace` entry in an egg config file no longer disables all of that file's replacements; only the invalid entries are skipped and logged. Ported from pelican/wings#254.
+  - With ISPN enabled, a port whose only allocations are on 127.0.0.1 is no longer passed to Docker with an empty binding list, which recent Docker Engine versions publish on every interface at a random host port. Same fix as pelican/wings#253.
+
+## v1.5.1
+
+### Security
+
+- A failed incoming transfer on a shared storage pool no longer deletes the server's data folder, which is the source node's live data. Transfers are refused when the server's files already exist on a non-pooled node, only one transfer per server is accepted at a time, and a failed transfer also removes its quota, received backups, install log and machine-id file. Ported from pelican/wings#247. by @nayskutzu
+- Backups received in a transfer are written as 0600 in a 0700 folder, like locally created backups (were 0644 in 0755), and only moved into place after the transfer is verified. Ported from pelican/wings#247. by @nayskutzu
+- SFTP rename and symlink check the target path against the egg's file denylist, not only the source. Ported from pelican/wings#210. by @nayskutzu
+- The CPU burst cgroup path must belong to the container, so a reused PID cannot get the burst written into an unrelated cgroup. A disabled burst is cleared on reattach, and the CPU quota is at least 1ms. Ported from pelican/wings#210. by @nayskutzu
+
+### Fixed
+
+- A kill sent while a server is still booting waits up to 30 seconds for the boot to finish instead of being lost or leaving a running server shown as offline. Ported from pelican/wings#233. by @nayskutzu
+- Docker log drivers other than `local` (fluentd, loki, syslog, ...) no longer get the `local` driver's default options merged in, which made Docker refuse to create the container with "unknown log opt". Ported from pelican/wings#229. by @nayskutzu
+- Invalid, badly signed or expired tokens on downloads, uploads and transfers return 401 instead of 500 and are no longer logged as server errors. Ported from pelican/wings#247. by @nayskutzu
+- Local backups stored in the flat layout used by Pterodactyl Wings (`<backup_dir>/<backup>.tar.gz`) are moved into the server's backup folder when they are downloaded, restored, deleted or transferred, so they no longer 404 in the panel and stay on disk. Wings warns on startup if any are left. Ported from pelican/wings#232. by @nayskutzu
+- Configuration updates from the panel are applied one at a time, so overlapping updates cannot leave Wings and its panel client on different tokens. Ported from pelican/wings#210. by @nayskutzu
+
+## v1.5.0
+
+### Added
+
+- Dropbox backups send the archive's Dropbox `content_hash` with the completion report, so the panel can verify the stored file by hash and not only by size. Needs FeatherPanel v1.5.3. (#32) by @nayskutzu
+
+### Fixed
+
+- Servers restored when Wings boots only auto start when the panel's auto start setting allows it. Needs FeatherPanel v1.5.3. (#19) by @nayskutzu
+- Turning off crash detection for a server applies live; Wings reads the current setting instead of a per server copy, so no Wings restart is needed. Needs FeatherPanel v1.5.3. (#20) by @nayskutzu
+- After a successful incoming transfer the transferring flag is cleared before the panel is told, so the panel can start the server again (FeatherPanel transfer power restore, #368). (#25) by @nayskutzu
+- Filesystem errors keep their not-found error code instead of turning into a generic error. (#17)
+- Environment variables that are `null` in the panel return an empty string instead of logging a warning, and `int32` values no longer panic. (#18)
+- Ported security and bug fixes from pterodactyl/wings and pelican/wings: malformed SFTP Setstat requests no longer crash the node (GHSA-p682-235x-522p), `wings.log` is written through the logrotate wrapper, deauthorizing a user revokes their tokens on every server and only closes their own websockets, and CORS preflights send `Access-Control-Allow-Private-Network`. (#21) by @nayskutzu
+- Security hardening from upstream (#22) by @nayskutzu:
+  - Connection limits for SFTP and websockets, open file limits for SFTP, and HTTP timeouts.
+  - A disk space reserve, a remote download allowlist, and stricter validation of mounts, UUIDs and commands.
+  - Symlink and hard link containment, safer uploads and downloads, and parser hardening.
+  - The panel can now only change the panel-managed settings (debug, uuid, tokens, API and SFTP port) through `POST /api/update`, and new tokens apply without a restart.
+- macOS builds no longer fail on `O_PATH`, and tests that only work on Linux are skipped there. (#22) by @nayskutzu
+
+### Added
+
+- CPU burst: servers with a CPU limit can bank unused CFS quota and spend it on short spikes without raising their long term limit (`docker.cpu_burst.enabled`, default on, and `docker.cpu_burst.percent`, default 100). Needs Linux 5.14+ and a writable cgroup hierarchy, otherwise it is skipped with one warning. `docker.cpu_period` (default 100000µs) makes the CFS period configurable; quotas scale with it so CPU limits stay the same. Reported to the panel as the `cpu_burst` feature. Ported from pterodactyl/wings@2cc8a10. by @nayskutzu
+
+- `resumable` backup adapter for bring-your-own storage (Google Drive, OneDrive, Dropbox). The panel opens the upload session and Wings uploads in chunks with retries, `Retry-After` support and resume after failures, without getting long-lived provider credentials (it only gets the session URL and, for Dropbox, a short-lived access token). Restores accept optional `headers` and resume dropped downloads with `Range` requests. `/api/system` now returns `features.resumable_backup_upload`. See `docs/resumable-backups.md`. by @nayskutzu
+- Chunked, resumable file uploads (`/upload/chunk`), so uploads work behind Cloudflare's 100 MB request limit and continue after a reload or network drop. See `docs/chunked-uploads.md`. Needs FeatherPanel v1.5.3 or newer. by @nayskutzu
+- `system.check_install_exit_code`: mark an install as failed when the install script exits with a non-zero code. It is off by default, and then only a warning is logged. (#23) by @nayskutzu
+- `docker.cpu_shares`: CPU weight for containers that have a CPU limit. The default stays 1024; set it to 0 to use the Docker default. (#23) by @nayskutzu
+- S3 backups upload parts concurrently when the panel sends `max_concurrent_uploads`; otherwise they upload one at a time, as before. (#23) by @nayskutzu
+- The compose example mounts `/run/wings`, where the machine-id files are written. (#23) by @nayskutzu
+- `system.check_install_exit_code` and `docker.cpu_shares` can be set per node from FeatherPanel v1.5.3 (Admin, Nodes, Advanced, #363). (#23)
 
 ## v1.4.1
 

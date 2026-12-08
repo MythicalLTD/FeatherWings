@@ -75,8 +75,11 @@ func (s *FastDLServer) Run() error {
 
 	// Create HTTP server
 	s.server = &http.Server{
-		Addr:    s.Listen,
-		Handler: mux,
+		Addr:              s.Listen,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	// FastDL uses HTTP only (no SSL) - nginx handles SSL if needed

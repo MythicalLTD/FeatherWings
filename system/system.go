@@ -25,10 +25,22 @@ import (
 	"github.com/shirou/gopsutil/v3/mem"
 )
 
+// Features lists optional capabilities so the panel can detect support
+// without comparing version strings.
+var Features = map[string]bool{
+	"resumable_backup_upload": true,
+	"cpu_burst":               true,
+	// Restores accept source_server, DELETE /api/servers/:server accepts
+	// keep_backups and DELETE /api/backups/:server/:backup removes kept backups.
+	"backup_restore_from_source": true,
+	"keep_backups_on_delete":     true,
+}
+
 type Information struct {
-	Version string            `json:"version"`
-	Docker  DockerInformation `json:"docker"`
-	System  System            `json:"system"`
+	Version  string            `json:"version"`
+	Features map[string]bool   `json:"features"`
+	Docker   DockerInformation `json:"docker"`
+	System   System            `json:"system"`
 }
 
 type DockerInformation struct {
@@ -141,7 +153,8 @@ func GetSystemInformation() (*Information, error) {
 	}
 
 	return &Information{
-		Version: Version,
+		Version:  Version,
+		Features: Features,
 		Docker: DockerInformation{
 			Version: version.Version,
 			Cgroups: DockerCgroups{

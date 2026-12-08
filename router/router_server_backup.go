@@ -19,16 +19,12 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mythicalltd/featherwings/config"
+	wnet "github.com/mythicalltd/featherwings/internal/network"
 	"github.com/mythicalltd/featherwings/router/middleware"
 	"github.com/mythicalltd/featherwings/server"
 	"github.com/mythicalltd/featherwings/server/backup"
 	"github.com/mythicalltd/featherwings/server/filesystem"
 )
-
-var blockedBackupRestorePrefixes = []netip.Prefix{
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("198.18.0.0/15"),
-}
 
 type backupDownloadError string
 
@@ -74,6 +70,8 @@ func postServerBackup(c *gin.Context) {
 		adapter = backup.NewS3(client, backupUuid, s.ID(), data.Ignore)
 	case backup.PBSBackupAdapter:
 		adapter = backup.NewPBS(client, backupUuid, s.ID(), data.Ignore)
+	case backup.ResumableBackupAdapter:
+		adapter = backup.NewResumable(client, backupUuid, s.ID(), data.Ignore)
 	default:
 		middleware.CaptureAndAbort(c, errors.New("router/backups: provided adapter is not valid: "+string(data.Adapter)))
 		return
@@ -104,6 +102,7 @@ func postServerBackup(c *gin.Context) {
 // @Param payload body ServerBackupRestoreRequest true "Restore request"
 // @Success 202 {string} string "Accepted"
 // @Failure 400 {object} ErrorResponse
+// @Failure 409 {object} ErrorResponse
 // @Failure 500 {object} ErrorResponse
 // @Security NodeToken
 // @Router /api/servers/{server}/backup/{backup}/restore [post]
@@ -120,18 +119,37 @@ func postServerRestoreBackup(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if data.Adapter == backup.S3BackupAdapter && data.DownloadURL == "" {
-		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "The download_url field is required when the backup adapter is set to S3."})
+	// The server the backup belongs to. It differs from this server when a
+	// backup of another (possibly deleted) server is restored here.
+	sourceID := s.ID()
+	if data.SourceServer != "" {
+		parsed, ok := parseServerUuid(data.SourceServer)
+		if !ok {
+			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "The source_server field must be a valid UUID."})
+			return
+		}
+		sourceID = parsed
+	}
+	remoteAdapter := data.Adapter == backup.S3BackupAdapter || data.Adapter == backup.ResumableBackupAdapter
+	if remoteAdapter && data.DownloadURL == "" {
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "The download_url field is required when the backup adapter is set to " + string(data.Adapter) + "."})
 		return
 	}
-	if data.Adapter == backup.S3BackupAdapter {
+	if remoteAdapter {
 		if err := validateBackupDownloadUrl(data.DownloadURL); err != nil {
 			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
 	}
 
-	s.SetRestoring(true)
+	// Only one restore may run at a time, and never while the server is being
+	// installed or transferred, since each of them replaces the server's files.
+	if !s.StartRestoring() {
+		c.AbortWithStatusJSON(http.StatusConflict, gin.H{
+			"error": "This server is already restoring a backup, or is being installed or transferred.",
+		})
+		return
+	}
 	hasError := true
 	defer func() {
 		if !hasError {
@@ -142,25 +160,19 @@ func postServerRestoreBackup(c *gin.Context) {
 	}()
 
 	logger.Info("processing server backup restore request")
-	if data.TruncateDirectory {
-		logger.Info("received \"truncate_directory\" flag in request: deleting server files")
-		if err := s.Filesystem().TruncateRootDirectory(); err != nil {
-			middleware.CaptureAndAbort(c, err)
-			return
-		}
-	}
 
-	// Now that we've cleaned up the data directory if necessary, grab the backup file
-	// and attempt to restore it into the server directory.
+	// Find the backup before changing anything, so that a restore that cannot
+	// happen leaves the server's files as they are. If the truncate_directory flag
+	// is set, the files are deleted once the server has stopped.
 	if data.Adapter == backup.LocalBackupAdapter {
-		b, _, err := backup.LocateLocal(client, backupUuid, s.ID())
+		b, _, err := backup.LocateLocal(client, backupUuid, sourceID)
 		if err != nil {
 			middleware.CaptureAndAbort(c, err)
 			return
 		}
 		go func(s *server.Server, b backup.BackupInterface, logger *log.Entry) {
 			logger.Info("starting restoration process for server backup using local driver")
-			if err := s.RestoreBackup(b, nil); err != nil {
+			if err := s.RestoreBackup(b, nil, data.TruncateDirectory); err != nil {
 				logger.WithField("error", err).Error("failed to restore local backup to server")
 			}
 			s.Events().Publish(server.DaemonMessageEvent, "Completed server restoration from local backup.")
@@ -174,14 +186,14 @@ func postServerRestoreBackup(c *gin.Context) {
 	}
 
 	if data.Adapter == backup.PBSBackupAdapter {
-		b, err := backup.LocatePBS(client, backupUuid, s.ID())
+		b, err := backup.LocatePBS(client, backupUuid, sourceID)
 		if err != nil {
 			middleware.CaptureAndAbort(c, err)
 			return
 		}
 		go func(s *server.Server, b backup.BackupInterface, logger *log.Entry) {
 			logger.Info("starting restoration process for server backup using PBS driver")
-			if err := s.RestoreBackup(b, nil); err != nil {
+			if err := s.RestoreBackup(b, nil, data.TruncateDirectory); err != nil {
 				logger.WithField("error", err).Error("failed to restore PBS backup to server")
 			}
 			s.Events().Publish(server.DaemonMessageEvent, "Completed server restoration from Proxmox Backup Server.")
@@ -209,6 +221,9 @@ func postServerRestoreBackup(c *gin.Context) {
 		middleware.CaptureAndAbort(c, err)
 		return
 	}
+	for k, v := range data.Headers {
+		req.Header.Set(k, v)
+	}
 	res, err := httpClient.Do(req)
 	if err != nil {
 		var downloadErr backupDownloadError
@@ -225,7 +240,8 @@ func postServerRestoreBackup(c *gin.Context) {
 		return
 	}
 	// Don't allow content types that we know are going to give us problems.
-	if !isSupportedBackupRestoreContentType(res.Header.Get("Content-Type")) {
+	if !isSupportedBackupRestoreContentType(res.Header.Get("Content-Type")) &&
+		!(data.Adapter == backup.ResumableBackupAdapter && backup.IsOctetStream(res.Header.Get("Content-Type"))) {
 		_ = res.Body.Close()
 		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{
 			"error": "The provided backup link is not a supported content type. \"" + res.Header.Get("Content-Type") + "\" is not application/x-gzip.",
@@ -233,14 +249,22 @@ func postServerRestoreBackup(c *gin.Context) {
 		return
 	}
 
+	// Resume the download with Range requests if the connection drops mid-way.
+	body := backup.NewRangeResumeReader(s.Context(), &httpClient, req, res, logger)
+	var restoreAdapter backup.BackupInterface = backup.NewS3(client, backupUuid, s.ID(), "")
+	if data.Adapter == backup.ResumableBackupAdapter {
+		restoreAdapter = backup.NewResumable(client, backupUuid, s.ID(), "")
+	}
+
 	go func(s *server.Server, uuid string, logger *log.Entry) {
-		logger.Info("starting restoration process for server backup using S3 driver")
-		if err := s.RestoreBackup(backup.NewS3(client, uuid, s.ID(), ""), res.Body); err != nil {
-			logger.WithField("error", errors.WithStack(err)).Error("failed to restore remote S3 backup to server")
+		defer body.Close()
+		logger.Info("starting restoration process for server backup using " + string(data.Adapter) + " driver")
+		if err := s.RestoreBackup(restoreAdapter, body, data.TruncateDirectory); err != nil {
+			logger.WithField("error", errors.WithStack(err)).Error("failed to restore remote backup to server")
 		}
-		s.Events().Publish(server.DaemonMessageEvent, "Completed server restoration from S3 backup.")
+		s.Events().Publish(server.DaemonMessageEvent, "Completed server restoration from remote backup.")
 		s.Events().Publish(server.BackupRestoreCompletedEvent, "")
-		logger.Info("completed server restoration from S3 backup")
+		logger.Info("completed server restoration from remote backup")
 		s.SetRestoring(false)
 	}(s, backupUuid, logger)
 
@@ -382,6 +406,16 @@ func getServerBackups(c *gin.Context) {
 	c.JSON(http.StatusOK, ServerBackupListResponse{Data: out})
 }
 
+// parseServerUuid returns the canonical form of a server UUID. Server UUIDs are
+// used to build backup paths, so anything that is not a canonical UUID is refused.
+func parseServerUuid(value string) (string, bool) {
+	parsed, err := uuid.Parse(value)
+	if err == nil && len(value) == len(parsed.String()) && parsed.String() == strings.ToLower(value) {
+		return parsed.String(), true
+	}
+	return "", false
+}
+
 func parseBackupUuid(c *gin.Context, value string) (string, bool) {
 	parsed, err := uuid.Parse(value)
 	if err == nil && len(value) == len(parsed.String()) && parsed.String() == strings.ToLower(value) {
@@ -457,39 +491,14 @@ func isBlockedBackupRestoreIP(host string, ip net.IP) bool {
 		return true
 	}
 	addr = addr.Unmap()
-	if !addr.IsGlobalUnicast() || addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || isExplicitlyBlockedBackupRestoreIP(addr) {
+	if wnet.IsInternal(addr) {
 		return !isAllowedBackupRestoreDestination(host, addr)
 	}
 	return false
 }
 
-func isExplicitlyBlockedBackupRestoreIP(addr netip.Addr) bool {
-	for _, prefix := range blockedBackupRestorePrefixes {
-		if prefix.Contains(addr) {
-			return true
-		}
-	}
-	return false
-}
-
 func isAllowedBackupRestoreDestination(host string, addr netip.Addr) bool {
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
-	for _, entry := range config.Get().System.Backups.RestoreHostAllowlist {
-		entry = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(entry)), ".")
-		if entry == "" {
-			continue
-		}
-		if entry == host {
-			return true
-		}
-		if allowedAddr, err := netip.ParseAddr(entry); err == nil && allowedAddr.Unmap() == addr {
-			return true
-		}
-		if prefix, err := netip.ParsePrefix(entry); err == nil && prefix.Contains(addr) {
-			return true
-		}
-	}
-	return false
+	return wnet.IsAllowed(config.Get().System.Backups.RestoreHostAllowlist, host, addr)
 }
 
 func isSupportedBackupRestoreContentType(value string) bool {
@@ -503,4 +512,78 @@ func isSupportedBackupRestoreContentType(value string) bool {
 	default:
 		return false
 	}
+}
+
+// deleteKeptBackup deletes a backup that was kept after its server was deleted.
+// The server does not need to exist on this node.
+// @Summary Delete kept backup
+// @Tags Backups
+// @Param server path string true "UUID of the server the backup was made of"
+// @Param backup path string true "Backup identifier"
+// @Param snapshot query string false "PBS snapshot path"
+// @Success 204 "No Content"
+// @Failure 400 {object} ErrorResponse
+// @Failure 404 {object} ErrorResponse
+// @Failure 409 {object} ErrorResponse
+// @Failure 500 {object} ErrorResponse
+// @Security NodeToken
+// @Router /api/backups/{server}/{backup} [delete]
+func deleteKeptBackup(c *gin.Context) {
+	client := middleware.ExtractApiClient(c)
+	manager := middleware.ExtractManager(c)
+
+	serverID, ok := parseServerUuid(c.Param("server"))
+	if !ok {
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "The server identifier must be a valid UUID."})
+		return
+	}
+	backupUUID, ok := parseBackupUuid(c, c.Param("backup"))
+	if !ok {
+		return
+	}
+	// Backups of servers that still exist go through the server's own route.
+	if _, exists := manager.Get(serverID); exists {
+		c.AbortWithStatusJSON(http.StatusConflict, gin.H{"error": "This server still exists on the node; delete the backup through the server."})
+		return
+	}
+
+	b, _, err := backup.LocateLocal(client, backupUUID, serverID)
+	if err == nil {
+		if err := b.Remove(); err != nil && !errors.Is(err, os.ErrNotExist) {
+			middleware.CaptureAndAbort(c, err)
+			return
+		}
+		c.Status(http.StatusNoContent)
+		return
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		middleware.CaptureAndAbort(c, err)
+		return
+	}
+
+	if config.Get().System.Backups.PBS.Enabled {
+		var pb *backup.PBSBackup
+		var perr error
+		if snapshot := strings.TrimSpace(c.Query("snapshot")); snapshot != "" {
+			pb, perr = backup.LocatePBSBySnapshot(client, backupUUID, serverID, snapshot)
+		} else {
+			pb, perr = backup.LocatePBS(client, backupUUID, serverID)
+		}
+		if perr == nil {
+			if err := pb.Remove(); err != nil && !errors.Is(err, os.ErrNotExist) {
+				middleware.CaptureAndAbort(c, err)
+				return
+			}
+			c.Status(http.StatusNoContent)
+			return
+		}
+		if !errors.Is(perr, os.ErrNotExist) {
+			middleware.CaptureAndAbort(c, perr)
+			return
+		}
+	}
+
+	c.AbortWithStatusJSON(http.StatusNotFound, gin.H{
+		"error": "The requested backup was not found on this node.",
+	})
 }

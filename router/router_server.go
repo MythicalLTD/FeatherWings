@@ -15,8 +15,8 @@ import (
 	"github.com/apex/log"
 	"github.com/gin-gonic/gin"
 
-	"github.com/mythicalltd/featherwings/firewall"
 	environmentDocker "github.com/mythicalltd/featherwings/environment/docker"
+	"github.com/mythicalltd/featherwings/firewall"
 	"github.com/mythicalltd/featherwings/router/downloader"
 	"github.com/mythicalltd/featherwings/router/middleware"
 	"github.com/mythicalltd/featherwings/router/tokens"
@@ -442,11 +442,19 @@ func postServerImport(c *gin.Context) {
 // @Tags Servers
 // @Param server path string true "Server identifier"
 // @Success 202 {string} string "Accepted"
+// @Failure 409 {object} ErrorResponse
 // @Failure 500 {object} ErrorResponse
 // @Security NodeToken
 // @Router /api/servers/{server}/install [post]
 func postServerInstall(c *gin.Context) {
 	s := ExtractServer(c)
+
+	if s.IsInProtectedState() {
+		c.AbortWithStatusJSON(http.StatusConflict, gin.H{
+			"error": "This server is already being installed, transferred or restored.",
+		})
+		return
+	}
 
 	go func(s *server.Server) {
 		s.Log().Info("syncing server state with remote source before executing installation process")
@@ -478,6 +486,13 @@ func postServerReinstall(c *gin.Context) {
 	if s.ExecutingPowerAction() {
 		c.AbortWithStatusJSON(http.StatusConflict, gin.H{
 			"error": "Cannot execute server reinstall event while another power action is running.",
+		})
+		return
+	}
+
+	if s.IsInProtectedState() {
+		c.AbortWithStatusJSON(http.StatusConflict, gin.H{
+			"error": "This server is already being installed, transferred or restored.",
 		})
 		return
 	}
@@ -544,8 +559,13 @@ func deleteServer(c *gin.Context) {
 		cleanupServerProxies(serverIP, s.Log())
 	}
 
-	// Remove all server backups unless config setting is specified
-	if config.Get().System.Backups.RemoveBackupsOnServerDelete == true {
+	// Remove all server backups unless config setting is specified, or the panel
+	// asked to keep them so a new server can be created from them later.
+	keepBackups := isTruthyQuery(c.Query("keep_backups"))
+	if keepBackups {
+		c.Header("X-FeatherWings-Backups-Kept", "1")
+	}
+	if config.Get().System.Backups.RemoveBackupsOnServerDelete == true && !keepBackups {
 		if err := s.RemoveAllServerBackups(); err != nil {
 			middleware.CaptureAndAbort(c, err)
 			return
@@ -652,4 +672,13 @@ func deleteAllServerBackups(c *gin.Context) {
 	} else {
 		c.Status(http.StatusNoContent)
 	}
+}
+
+// isTruthyQuery reports whether a query string flag is set to a true value.
+func isTruthyQuery(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
 }
