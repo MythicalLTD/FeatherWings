@@ -162,6 +162,9 @@ func Configure(m *wserver.Manager, client remote.Client) *gin.Engine {
 	protected.PATCH("/api/config/patch", patchConfig)
 	protected.GET("/api/config/schema", getConfigSchema)
 
+	protected.GET("/api/firewall/allocations", getAllocationFirewall)
+	protected.POST("/api/firewall/allocations/reconcile", postAllocationFirewallReconcile)
+
 	protected.GET("/api/servers", getAllServers)
 	protected.POST("/api/servers", postCreateServer)
 	protected.DELETE("/api/transfers/:server", deleteTransfer)

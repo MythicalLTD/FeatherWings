@@ -350,6 +350,9 @@ func (s *Server) SyncWithConfiguration(cfg remote.ServerConfigurationResponse) e
 	s.procConfig = cfg.ProcessConfiguration
 	s.Unlock()
 
+	// The allocations may have changed; the hook only queues a reconcile.
+	notifyAllocationsChanged()
+
 	return nil
 }
 

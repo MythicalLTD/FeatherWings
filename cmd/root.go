@@ -35,6 +35,7 @@ import (
 	"github.com/mythicalltd/featherwings/environment"
 	"github.com/mythicalltd/featherwings/fastdl"
 	"github.com/mythicalltd/featherwings/firewall"
+	"github.com/mythicalltd/featherwings/firewall/allocfw"
 	"github.com/mythicalltd/featherwings/internal/cron"
 	"github.com/mythicalltd/featherwings/internal/database"
 	"github.com/mythicalltd/featherwings/internal/network"
@@ -249,6 +250,31 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 			log.Info("firewall rules rebuilt successfully")
 		}
 	}()
+
+	// Keep the host firewall in step with the allocations of the servers on this
+	// node when system.allocation_firewall.enabled is set. When it is off, rules
+	// left from an earlier run are removed and nothing else is done.
+	allocReconciler := allocfw.New(allocfw.Options{
+		Allocations: func() []environment.Allocations {
+			servers := manager.All()
+			out := make([]environment.Allocations, 0, len(servers))
+			for _, s := range servers {
+				out = append(out, s.Config().Allocations)
+			}
+			return out
+		},
+		Settings: func() allocfw.Settings {
+			c := config.Get().System.AllocationFirewall
+			return allocfw.Settings{Enabled: c.Enabled, Backend: c.Backend}
+		},
+		Skip: func() allocfw.Skip {
+			return allocfw.Skip{DockerInterface: config.Get().Docker.Network.Interface}
+		},
+		StatePath: filepath.Join(config.Get().System.RootDirectory, "allocation-firewall.json"),
+	})
+	allocfw.SetDefault(allocReconciler)
+	server.OnAllocationsChanged(allocfw.Trigger)
+	go allocReconciler.Run(cmd.Context())
 
 	states, err := manager.ReadStates()
 	if err != nil {

@@ -226,6 +226,20 @@ type UpdateConfiguration struct {
 	DefaultSHA256 string `yaml:"default_sha256"`
 }
 
+// AllocationFirewallConfiguration controls the firewall rules derived from
+// server allocations.
+type AllocationFirewallConfiguration struct {
+	// Enabled adds an ACCEPT rule for every port allocated to a server on this
+	// node to the FEATHER-ALLOC chains, reached from Docker's DOCKER-USER chain.
+	// The rules are removed again when an allocation goes away or this is
+	// turned off. Rules never drop or reject traffic.
+	Enabled bool `default:"false" json:"enabled" yaml:"enabled"`
+
+	// Backend selects the firewall layer: auto or iptables. Other values are
+	// reserved for later versions and leave no rules in place.
+	Backend string `default:"auto" json:"backend" yaml:"backend"`
+}
+
 // SystemConfiguration defines basic system configuration settings.
 type SystemConfiguration struct {
 	// CheckInstallExitCode marks a server installation as failed when the install
@@ -233,6 +247,10 @@ type SystemConfiguration struct {
 	// It is disabled by default to keep the historic behaviour, where every
 	// installation that ran to completion was reported to the Panel as successful.
 	CheckInstallExitCode bool `default:"false" json:"check_install_exit_code" yaml:"check_install_exit_code"`
+
+	// AllocationFirewall accepts the ports allocated to the servers on this node
+	// in the host firewall. Off by default.
+	AllocationFirewall AllocationFirewallConfiguration `json:"allocation_firewall" yaml:"allocation_firewall"`
 
 	// The root directory where all of the featherpanel data is stored at.
 	RootDirectory string `default:"/var/lib/featherpanel" json:"-" yaml:"root_directory"`

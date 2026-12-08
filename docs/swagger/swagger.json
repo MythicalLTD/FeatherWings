@@ -12,6 +12,70 @@
     },
     "basePath": "/",
     "paths": {
+        "/api/backups/{server}/{backup}": {
+            "delete": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
+                "tags": [
+                    "Backups"
+                ],
+                "summary": "Delete kept backup",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "UUID of the server the backup was made of",
+                        "name": "server",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Backup identifier",
+                        "name": "backup",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "PBS snapshot path",
+                        "name": "snapshot",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/api/config": {
             "get": {
                 "security": [
@@ -232,6 +296,82 @@
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/firewall/allocations": {
+            "get": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
+                "description": "Shows the configured and detected backend, firewall managers found on the host, and for IPv4 and IPv6 whether the FEATHER-ALLOC chain and its jump from DOCKER-USER exist and match the allocations of the servers on this node. Inspecting the rules never changes them.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Firewall"
+                ],
+                "summary": "Allocation firewall status",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/allocfw.Status"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/firewall/allocations/reconcile": {
+            "post": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
+                "description": "Rewrites the FEATHER-ALLOC chains and their jump from DOCKER-USER so they match the allocations of the servers on this node, or removes them when the feature is off. With dry_run=1 nothing is changed and the planned changes are returned.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Firewall"
+                ],
+                "summary": "Reconcile allocation firewall",
+                "parameters": [
+                    {
+                        "type": "boolean",
+                        "description": "Only report the changes",
+                        "name": "dry_run",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/allocfw.Plan"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/allocfw.Plan"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
                         "schema": {
                             "$ref": "#/definitions/router.ErrorResponse"
                         }
@@ -817,6 +957,12 @@
                             "$ref": "#/definitions/router.ErrorResponse"
                         }
                     },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -883,6 +1029,57 @@
                 }
             }
         },
+        "/api/servers/{server}/completion": {
+            "post": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Servers"
+                ],
+                "summary": "Console Tab completion",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Server identifier",
+                        "name": "server",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Partial console line",
+                        "name": "payload",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/completion.Request"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/completion.Response"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/api/servers/{server}/deleteAllBackups": {
             "delete": {
                 "security": [
@@ -911,6 +1108,76 @@
                         "description": "Internal Server Error",
                         "schema": {
                             "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/servers/{server}/exec": {
+            "post": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
+                "description": "Runs a one-shot /bin/sh -c command inside the running server container and returns stdout/stderr/exit code.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Servers"
+                ],
+                "summary": "Execute shell command in container",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Server identifier",
+                        "name": "server",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Exec request",
+                        "name": "payload",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/router.ServerExecRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/router.ServerExecResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    },
+                    "502": {
+                        "description": "Bad Gateway",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    },
+                    "504": {
+                        "description": "Gateway Timeout",
+                        "schema": {
+                            "$ref": "#/definitions/router.ServerExecResponse"
                         }
                     }
                 }
@@ -1105,6 +1372,128 @@
                 }
             }
         },
+        "/api/servers/{server}/files/archive/extract": {
+            "post": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Server Files"
+                ],
+                "summary": "Extract selected paths from archive",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Server identifier",
+                        "name": "server",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Extraction request",
+                        "name": "payload",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/router.ServerArchiveExtractRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/servers/{server}/files/archive/list": {
+            "get": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Server Files"
+                ],
+                "summary": "List directory inside an archive",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Server identifier",
+                        "name": "server",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Server directory containing the archive",
+                        "name": "directory",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Archive file path relative to directory",
+                        "name": "file",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Path inside the archive to list (empty or . for root)",
+                        "name": "path",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/api/servers/{server}/files/chmod": {
             "post": {
                 "security": [
@@ -1196,6 +1585,12 @@
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/filesystem.Stat"
+                        }
+                    },
+                    "202": {
+                        "description": "Background operation",
+                        "schema": {
+                            "$ref": "#/definitions/router.FileOperationAcceptedResponse"
                         }
                     },
                     "400": {
@@ -1419,6 +1814,12 @@
                     }
                 ],
                 "responses": {
+                    "202": {
+                        "description": "Background operation",
+                        "schema": {
+                            "$ref": "#/definitions/router.FileOperationAcceptedResponse"
+                        }
+                    },
                     "204": {
                         "description": "No Content"
                     },
@@ -1516,6 +1917,12 @@
                         "name": "directory",
                         "in": "query",
                         "required": true
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "When true, include recursive directory_size for subfolders (cached; refreshes asynchronously)",
+                        "name": "directory_sizes",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -1536,6 +1943,46 @@
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/servers/{server}/files/operations/{operation}": {
+            "delete": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
+                "tags": [
+                    "Server Files"
+                ],
+                "summary": "Cancel file operation",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Server identifier",
+                        "name": "server",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Operation identifier",
+                        "name": "operation",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "400": {
+                        "description": "Bad Request",
                         "schema": {
                             "$ref": "#/definitions/router.ErrorResponse"
                         }
@@ -1798,6 +2245,140 @@
                         "schema": {
                             "$ref": "#/definitions/router.ErrorResponse"
                         }
+                    }
+                }
+            }
+        },
+        "/api/servers/{server}/files/share": {
+            "get": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Server Files"
+                ],
+                "summary": "List file share jobs",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Server identifier",
+                        "name": "server",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/router.ServerShareStatusResponse"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Server Files"
+                ],
+                "summary": "Share server file via temp uploads",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Server identifier",
+                        "name": "server",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Share request",
+                        "name": "payload",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/router.ServerShareFileRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/tempfiles.Result"
+                        }
+                    },
+                    "202": {
+                        "description": "Background share",
+                        "schema": {
+                            "$ref": "#/definitions/router.RemoteShareAcceptedResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/servers/{server}/files/share/{share}": {
+            "delete": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
+                "tags": [
+                    "Server Files"
+                ],
+                "summary": "Cancel file share job",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Server identifier",
+                        "name": "server",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Share job identifier",
+                        "name": "share",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
                     }
                 }
             }
@@ -2322,6 +2903,12 @@
                             "type": "string"
                         }
                     },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -2608,6 +3195,49 @@
                     },
                     "503": {
                         "description": "Service Unavailable - nginx not installed",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/servers/{server}/reconcile": {
+            "post": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
+                "tags": [
+                    "Servers"
+                ],
+                "summary": "Force runtime reconcile",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Server identifier",
+                        "name": "server",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
                         "schema": {
                             "$ref": "#/definitions/router.ErrorResponse"
                         }
@@ -2920,6 +3550,31 @@
                 }
             }
         },
+        "/api/system/backups": {
+            "get": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
+                "description": "Returns the default backup adapter and PBS configuration status for this Wings node.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "System"
+                ],
+                "summary": "Get backup destinations",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/router.SystemBackupDestinationsResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/api/system/docker/disk": {
             "get": {
                 "security": [
@@ -3003,6 +3658,237 @@
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/system/node-backup": {
+            "post": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "System"
+                ],
+                "summary": "Create node backup",
+                "parameters": [
+                    {
+                        "description": "Node backup request",
+                        "name": "payload",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/router.nodeBackupCreateRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "Accepted",
+                        "schema": {
+                            "$ref": "#/definitions/nodebackup.Info"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/system/node-backup/restore": {
+            "post": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "System"
+                ],
+                "summary": "Restore node backup",
+                "parameters": [
+                    {
+                        "description": "Restore request",
+                        "name": "payload",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/router.nodeBackupRestoreRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/system/node-backups": {
+            "get": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "System"
+                ],
+                "summary": "List node backups",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                }
+            }
+        },
+        "/api/system/node-backups/{backup}": {
+            "get": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "System"
+                ],
+                "summary": "Get node backup",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Backup UUID",
+                        "name": "backup",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/nodebackup.Info"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
+                "tags": [
+                    "System"
+                ],
+                "summary": "Delete node backup",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Backup UUID",
+                        "name": "backup",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/system/node-backups/{backup}/download": {
+            "get": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
+                "produces": [
+                    "application/gzip"
+                ],
+                "tags": [
+                    "System"
+                ],
+                "summary": "Download node backup",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Backup UUID",
+                        "name": "backup",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
                         "schema": {
                             "$ref": "#/definitions/router.ErrorResponse"
                         }
@@ -3347,6 +4233,61 @@
                             "type": "file"
                         }
                     },
+                    "206": {
+                        "description": "Partial Content",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    }
+                }
+            },
+            "head": {
+                "security": [
+                    {
+                        "ServerJWT": []
+                    }
+                ],
+                "produces": [
+                    "application/octet-stream"
+                ],
+                "tags": [
+                    "Downloads"
+                ],
+                "summary": "Download server backup",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Signed backup token",
+                        "name": "token",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
+                    "206": {
+                        "description": "Partial Content",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
                     "404": {
                         "description": "Not Found",
                         "schema": {
@@ -3392,6 +4333,12 @@
                             "type": "file"
                         }
                     },
+                    "206": {
+                        "description": "Partial Content",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
                     "404": {
                         "description": "Not Found",
                         "schema": {
@@ -3402,6 +4349,99 @@
                         "description": "Internal Server Error",
                         "schema": {
                             "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    }
+                }
+            },
+            "head": {
+                "security": [
+                    {
+                        "ServerJWT": []
+                    }
+                ],
+                "produces": [
+                    "application/octet-stream"
+                ],
+                "tags": [
+                    "Downloads"
+                ],
+                "summary": "Download server file",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Signed file token",
+                        "name": "token",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
+                    "206": {
+                        "description": "Partial Content",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/health/live": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Health"
+                ],
+                "summary": "Liveness probe",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/router.HealthResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/health/ready": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Health"
+                ],
+                "summary": "Readiness probe",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/router.HealthResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/router.HealthResponse"
                         }
                     }
                 }
@@ -3470,16 +4510,245 @@
         }
     },
     "definitions": {
+        "allocfw.Family": {
+            "type": "string",
+            "enum": [
+                "ipv4",
+                "ipv6"
+            ],
+            "x-enum-varnames": [
+                "IPv4",
+                "IPv6"
+            ]
+        },
+        "allocfw.FamilyPlan": {
+            "type": "object",
+            "properties": {
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "add": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "applied_rules": {
+                    "type": "integer"
+                },
+                "available": {
+                    "type": "boolean"
+                },
+                "chain": {
+                    "type": "string"
+                },
+                "chain_present": {
+                    "type": "boolean"
+                },
+                "desired_rules": {
+                    "type": "integer"
+                },
+                "family": {
+                    "$ref": "#/definitions/allocfw.Family"
+                },
+                "in_sync": {
+                    "type": "boolean"
+                },
+                "jump_count": {
+                    "type": "integer"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "remove": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "allocfw.Plan": {
+            "type": "object",
+            "properties": {
+                "backend": {
+                    "type": "string"
+                },
+                "changed": {
+                    "type": "boolean"
+                },
+                "desired_rules": {
+                    "type": "integer"
+                },
+                "dry_run": {
+                    "type": "boolean"
+                },
+                "effective_backend": {
+                    "type": "string"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "error": {
+                    "type": "string"
+                },
+                "families": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/allocfw.FamilyPlan"
+                    }
+                },
+                "frontends": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "in_sync": {
+                    "type": "boolean"
+                },
+                "notes": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "reason": {
+                    "type": "string"
+                }
+            }
+        },
+        "allocfw.Status": {
+            "type": "object",
+            "properties": {
+                "backend": {
+                    "type": "string"
+                },
+                "changed": {
+                    "type": "boolean"
+                },
+                "desired_rules": {
+                    "type": "integer"
+                },
+                "dry_run": {
+                    "type": "boolean"
+                },
+                "effective_backend": {
+                    "type": "string"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "error": {
+                    "type": "string"
+                },
+                "families": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/allocfw.FamilyPlan"
+                    }
+                },
+                "frontends": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "in_sync": {
+                    "type": "boolean"
+                },
+                "last_change_at": {
+                    "type": "string"
+                },
+                "last_error": {
+                    "type": "string"
+                },
+                "last_reconcile_at": {
+                    "type": "string"
+                },
+                "notes": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "reason": {
+                    "type": "string"
+                }
+            }
+        },
         "backup.AdapterType": {
             "type": "string",
             "enum": [
                 "wings",
-                "s3"
+                "s3",
+                "pbs",
+                "resumable"
             ],
             "x-enum-varnames": [
                 "LocalBackupAdapter",
-                "S3BackupAdapter"
+                "S3BackupAdapter",
+                "PBSBackupAdapter",
+                "ResumableBackupAdapter"
             ]
+        },
+        "completion.Request": {
+            "type": "object",
+            "properties": {
+                "cursor": {
+                    "type": "integer"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "line": {
+                    "type": "string"
+                }
+            }
+        },
+        "completion.Response": {
+            "type": "object",
+            "properties": {
+                "cursor": {
+                    "type": "integer"
+                },
+                "end": {
+                    "type": "integer"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "line": {
+                    "type": "string"
+                },
+                "start": {
+                    "type": "integer"
+                },
+                "suggestions": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "config.AllocationFirewallConfiguration": {
+            "type": "object",
+            "properties": {
+                "backend": {
+                    "description": "Backend selects the firewall layer: auto or iptables. Other values are\nreserved for later versions and leave no rules in place.",
+                    "type": "string",
+                    "default": "auto"
+                },
+                "enabled": {
+                    "description": "Enabled adds an ACCEPT rule for every port allocated to a server on this\nnode to the FEATHER-ALLOC chains, reached from Docker's DOCKER-USER chain.\nThe rules are removed again when an allocation goes away or this is\nturned off. Rules never drop or reject traffic.",
+                    "type": "boolean",
+                    "default": false
+                }
+            }
         },
         "config.ApiConfiguration": {
             "type": "object",
@@ -3554,10 +4823,25 @@
                     "type": "string",
                     "default": "best_speed"
                 },
+                "pbs": {
+                    "description": "PBS configures the optional Proxmox Backup Server destination. When enabled,\nthe panel may request adapter \"pbs\" so server files are streamed with\nproxmox-backup-client (pxar) instead of writing local tar.gz archives.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/config.PBSBackups"
+                        }
+                    ]
+                },
                 "removeBackupsOnServerDelete": {
                     "description": "RemoveBackupsOnServerDelete deletes backups associated with a server when the server is deleted",
                     "type": "boolean",
                     "default": true
+                },
+                "restoreHostAllowlist": {
+                    "description": "RestoreHostAllowlist allows backup restore downloads to connect to otherwise blocked\nprivate/internal destinations. Entries may be hostnames, IP addresses, or CIDR ranges.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "writeLimit": {
                     "description": "WriteLimit imposes a Disk I/O write limit on backups to the disk, this affects all\nbackup drivers as the archiver must first write the file to the disk in order to\nupload it to any external storage provider.\n\nIf the value is less than 1, the write speed is unlimited,\nif the value is greater than 0, the write speed is the value in MiB/s.\n\nDefaults to 0 (unlimited)",
@@ -3582,15 +4866,15 @@
                     "type": "boolean",
                     "default": true
                 },
-                "timeout": {
-                    "description": "Timeout specifies the timeout between crashes that will not cause the server\nto be automatically restarted, this value is used to prevent servers from\nbecoming stuck in a boot-loop after multiple consecutive crashes.",
-                    "type": "integer",
-                    "default": 60
-                },
                 "maxRestarts": {
                     "description": "MaxRestarts specifies how many times a server may be automatically restarted\nafter a crash before Wings stops attempting to recover it. The counter resets\nwhen the server is manually started. A value of 0 disables this limit.",
                     "type": "integer",
                     "default": 0
+                },
+                "timeout": {
+                    "description": "Timeout specifies the timeout between crashes that will not cause the server\nto be automatically restarted, this value is used to prevent servers from\nbecoming stuck in a boot-loop after multiple consecutive crashes.",
+                    "type": "integer",
+                    "default": 60
                 }
             }
         },
@@ -3620,6 +4904,87 @@
                     "description": "NginxConfigPath is the path where nginx config files will be written.\nDefaults to /etc/nginx/sites-available/featherwings-fastdl",
                     "type": "string",
                     "default": "/etc/nginx/sites-available/featherwings-fastdl"
+                },
+                "public_hostname": {
+                    "description": "PublicHostname is the hostname clients use in sv_downloadurl (node FQDN).\nWhen empty, falls back to extracting a host from PanelLocation (legacy).",
+                    "type": "string"
+                }
+            }
+        },
+        "config.FileCollaboration": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "description": "Enabled turns collaborative editing on or off for this node.",
+                    "type": "boolean",
+                    "default": true
+                },
+                "file_size_cap": {
+                    "description": "FileSizeCap is the maximum file size in bytes that can be collaboratively edited.",
+                    "type": "integer",
+                    "default": 1048576
+                },
+                "max_cursors_per_connection": {
+                    "description": "MaxCursorsPerConnection limits awareness cursors tracked per connection.",
+                    "type": "integer",
+                    "default": 64
+                },
+                "max_editors_per_session": {
+                    "description": "MaxEditorsPerSession limits editor tabs for the same file on one connection.",
+                    "type": "integer",
+                    "default": 32
+                },
+                "max_sessions_per_connection": {
+                    "description": "MaxSessionsPerConnection limits how many files one websocket may edit at once.",
+                    "type": "integer",
+                    "default": 8
+                },
+                "max_sessions_per_server": {
+                    "description": "MaxSessionsPerServer limits concurrent collab sessions (files) per server.",
+                    "type": "integer",
+                    "default": 16
+                },
+                "session_grace_period": {
+                    "description": "SessionGracePeriod is how long (seconds) an empty session is kept before teardown.",
+                    "type": "integer",
+                    "default": 30
+                }
+            }
+        },
+        "config.FileHistory": {
+            "type": "object",
+            "properties": {
+                "anchorInterval": {
+                    "type": "integer",
+                    "default": 4
+                },
+                "enabled": {
+                    "type": "boolean",
+                    "default": true
+                },
+                "fileSizeCap": {
+                    "type": "integer",
+                    "default": 1048576
+                },
+                "keepChains": {
+                    "type": "integer",
+                    "default": 5
+                },
+                "maintenanceInterval": {
+                    "type": "integer",
+                    "default": 3600
+                },
+                "perFileDiskBudget": {
+                    "type": "integer",
+                    "default": 5242880
+                },
+                "perServerDiskBudget": {
+                    "type": "integer",
+                    "default": 209715200
+                },
+                "zstdLevel": {
+                    "type": "integer",
+                    "default": 3
                 }
             }
         },
@@ -3645,9 +5010,77 @@
                 }
             }
         },
+        "config.PBSBackups": {
+            "type": "object",
+            "properties": {
+                "archive_name": {
+                    "description": "ArchiveName is the pxar archive name inside each snapshot (without path).\nDefaults to root.pxar so PBS file browser matches PVE CT backups (root.pxar.didx).",
+                    "type": "string",
+                    "default": "root.pxar"
+                },
+                "auth_id": {
+                    "type": "string"
+                },
+                "binary": {
+                    "description": "Binary is the proxmox-backup-client executable path/name.",
+                    "type": "string",
+                    "default": "proxmox-backup-client"
+                },
+                "change_detection_mode": {
+                    "description": "ChangeDetectionMode is passed to proxmox-backup-client (--change-detection-mode).\n\"metadata\" is recommended so unchanged files are not re-read when possible.",
+                    "type": "string",
+                    "default": "metadata"
+                },
+                "datastore": {
+                    "type": "string"
+                },
+                "enabled": {
+                    "description": "Enabled marks this node as capable of using PBS as a backup destination.\nThe panel reads this via Wings config to choose adapter \"pbs\" automatically.",
+                    "type": "boolean",
+                    "default": false
+                },
+                "encryption_password": {
+                    "description": "EncryptionPassword unlocks KeyFile when set (PBS_ENCRYPTION_PASSWORD).",
+                    "type": "string"
+                },
+                "fingerprint": {
+                    "description": "Fingerprint is an optional TLS certificate pin (PBS_FINGERPRINT). Leave empty\nwhen the PBS cert is issued by a trusted CA (e.g. Let's Encrypt / ACME) —\nproxmox-backup-client does not require it then, and pinning breaks on renewal.\nSet only for self-signed or otherwise untrusted certificates.",
+                    "type": "string"
+                },
+                "keyfile": {
+                    "description": "KeyFile is an optional client-side encryption key file path.",
+                    "type": "string"
+                },
+                "namespace": {
+                    "description": "Namespace is the PBS namespace for FeatherPanel backups (default \"featherpanel\").",
+                    "type": "string",
+                    "default": "featherpanel"
+                },
+                "password": {
+                    "description": "Password is the PBS user password or API token secret (PBS_PASSWORD).",
+                    "type": "string"
+                },
+                "port": {
+                    "type": "integer"
+                },
+                "repository": {
+                    "description": "Repository is the PBS repository string, e.g.\n\"backup@pbs!token@pbs.example.com:datastore\".\nAlternative component fields below may be used instead.",
+                    "type": "string"
+                },
+                "server": {
+                    "description": "Server, Port, Datastore, and AuthID are optional alternatives to Repository.",
+                    "type": "string"
+                }
+            }
+        },
         "config.SftpConfiguration": {
             "type": "object",
             "properties": {
+                "allowConsoleShell": {
+                    "description": "AllowConsoleShell permits interactive SSH (shell/PTY) access to the game console for anyone\nwho successfully authenticates on this listener. When false, the panel must include\n\"control.console\" in SFTP validation permissions (file-only subusers cannot open a shell).",
+                    "type": "boolean",
+                    "default": false
+                },
                 "bind_address": {
                     "description": "The bind address of the SFTP server.",
                     "type": "string",
@@ -3670,6 +5103,20 @@
                 }
             }
         },
+        "config.StoragePoolConfiguration": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "description": "Enabled signals that this node shares a common data volume with other nodes.",
+                    "type": "boolean",
+                    "default": false
+                },
+                "poolName": {
+                    "description": "PoolName is a per-node identifier used to compare shared storage pool membership across nodes.",
+                    "type": "string"
+                }
+            }
+        },
         "config.SystemConfiguration": {
             "type": "object",
             "properties": {
@@ -3683,13 +5130,26 @@
                     "type": "integer",
                     "default": 60
                 },
+                "allocation_firewall": {
+                    "description": "AllocationFirewall accepts the ports allocated to the servers on this node\nin the host firewall. Off by default.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/config.AllocationFirewallConfiguration"
+                        }
+                    ]
+                },
                 "backups": {
                     "$ref": "#/definitions/config.Backups"
                 },
                 "checkPermissionsOnBoot": {
-                    "description": "If set to true, file permissions for a server will be checked when the process is\nbooted. This can cause boot delays if the server has a large amount of files. In most\ncases disabling this should not have any major impact unless external processes are\nfrequently modifying a servers' files.",
+                    "description": "If set to true, file ownership for a server will be synced to the Wings user when the\nprocess is booted (recursive chown). On large trees this can still take noticeable time;\nchown is skipped for files that already match the configured uid/gid. Set false if external\ntools do not modify ownership, or use a dedicated repair action when needed.",
                     "type": "boolean",
                     "default": true
+                },
+                "check_install_exit_code": {
+                    "description": "CheckInstallExitCode marks a server installation as failed when the install\nscript exits with a non-zero code, or the container wait reports an error.\nIt is disabled by default to keep the historic behaviour, where every\ninstallation that ran to completion was reported to the Panel as successful.",
+                    "type": "boolean",
+                    "default": false
                 },
                 "crashActivityLogLines": {
                     "description": "The ammount of lines the activity logs should log on server crash",
@@ -3711,6 +5171,22 @@
                 },
                 "fastDL": {
                     "$ref": "#/definitions/config.FastDLConfiguration"
+                },
+                "fileCollaboration": {
+                    "description": "FileCollaboration controls real-time collaborative file editing over the\nserver websocket (Yjs CRDT), compatible with Calagopus-style clients.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/config.FileCollaboration"
+                        }
+                    ]
+                },
+                "fileHistory": {
+                    "description": "FileHistory controls Calagopus-compatible file revision snapshots.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/config.FileHistory"
+                        }
+                    ]
                 },
                 "hostTerminal": {
                     "description": "HostTerminal controls interactive shell access to the host over websockets.",
@@ -3740,8 +5216,23 @@
                     "type": "string",
                     "default": "auto"
                 },
+                "quotas": {
+                    "description": "Quotas define is quota management is enabled on the Data directory",
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean",
+                            "default": false
+                        }
+                    }
+                },
                 "sftp": {
                     "$ref": "#/definitions/config.SftpConfiguration"
+                },
+                "statusSyncInterval": {
+                    "description": "StatusSyncInterval is how often (in seconds) Wings re-reports each server's power state to the\nPanel. This keeps the Panel database accurate if a transition push was missed (daemon restart,\ntemporary Panel outage, etc). Set to 0 to disable. Defaults to 300 (5 minutes).",
+                    "type": "integer",
+                    "default": 300
                 },
                 "timezone": {
                     "description": "The timezone for this Wings instance. This is detected by Wings automatically if possible,\nand falls back to UTC if not able to be detected. If you need to set this manually, that\ncan also be done.\n\nThis timezone value is passed into all containers created by Wings.",
@@ -3828,6 +5319,14 @@
                     "description": "PerformChecksumChecks controls whether incoming transfer archives are validated\nagainst the provided SHA-256 checksum.\n\nIf set to false, the destination node will not enforce checksum verification –\nthe archive will be extracted as received and the checksum part (if present)\nis ignored. This can be useful for trusted networks or debugging, but reduces\nprotection against corrupted or tampered archives.\n\nDefaults to false; set to true to enforce checksum validation.",
                     "type": "boolean",
                     "default": false
+                },
+                "storagePool": {
+                    "description": "StoragePool configures whether this node participates in a shared storage pool.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/config.StoragePoolConfiguration"
+                        }
+                    ]
                 }
             }
         },
@@ -3850,7 +5349,7 @@
                 "disableChecksum": {
                     "description": "DisableChecksum skips checksum verification for all self-updates.",
                     "type": "boolean",
-                    "default": true
+                    "default": false
                 },
                 "enableURL": {
                     "description": "EnableURL controls whether URL driven self-updates are permitted.",
@@ -3921,6 +5420,17 @@
                     "type": "string"
                 },
                 "port": {
+                    "type": "integer"
+                }
+            }
+        },
+        "environment.DiskIoStats": {
+            "type": "object",
+            "properties": {
+                "read_bytes": {
+                    "type": "integer"
+                },
+                "write_bytes": {
                     "type": "integer"
                 }
             }
@@ -4058,6 +5568,57 @@
                 "FirewallRuleTypeBlock"
             ]
         },
+        "nodebackup.Info": {
+            "type": "object",
+            "properties": {
+                "bytes": {
+                    "type": "integer"
+                },
+                "checksum": {
+                    "type": "string"
+                },
+                "completed_at": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "error": {
+                    "type": "string"
+                },
+                "filename": {
+                    "type": "string"
+                },
+                "migration": {
+                    "type": "boolean"
+                },
+                "mode": {
+                    "$ref": "#/definitions/nodebackup.Mode"
+                },
+                "path": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "uuid": {
+                    "type": "string"
+                }
+            }
+        },
+        "nodebackup.Mode": {
+            "type": "string",
+            "enum": [
+                "user_backups_only",
+                "full",
+                "volumes"
+            ],
+            "x-enum-varnames": [
+                "ModeUserBackupsOnly",
+                "ModeFull",
+                "ModeVolumes"
+            ]
+        },
         "router.ConfigPatchRequest": {
             "type": "object",
             "required": [
@@ -4151,8 +5712,7 @@
                     }
                 },
                 "spaceReclaimed": {
-                    "type": "integer",
-                    "format": "int64"
+                    "type": "integer"
                 }
             }
         },
@@ -4181,6 +5741,14 @@
                     "type": "boolean"
                 },
                 "url": {
+                    "type": "string"
+                }
+            }
+        },
+        "router.FileOperationAcceptedResponse": {
+            "type": "object",
+            "properties": {
+                "identifier": {
                     "type": "string"
                 }
             }
@@ -4245,6 +5813,37 @@
                 }
             }
         },
+        "router.HealthCheck": {
+            "type": "object",
+            "properties": {
+                "critical": {
+                    "type": "boolean"
+                },
+                "duration_ms": {
+                    "type": "integer"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                }
+            }
+        },
+        "router.HealthResponse": {
+            "type": "object",
+            "properties": {
+                "checks": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "$ref": "#/definitions/router.HealthCheck"
+                    }
+                },
+                "status": {
+                    "type": "string"
+                }
+            }
+        },
         "router.ModuleConfigRequest": {
             "type": "object",
             "required": [
@@ -4281,6 +5880,14 @@
             }
         },
         "router.RemoteDownloadAcceptedResponse": {
+            "type": "object",
+            "properties": {
+                "identifier": {
+                    "type": "string"
+                }
+            }
+        },
+        "router.RemoteShareAcceptedResponse": {
             "type": "object",
             "properties": {
                 "identifier": {
@@ -4340,6 +5947,26 @@
                 }
             }
         },
+        "router.ServerArchiveExtractRequest": {
+            "type": "object",
+            "properties": {
+                "destination": {
+                    "type": "string"
+                },
+                "entries": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "file": {
+                    "type": "string"
+                },
+                "root": {
+                    "type": "string"
+                }
+            }
+        },
         "router.ServerArchiveRequest": {
             "type": "object",
             "properties": {
@@ -4351,6 +5978,12 @@
                     "items": {
                         "type": "string"
                     }
+                },
+                "foreground": {
+                    "type": "boolean"
+                },
+                "format": {
+                    "type": "string"
                 },
                 "name": {
                     "type": "string"
@@ -4370,7 +6003,9 @@
                 "adapter": {
                     "enum": [
                         "wings",
-                        "s3"
+                        "s3",
+                        "pbs",
+                        "resumable"
                     ],
                     "allOf": [
                         {
@@ -4426,7 +6061,9 @@
                 "adapter": {
                     "enum": [
                         "wings",
-                        "s3"
+                        "s3",
+                        "pbs",
+                        "resumable"
                     ],
                     "allOf": [
                         {
@@ -4435,6 +6072,17 @@
                     ]
                 },
                 "download_url": {
+                    "type": "string"
+                },
+                "headers": {
+                    "description": "Headers are optional request headers (e.g. a short-lived bearer token)\nsent when fetching download_url.",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "source_server": {
+                    "description": "SourceServer is the UUID of the server the backup was made of. It is only\nneeded when restoring a local or PBS backup of another server (for example\na backup kept after its server was deleted) onto this server. When empty,\nthe backup is looked up under this server, as before.",
                     "type": "string"
                 },
                 "truncate_directory": {
@@ -4503,6 +6151,9 @@
                 "file": {
                     "type": "string"
                 },
+                "foreground": {
+                    "type": "boolean"
+                },
                 "root": {
                     "type": "string"
                 }
@@ -4517,8 +6168,17 @@
                         "type": "string"
                     }
                 },
+                "permanent": {
+                    "type": "boolean"
+                },
                 "root": {
                     "type": "string"
+                },
+                "trash": {
+                    "$ref": "#/definitions/router.TrashLimits"
+                },
+                "use_trash": {
+                    "type": "boolean"
                 }
             }
         },
@@ -4530,6 +6190,37 @@
                     "items": {
                         "type": "string"
                     }
+                }
+            }
+        },
+        "router.ServerExecRequest": {
+            "type": "object",
+            "properties": {
+                "command": {
+                    "type": "string"
+                },
+                "timeout_seconds": {
+                    "type": "integer"
+                }
+            }
+        },
+        "router.ServerExecResponse": {
+            "type": "object",
+            "properties": {
+                "duration_ms": {
+                    "type": "integer"
+                },
+                "exit_code": {
+                    "type": "integer"
+                },
+                "stderr": {
+                    "type": "string"
+                },
+                "stdout": {
+                    "type": "string"
+                },
+                "timed_out": {
+                    "type": "boolean"
                 }
             }
         },
@@ -4625,6 +6316,47 @@
                 }
             }
         },
+        "router.ServerShareFileRequest": {
+            "type": "object",
+            "required": [
+                "file",
+                "ttl_days"
+            ],
+            "properties": {
+                "background": {
+                    "type": "boolean"
+                },
+                "delete_key": {
+                    "type": "string"
+                },
+                "file": {
+                    "type": "string"
+                },
+                "foreground": {
+                    "type": "boolean"
+                },
+                "password": {
+                    "type": "string"
+                },
+                "token": {
+                    "type": "string"
+                },
+                "ttl_days": {
+                    "type": "integer"
+                }
+            }
+        },
+        "router.ServerShareStatusResponse": {
+            "type": "object",
+            "properties": {
+                "shares": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/sharer.Job"
+                    }
+                }
+            }
+        },
         "router.ServerTransferRequest": {
             "type": "object",
             "required": [
@@ -4649,6 +6381,35 @@
                 }
             }
         },
+        "router.SystemBackupDestinationsResponse": {
+            "type": "object",
+            "properties": {
+                "default_adapter": {
+                    "type": "string"
+                },
+                "pbs": {
+                    "$ref": "#/definitions/router.SystemPBSBackupStatus"
+                },
+                "resumable": {
+                    "description": "Resumable is true when the \"resumable\" adapter (Drive, OneDrive,\nDropbox sessions opened by the panel) is supported.",
+                    "type": "boolean"
+                }
+            }
+        },
+        "router.SystemPBSBackupStatus": {
+            "type": "object",
+            "properties": {
+                "configured": {
+                    "type": "boolean"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "namespace": {
+                    "type": "string"
+                }
+            }
+        },
         "router.SystemSummaryResponse": {
             "type": "object",
             "properties": {
@@ -4658,6 +6419,13 @@
                 "cpu_count": {
                     "type": "integer"
                 },
+                "features": {
+                    "description": "Features lists optional capabilities, e.g. resumable_backup_upload.",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "boolean"
+                    }
+                },
                 "kernel_version": {
                     "type": "string"
                 },
@@ -4666,6 +6434,17 @@
                 },
                 "version": {
                     "type": "string"
+                }
+            }
+        },
+        "router.TrashLimits": {
+            "type": "object",
+            "properties": {
+                "max_size_bytes": {
+                    "type": "integer"
+                },
+                "retention_days": {
+                    "type": "integer"
                 }
             }
         },
@@ -4715,6 +6494,28 @@
                 }
             }
         },
+        "router.nodeBackupCreateRequest": {
+            "type": "object",
+            "properties": {
+                "migration": {
+                    "type": "boolean"
+                },
+                "mode": {
+                    "type": "string"
+                },
+                "quiesce": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "router.nodeBackupRestoreRequest": {
+            "type": "object",
+            "properties": {
+                "uuid": {
+                    "type": "string"
+                }
+            }
+        },
         "router.postUpdateConfigurationResponse": {
             "type": "object",
             "properties": {
@@ -4732,6 +6533,9 @@
                 "is_suspended": {
                     "type": "boolean"
                 },
+                "runtime": {
+                    "$ref": "#/definitions/server.RuntimeInfo"
+                },
                 "state": {
                     "type": "string"
                 },
@@ -4740,11 +6544,33 @@
                 }
             }
         },
+        "server.AutoStartConfiguration": {
+            "type": "object",
+            "properties": {
+                "delay": {
+                    "type": "integer"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "manually_stopped": {
+                    "type": "boolean"
+                }
+            }
+        },
         "server.Configuration": {
             "type": "object",
             "properties": {
                 "allocations": {
                     "$ref": "#/definitions/environment.Allocations"
+                },
+                "auto_start": {
+                    "description": "AutoStart mirrors the panel setting \"Start after node reconnect\". It is nil when the\npanel does not send it (older panels), which keeps the previous restore on boot behavior.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/server.AutoStartConfiguration"
+                        }
+                    ]
                 },
                 "build": {
                     "$ref": "#/definitions/environment.Limits"
@@ -4786,6 +6612,13 @@
                             "default": false
                         }
                     }
+                },
+                "file_trash": {
+                    "$ref": "#/definitions/server.FileTrashConfiguration"
+                },
+                "id": {
+                    "description": "Pid is the database id from the panel that is guaranteed to be unique.\nThis is used for filesystem quota project IDs.",
+                    "type": "integer"
                 },
                 "invocation": {
                     "description": "The command that should be used when booting up the server instance.",
@@ -4858,6 +6691,20 @@
                 }
             }
         },
+        "server.FileTrashConfiguration": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "max_size_bytes": {
+                    "type": "integer"
+                },
+                "retention_days": {
+                    "type": "integer"
+                }
+            }
+        },
         "server.Mount": {
             "type": "object",
             "properties": {
@@ -4886,6 +6733,14 @@
                     "description": "The current disk space being used by the server. This value is not guaranteed to be accurate\nat all times. It is \"manually\" set whenever server.Proc() is called. This is kind of just a\nhacky solution for now to avoid passing events all over the place.",
                     "type": "integer"
                 },
+                "disk_io": {
+                    "description": "Cumulative disk I/O for the container (blkio / cgroup io.stat). Values\nare counters since container start; clients derive throughput from\ndeltas between readings, the same as the network counters.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/environment.DiskIoStats"
+                        }
+                    ]
+                },
                 "memory_bytes": {
                     "description": "The total amount of memory, in bytes, that this server instance is consuming. This is\ncalculated slightly differently than just using the raw Memory field that the stats\nreturn from the container, so please check the code setting this value for how that\nis calculated.",
                     "type": "integer"
@@ -4913,6 +6768,46 @@
                 "uptime": {
                     "description": "The current uptime of the container, in milliseconds.",
                     "type": "integer"
+                }
+            }
+        },
+        "server.RuntimeInfo": {
+            "type": "object",
+            "properties": {
+                "checked_at": {
+                    "type": "integer"
+                },
+                "healthy": {
+                    "type": "boolean"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                }
+            }
+        },
+        "sharer.Job": {
+            "type": "object",
+            "properties": {
+                "error": {
+                    "type": "string"
+                },
+                "file": {
+                    "type": "string"
+                },
+                "identifier": {
+                    "type": "string"
+                },
+                "progress": {
+                    "type": "number"
+                },
+                "result": {
+                    "$ref": "#/definitions/tempfiles.Result"
+                },
+                "status": {
+                    "type": "string"
                 }
             }
         },
@@ -5035,6 +6930,12 @@
                 "docker": {
                     "$ref": "#/definitions/system.DockerInformation"
                 },
+                "features": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "boolean"
+                    }
+                },
                 "system": {
                     "$ref": "#/definitions/system.System"
                 },
@@ -5115,6 +7016,32 @@
                 },
                 "swap_used": {
                     "type": "integer"
+                }
+            }
+        },
+        "tempfiles.Result": {
+            "type": "object",
+            "properties": {
+                "delete_key": {
+                    "type": "string"
+                },
+                "expires_at": {
+                    "type": "string"
+                },
+                "filename": {
+                    "type": "string"
+                },
+                "password_protected": {
+                    "type": "boolean"
+                },
+                "public_id": {
+                    "type": "string"
+                },
+                "size": {
+                    "type": "integer"
+                },
+                "url": {
+                    "type": "string"
                 }
             }
         }

@@ -2,6 +2,12 @@
 
 ### Added
 
+- Firewall rules derived from allocations by @nayskutzu, off by default (`system.allocation_firewall.enabled`, `backend: auto`):
+  - Every port allocated to a server on the node is accepted for TCP and UDP in the `FEATHER-ALLOC` (IPv4) and `FEATHER-ALLOC6` (IPv6, through ip6tables) chains, reached by one tagged jump from Docker's `DOCKER-USER` chain. The jump goes before the first DROP, REJECT or RETURN there. Rules match the published address and port with conntrack (`--ctstate DNAT --ctorigdst --ctorigdstport`), consecutive ports are merged into ranges, and loopback and Docker interface allocations are skipped.
+  - The rules only accept traffic: nothing is dropped or rejected and no chain policy changes. They matter on hosts that filter published container ports in `DOCKER-USER`; without such a filter Docker already lets published ports through.
+  - The chains are rewritten in one `iptables-restore --noflush` call that only touches our chain. Wings reconciles on boot, when a server is created, deleted, synced or transferred, when the configuration is updated, and every 60 seconds to repair changes made outside Wings. Running it again without changes does nothing.
+  - Turning the setting off, or choosing a backend this version cannot use (`nftables`, `ufw`, `firewalld` are reserved), removes the jumps and chains. Families with rules are remembered in `allocation-firewall.json` in the root directory, so a node that never used the feature runs no firewall command.
+  - `GET /api/firewall/allocations` shows the backend, active firewall managers (ufw, firewalld), and per family whether the chain and jump exist and match. `POST /api/firewall/allocations/reconcile` applies the rules, or with `dry_run=1` returns the planned changes. `/api/system` lists the `allocation_firewall` feature.
 - Support for creating servers from backups by @nayskutzu:
   - Restores accept `source_server`, the UUID of the server the backup was made of, so a local or PBS backup of another server on this node, including one kept after its server was deleted, can be restored onto a new server. It must be a UUID because it is part of the backup path. Without it the backup is looked up under the restored server, as before.
   - `DELETE /api/servers/:server?keep_backups=1` leaves the server's local and PBS backups in place, even when `remove_backups_on_server_delete` is on, and answers with the `X-FeatherWings-Backups-Kept: 1` header.
