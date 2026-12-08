@@ -11,6 +11,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/mythicalltd/featherwings/config"
+	"github.com/mythicalltd/featherwings/firewall/allocfw"
 	"github.com/mythicalltd/featherwings/internal/selfupdate"
 	"github.com/mythicalltd/featherwings/router/middleware"
 )
@@ -143,6 +144,8 @@ func putConfigRaw(c *gin.Context) {
 		log.WithError(err).Warn("config file written successfully but failed to reload - wings may need restart")
 		// Don't fail the request - file was written successfully
 	}
+	// Settings such as system.allocation_firewall take effect without a restart.
+	allocfw.Trigger()
 
 	response := ConfigUpdateResponse{
 		Applied: true,
@@ -243,6 +246,8 @@ func patchConfig(c *gin.Context) {
 		log.WithError(err).Warn("config file updated successfully but failed to reload - wings may need restart")
 		// Don't fail the request - file was written successfully
 	}
+	// Settings such as system.allocation_firewall take effect without a restart.
+	allocfw.Trigger()
 
 	response := ConfigUpdateResponse{
 		Applied: true,
@@ -526,6 +531,25 @@ func generateConfigSchema() []ConfigSchemaField {
 							Type:        "boolean",
 							Description: "Enable read-only mode",
 							Default:     false,
+						},
+					},
+				},
+				{
+					Key:         "allocation_firewall",
+					Type:        "object",
+					Description: "Accept the ports allocated to servers in the FEATHER-ALLOC chains reached from DOCKER-USER",
+					Fields: []ConfigSchemaField{
+						{
+							Key:         "enabled",
+							Type:        "boolean",
+							Description: "Keep firewall rules in step with server allocations",
+							Default:     false,
+						},
+						{
+							Key:         "backend",
+							Type:        "string",
+							Description: "Firewall layer: auto or iptables",
+							Default:     "auto",
 						},
 					},
 				},

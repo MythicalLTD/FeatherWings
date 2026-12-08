@@ -34,6 +34,8 @@ var Features = map[string]bool{
 	// keep_backups and DELETE /api/backups/:server/:backup removes kept backups.
 	"backup_restore_from_source": true,
 	"keep_backups_on_delete":     true,
+	// system.allocation_firewall and GET/POST /api/firewall/allocations.
+	"allocation_firewall": true,
 }
 
 type Information struct {

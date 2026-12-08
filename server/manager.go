@@ -90,19 +90,22 @@ func (m *Manager) Add(s *Server) {
 	m.mu.Lock()
 	m.servers = append(m.servers, s)
 	m.mu.Unlock()
+	notifyAllocationsChanged()
 }
 
 // AddIfMissing adds an item to the collection store unless a server with the
 // same ID is already present, returning false if it was not added.
 func (m *Manager) AddIfMissing(s *Server) bool {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	for _, v := range m.servers {
 		if v.ID() == s.ID() {
+			m.mu.Unlock()
 			return false
 		}
 	}
 	m.servers = append(m.servers, s)
+	m.mu.Unlock()
+	notifyAllocationsChanged()
 	return true
 }
 
@@ -144,14 +147,18 @@ func (m *Manager) Find(filter func(match *Server) bool) *Server {
 // Remove removes all items from the collection that match the filter function.
 func (m *Manager) Remove(filter func(match *Server) bool) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	r := make([]*Server, 0)
 	for _, v := range m.servers {
 		if !filter(v) {
 			r = append(r, v)
 		}
 	}
+	removed := len(r) != len(m.servers)
 	m.servers = r
+	m.mu.Unlock()
+	if removed {
+		notifyAllocationsChanged()
+	}
 }
 
 // PersistStates writes the current environment states to the disk for each

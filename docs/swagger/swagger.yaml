@@ -1,13 +1,173 @@
 basePath: /
 definitions:
+  allocfw.Family:
+    enum:
+    - ipv4
+    - ipv6
+    type: string
+    x-enum-varnames:
+    - IPv4
+    - IPv6
+  allocfw.FamilyPlan:
+    properties:
+      actions:
+        items:
+          type: string
+        type: array
+      add:
+        items:
+          type: string
+        type: array
+      applied_rules:
+        type: integer
+      available:
+        type: boolean
+      chain:
+        type: string
+      chain_present:
+        type: boolean
+      desired_rules:
+        type: integer
+      family:
+        $ref: '#/definitions/allocfw.Family'
+      in_sync:
+        type: boolean
+      jump_count:
+        type: integer
+      reason:
+        type: string
+      remove:
+        items:
+          type: string
+        type: array
+    type: object
+  allocfw.Plan:
+    properties:
+      backend:
+        type: string
+      changed:
+        type: boolean
+      desired_rules:
+        type: integer
+      dry_run:
+        type: boolean
+      effective_backend:
+        type: string
+      enabled:
+        type: boolean
+      error:
+        type: string
+      families:
+        items:
+          $ref: '#/definitions/allocfw.FamilyPlan'
+        type: array
+      frontends:
+        items:
+          type: string
+        type: array
+      in_sync:
+        type: boolean
+      notes:
+        items:
+          type: string
+        type: array
+      reason:
+        type: string
+    type: object
+  allocfw.Status:
+    properties:
+      backend:
+        type: string
+      changed:
+        type: boolean
+      desired_rules:
+        type: integer
+      dry_run:
+        type: boolean
+      effective_backend:
+        type: string
+      enabled:
+        type: boolean
+      error:
+        type: string
+      families:
+        items:
+          $ref: '#/definitions/allocfw.FamilyPlan'
+        type: array
+      frontends:
+        items:
+          type: string
+        type: array
+      in_sync:
+        type: boolean
+      last_change_at:
+        type: string
+      last_error:
+        type: string
+      last_reconcile_at:
+        type: string
+      notes:
+        items:
+          type: string
+        type: array
+      reason:
+        type: string
+    type: object
   backup.AdapterType:
     enum:
     - wings
     - s3
+    - pbs
+    - resumable
     type: string
     x-enum-varnames:
     - LocalBackupAdapter
     - S3BackupAdapter
+    - PBSBackupAdapter
+    - ResumableBackupAdapter
+  completion.Request:
+    properties:
+      cursor:
+        type: integer
+      id:
+        type: string
+      line:
+        type: string
+    type: object
+  completion.Response:
+    properties:
+      cursor:
+        type: integer
+      end:
+        type: integer
+      id:
+        type: string
+      line:
+        type: string
+      start:
+        type: integer
+      suggestions:
+        items:
+          type: string
+        type: array
+    type: object
+  config.AllocationFirewallConfiguration:
+    properties:
+      backend:
+        default: auto
+        description: |-
+          Backend selects the firewall layer: auto or iptables. Other values are
+          reserved for later versions and leave no rules in place.
+        type: string
+      enabled:
+        default: false
+        description: |-
+          Enabled adds an ACCEPT rule for every port allocated to a server on this
+          node to the FEATHER-ALLOC chains, reached from Docker's DOCKER-USER chain.
+          The rules are removed again when an allocation goes away or this is
+          turned off. Rules never drop or reject traffic.
+        type: boolean
+    type: object
   config.ApiConfiguration:
     properties:
       docs:
@@ -73,11 +233,25 @@ definitions:
 
           Defaults to "best_speed" (level 1)
         type: string
+      pbs:
+        allOf:
+        - $ref: '#/definitions/config.PBSBackups'
+        description: |-
+          PBS configures the optional Proxmox Backup Server destination. When enabled,
+          the panel may request adapter "pbs" so server files are streamed with
+          proxmox-backup-client (pxar) instead of writing local tar.gz archives.
       removeBackupsOnServerDelete:
         default: true
         description: RemoveBackupsOnServerDelete deletes backups associated with a
           server when the server is deleted
         type: boolean
+      restoreHostAllowlist:
+        description: |-
+          RestoreHostAllowlist allows backup restore downloads to connect to otherwise blocked
+          private/internal destinations. Entries may be hostnames, IP addresses, or CIDR ranges.
+        items:
+          type: string
+        type: array
       writeLimit:
         default: 0
         description: |-
@@ -107,19 +281,19 @@ definitions:
           "0" as being crashed if the process stopped without any Wings interaction. E.g.
           the user did not press the stop button, but the process stopped cleanly.
         type: boolean
-      timeout:
-        default: 60
-        description: |-
-          Timeout specifies the timeout between crashes that will not cause the server
-          to be automatically restarted, this value is used to prevent servers from
-          becoming stuck in a boot-loop after multiple consecutive crashes.
-        type: integer
       maxRestarts:
         default: 0
         description: |-
           MaxRestarts specifies how many times a server may be automatically restarted
           after a crash before Wings stops attempting to recover it. The counter resets
           when the server is manually started. A value of 0 disables this limit.
+        type: integer
+      timeout:
+        default: 60
+        description: |-
+          Timeout specifies the timeout between crashes that will not cause the server
+          to be automatically restarted, this value is used to prevent servers from
+          becoming stuck in a boot-loop after multiple consecutive crashes.
         type: integer
     type: object
   config.DocsConfiguration:
@@ -146,6 +320,75 @@ definitions:
           NginxConfigPath is the path where nginx config files will be written.
           Defaults to /etc/nginx/sites-available/featherwings-fastdl
         type: string
+      public_hostname:
+        description: |-
+          PublicHostname is the hostname clients use in sv_downloadurl (node FQDN).
+          When empty, falls back to extracting a host from PanelLocation (legacy).
+        type: string
+    type: object
+  config.FileCollaboration:
+    properties:
+      enabled:
+        default: true
+        description: Enabled turns collaborative editing on or off for this node.
+        type: boolean
+      file_size_cap:
+        default: 1048576
+        description: FileSizeCap is the maximum file size in bytes that can be collaboratively
+          edited.
+        type: integer
+      max_cursors_per_connection:
+        default: 64
+        description: MaxCursorsPerConnection limits awareness cursors tracked per
+          connection.
+        type: integer
+      max_editors_per_session:
+        default: 32
+        description: MaxEditorsPerSession limits editor tabs for the same file on
+          one connection.
+        type: integer
+      max_sessions_per_connection:
+        default: 8
+        description: MaxSessionsPerConnection limits how many files one websocket
+          may edit at once.
+        type: integer
+      max_sessions_per_server:
+        default: 16
+        description: MaxSessionsPerServer limits concurrent collab sessions (files)
+          per server.
+        type: integer
+      session_grace_period:
+        default: 30
+        description: SessionGracePeriod is how long (seconds) an empty session is
+          kept before teardown.
+        type: integer
+    type: object
+  config.FileHistory:
+    properties:
+      anchorInterval:
+        default: 4
+        type: integer
+      enabled:
+        default: true
+        type: boolean
+      fileSizeCap:
+        default: 1048576
+        type: integer
+      keepChains:
+        default: 5
+        type: integer
+      maintenanceInterval:
+        default: 3600
+        type: integer
+      perFileDiskBudget:
+        default: 5242880
+        type: integer
+      perServerDiskBudget:
+        default: 209715200
+        type: integer
+      zstdLevel:
+        default: 3
+        type: integer
     type: object
   config.HostTerminalConfiguration:
     properties:
@@ -164,8 +407,77 @@ definitions:
         description: Shell specifies the shell executable to launch for terminal sessions.
         type: string
     type: object
+  config.PBSBackups:
+    properties:
+      archive_name:
+        default: root.pxar
+        description: |-
+          ArchiveName is the pxar archive name inside each snapshot (without path).
+          Defaults to root.pxar so PBS file browser matches PVE CT backups (root.pxar.didx).
+        type: string
+      auth_id:
+        type: string
+      binary:
+        default: proxmox-backup-client
+        description: Binary is the proxmox-backup-client executable path/name.
+        type: string
+      change_detection_mode:
+        default: metadata
+        description: |-
+          ChangeDetectionMode is passed to proxmox-backup-client (--change-detection-mode).
+          "metadata" is recommended so unchanged files are not re-read when possible.
+        type: string
+      datastore:
+        type: string
+      enabled:
+        default: false
+        description: |-
+          Enabled marks this node as capable of using PBS as a backup destination.
+          The panel reads this via Wings config to choose adapter "pbs" automatically.
+        type: boolean
+      encryption_password:
+        description: EncryptionPassword unlocks KeyFile when set (PBS_ENCRYPTION_PASSWORD).
+        type: string
+      fingerprint:
+        description: |-
+          Fingerprint is an optional TLS certificate pin (PBS_FINGERPRINT). Leave empty
+          when the PBS cert is issued by a trusted CA (e.g. Let's Encrypt / ACME) —
+          proxmox-backup-client does not require it then, and pinning breaks on renewal.
+          Set only for self-signed or otherwise untrusted certificates.
+        type: string
+      keyfile:
+        description: KeyFile is an optional client-side encryption key file path.
+        type: string
+      namespace:
+        default: featherpanel
+        description: Namespace is the PBS namespace for FeatherPanel backups (default
+          "featherpanel").
+        type: string
+      password:
+        description: Password is the PBS user password or API token secret (PBS_PASSWORD).
+        type: string
+      port:
+        type: integer
+      repository:
+        description: |-
+          Repository is the PBS repository string, e.g.
+          "backup@pbs!token@pbs.example.com:datastore".
+          Alternative component fields below may be used instead.
+        type: string
+      server:
+        description: Server, Port, Datastore, and AuthID are optional alternatives
+          to Repository.
+        type: string
+    type: object
   config.SftpConfiguration:
     properties:
+      allowConsoleShell:
+        default: false
+        description: |-
+          AllowConsoleShell permits interactive SSH (shell/PTY) access to the game console for anyone
+          who successfully authenticates on this listener. When false, the panel must include
+          "control.console" in SFTP validation permissions (file-only subusers cannot open a shell).
+        type: boolean
       bind_address:
         default: 0.0.0.0
         description: The bind address of the SFTP server.
@@ -184,6 +496,18 @@ definitions:
           server.
         type: boolean
     type: object
+  config.StoragePoolConfiguration:
+    properties:
+      enabled:
+        default: false
+        description: Enabled signals that this node shares a common data volume with
+          other nodes.
+        type: boolean
+      poolName:
+        description: PoolName is a per-node identifier used to compare shared storage
+          pool membership across nodes.
+        type: string
+    type: object
   config.SystemConfiguration:
     properties:
       activitySendCount:
@@ -199,15 +523,29 @@ definitions:
           in mind that only a fixed number of activity log entries, defined by ActivitySendCount, will be sent
           in each run.
         type: integer
+      allocation_firewall:
+        allOf:
+        - $ref: '#/definitions/config.AllocationFirewallConfiguration'
+        description: |-
+          AllocationFirewall accepts the ports allocated to the servers on this node
+          in the host firewall. Off by default.
       backups:
         $ref: '#/definitions/config.Backups'
+      check_install_exit_code:
+        default: false
+        description: |-
+          CheckInstallExitCode marks a server installation as failed when the install
+          script exits with a non-zero code, or the container wait reports an error.
+          It is disabled by default to keep the historic behaviour, where every
+          installation that ran to completion was reported to the Panel as successful.
+        type: boolean
       checkPermissionsOnBoot:
         default: true
         description: |-
-          If set to true, file permissions for a server will be checked when the process is
-          booted. This can cause boot delays if the server has a large amount of files. In most
-          cases disabling this should not have any major impact unless external processes are
-          frequently modifying a servers' files.
+          If set to true, file ownership for a server will be synced to the Wings user when the
+          process is booted (recursive chown). On large trees this can still take noticeable time;
+          chown is skipped for files that already match the configured uid/gid. Set false if external
+          tools do not modify ownership, or use a dedicated repair action when needed.
         type: boolean
       crashActivityLogLines:
         default: 2
@@ -235,6 +573,16 @@ definitions:
         type: boolean
       fastDL:
         $ref: '#/definitions/config.FastDLConfiguration'
+      fileCollaboration:
+        allOf:
+        - $ref: '#/definitions/config.FileCollaboration'
+        description: |-
+          FileCollaboration controls real-time collaborative file editing over the
+          server websocket (Yjs CRDT), compatible with Calagopus-style clients.
+      fileHistory:
+        allOf:
+        - $ref: '#/definitions/config.FileHistory'
+        description: FileHistory controls Calagopus-compatible file revision snapshots.
       hostTerminal:
         allOf:
         - $ref: '#/definitions/config.HostTerminalConfiguration'
@@ -269,8 +617,22 @@ definitions:
       openatMode:
         default: auto
         type: string
+      quotas:
+        description: Quotas define is quota management is enabled on the Data directory
+        properties:
+          enabled:
+            default: false
+            type: boolean
+        type: object
       sftp:
         $ref: '#/definitions/config.SftpConfiguration'
+      statusSyncInterval:
+        default: 300
+        description: |-
+          StatusSyncInterval is how often (in seconds) Wings re-reports each server's power state to the
+          Panel. This keeps the Panel database accurate if a transition push was missed (daemon restart,
+          temporary Panel outage, etc). Set to 0 to disable. Defaults to 300 (5 minutes).
+        type: integer
       timezone:
         description: |-
           The timezone for this Wings instance. This is detected by Wings automatically if possible,
@@ -366,6 +728,11 @@ definitions:
 
           Defaults to false; set to true to enforce checksum validation.
         type: boolean
+      storagePool:
+        allOf:
+        - $ref: '#/definitions/config.StoragePoolConfiguration'
+        description: StoragePool configures whether this node participates in a shared
+          storage pool.
     type: object
   config.UpdateConfiguration:
     properties:
@@ -381,7 +748,7 @@ definitions:
           source for URL based updates.
         type: string
       disableChecksum:
-        default: true
+        default: false
         description: DisableChecksum skips checksum verification for all self-updates.
         type: boolean
       enableURL:
@@ -444,6 +811,13 @@ definitions:
       ip:
         type: string
       port:
+        type: integer
+    type: object
+  environment.DiskIoStats:
+    properties:
+      read_bytes:
+        type: integer
+      write_bytes:
         type: integer
     type: object
   environment.Limits:
@@ -548,6 +922,41 @@ definitions:
     x-enum-varnames:
     - FirewallRuleTypeAllow
     - FirewallRuleTypeBlock
+  nodebackup.Info:
+    properties:
+      bytes:
+        type: integer
+      checksum:
+        type: string
+      completed_at:
+        type: string
+      created_at:
+        type: string
+      error:
+        type: string
+      filename:
+        type: string
+      migration:
+        type: boolean
+      mode:
+        $ref: '#/definitions/nodebackup.Mode'
+      path:
+        type: string
+      status:
+        type: string
+      uuid:
+        type: string
+    type: object
+  nodebackup.Mode:
+    enum:
+    - user_backups_only
+    - full
+    - volumes
+    type: string
+    x-enum-varnames:
+    - ModeUserBackupsOnly
+    - ModeFull
+    - ModeVolumes
   router.ConfigPatchRequest:
     properties:
       restart:
@@ -612,7 +1021,6 @@ definitions:
           $ref: '#/definitions/image.DeleteResponse'
         type: array
       spaceReclaimed:
-        format: int64
         type: integer
     type: object
   router.ErrorResponse:
@@ -635,6 +1043,11 @@ definitions:
       enabled:
         type: boolean
       url:
+        type: string
+    type: object
+  router.FileOperationAcceptedResponse:
+    properties:
+      identifier:
         type: string
     type: object
   router.FirewallRuleRequest:
@@ -677,6 +1090,26 @@ definitions:
           $ref: '#/definitions/models.FirewallRule'
         type: array
     type: object
+  router.HealthCheck:
+    properties:
+      critical:
+        type: boolean
+      duration_ms:
+        type: integer
+      message:
+        type: string
+      status:
+        type: string
+    type: object
+  router.HealthResponse:
+    properties:
+      checks:
+        additionalProperties:
+          $ref: '#/definitions/router.HealthCheck'
+        type: object
+      status:
+        type: string
+    type: object
   router.ModuleConfigRequest:
     properties:
       config: {}
@@ -701,6 +1134,11 @@ definitions:
         type: array
     type: object
   router.RemoteDownloadAcceptedResponse:
+    properties:
+      identifier:
+        type: string
+    type: object
+  router.RemoteShareAcceptedResponse:
     properties:
       identifier:
         type: string
@@ -739,6 +1177,19 @@ definitions:
       target_version:
         type: string
     type: object
+  router.ServerArchiveExtractRequest:
+    properties:
+      destination:
+        type: string
+      entries:
+        items:
+          type: string
+        type: array
+      file:
+        type: string
+      root:
+        type: string
+    type: object
   router.ServerArchiveRequest:
     properties:
       extension:
@@ -747,6 +1198,10 @@ definitions:
         items:
           type: string
         type: array
+      foreground:
+        type: boolean
+      format:
+        type: string
       name:
         type: string
       root:
@@ -760,6 +1215,8 @@ definitions:
         enum:
         - wings
         - s3
+        - pbs
+        - resumable
       ignore:
         type: string
       uuid:
@@ -796,7 +1253,23 @@ definitions:
         enum:
         - wings
         - s3
+        - pbs
+        - resumable
       download_url:
+        type: string
+      headers:
+        additionalProperties:
+          type: string
+        description: |-
+          Headers are optional request headers (e.g. a short-lived bearer token)
+          sent when fetching download_url.
+        type: object
+      source_server:
+        description: |-
+          SourceServer is the UUID of the server the backup was made of. It is only
+          needed when restoring a local or PBS backup of another server (for example
+          a backup kept after its server was deleted) onto this server. When empty,
+          the backup is looked up under this server, as before.
         type: string
       truncate_directory:
         type: boolean
@@ -842,6 +1315,8 @@ definitions:
     properties:
       file:
         type: string
+      foreground:
+        type: boolean
       root:
         type: string
     type: object
@@ -851,8 +1326,14 @@ definitions:
         items:
           type: string
         type: array
+      permanent:
+        type: boolean
       root:
         type: string
+      trash:
+        $ref: '#/definitions/router.TrashLimits'
+      use_trash:
+        type: boolean
     type: object
   router.ServerDenyTokenRequest:
     properties:
@@ -860,6 +1341,26 @@ definitions:
         items:
           type: string
         type: array
+    type: object
+  router.ServerExecRequest:
+    properties:
+      command:
+        type: string
+      timeout_seconds:
+        type: integer
+    type: object
+  router.ServerExecResponse:
+    properties:
+      duration_ms:
+        type: integer
+      exit_code:
+        type: integer
+      stderr:
+        type: string
+      stdout:
+        type: string
+      timed_out:
+        type: boolean
     type: object
   router.ServerInstallLogResponse:
     properties:
@@ -920,6 +1421,33 @@ definitions:
       root:
         type: string
     type: object
+  router.ServerShareFileRequest:
+    properties:
+      background:
+        type: boolean
+      delete_key:
+        type: string
+      file:
+        type: string
+      foreground:
+        type: boolean
+      password:
+        type: string
+      token:
+        type: string
+      ttl_days:
+        type: integer
+    required:
+    - file
+    - ttl_days
+    type: object
+  router.ServerShareStatusResponse:
+    properties:
+      shares:
+        items:
+          $ref: '#/definitions/sharer.Job'
+        type: array
+    type: object
   router.ServerTransferRequest:
     properties:
       backups:
@@ -936,18 +1464,51 @@ definitions:
     - token
     - url
     type: object
+  router.SystemBackupDestinationsResponse:
+    properties:
+      default_adapter:
+        type: string
+      pbs:
+        $ref: '#/definitions/router.SystemPBSBackupStatus'
+      resumable:
+        description: |-
+          Resumable is true when the "resumable" adapter (Drive, OneDrive,
+          Dropbox sessions opened by the panel) is supported.
+        type: boolean
+    type: object
+  router.SystemPBSBackupStatus:
+    properties:
+      configured:
+        type: boolean
+      enabled:
+        type: boolean
+      namespace:
+        type: string
+    type: object
   router.SystemSummaryResponse:
     properties:
       architecture:
         type: string
       cpu_count:
         type: integer
+      features:
+        additionalProperties:
+          type: boolean
+        description: Features lists optional capabilities, e.g. resumable_backup_upload.
+        type: object
       kernel_version:
         type: string
       os:
         type: string
       version:
         type: string
+    type: object
+  router.TrashLimits:
+    properties:
+      max_size_bytes:
+        type: integer
+      retention_days:
+        type: integer
     type: object
   router.hostCommandRequest:
     properties:
@@ -979,6 +1540,20 @@ definitions:
       timed_out:
         type: boolean
     type: object
+  router.nodeBackupCreateRequest:
+    properties:
+      migration:
+        type: boolean
+      mode:
+        type: string
+      quiesce:
+        type: boolean
+    type: object
+  router.nodeBackupRestoreRequest:
+    properties:
+      uuid:
+        type: string
+    type: object
   router.postUpdateConfigurationResponse:
     properties:
       applied:
@@ -990,15 +1565,32 @@ definitions:
         $ref: '#/definitions/server.Configuration'
       is_suspended:
         type: boolean
+      runtime:
+        $ref: '#/definitions/server.RuntimeInfo'
       state:
         type: string
       utilization:
         $ref: '#/definitions/server.ResourceUsage'
     type: object
+  server.AutoStartConfiguration:
+    properties:
+      delay:
+        type: integer
+      enabled:
+        type: boolean
+      manually_stopped:
+        type: boolean
+    type: object
   server.Configuration:
     properties:
       allocations:
         $ref: '#/definitions/environment.Allocations'
+      auto_start:
+        allOf:
+        - $ref: '#/definitions/server.AutoStartConfiguration'
+        description: |-
+          AutoStart mirrors the panel setting "Start after node reconnect". It is nil when the
+          panel does not send it (older panels), which keeps the previous restore on boot behavior.
       build:
         $ref: '#/definitions/environment.Limits'
       container:
@@ -1031,6 +1623,13 @@ definitions:
             description: Enabled controls whether FastDL is enabled for this server
             type: boolean
         type: object
+      file_trash:
+        $ref: '#/definitions/server.FileTrashConfiguration'
+      id:
+        description: |-
+          Pid is the database id from the panel that is guaranteed to be unique.
+          This is used for filesystem quota project IDs.
+        type: integer
       invocation:
         description: The command that should be used when booting up the server instance.
         type: string
@@ -1093,6 +1692,15 @@ definitions:
         description: The internal UUID of the Egg on the Panel.
         type: string
     type: object
+  server.FileTrashConfiguration:
+    properties:
+      enabled:
+        type: boolean
+      max_size_bytes:
+        type: integer
+      retention_days:
+        type: integer
+    type: object
   server.Mount:
     properties:
       read_only:
@@ -1125,6 +1733,13 @@ definitions:
           at all times. It is "manually" set whenever server.Proc() is called. This is kind of just a
           hacky solution for now to avoid passing events all over the place.
         type: integer
+      disk_io:
+        allOf:
+        - $ref: '#/definitions/environment.DiskIoStats'
+        description: |-
+          Cumulative disk I/O for the container (blkio / cgroup io.stat). Values
+          are counters since container start; clients derive throughput from
+          deltas between readings, the same as the network counters.
       memory_bytes:
         description: |-
           The total amount of memory, in bytes, that this server instance is consuming. This is
@@ -1149,6 +1764,32 @@ definitions:
       uptime:
         description: The current uptime of the container, in milliseconds.
         type: integer
+    type: object
+  server.RuntimeInfo:
+    properties:
+      checked_at:
+        type: integer
+      healthy:
+        type: boolean
+      message:
+        type: string
+      status:
+        type: string
+    type: object
+  sharer.Job:
+    properties:
+      error:
+        type: string
+      file:
+        type: string
+      identifier:
+        type: string
+      progress:
+        type: number
+      result:
+        $ref: '#/definitions/tempfiles.Result'
+      status:
+        type: string
     type: object
   system.AtomicString:
     type: object
@@ -1227,6 +1868,10 @@ definitions:
     properties:
       docker:
         $ref: '#/definitions/system.DockerInformation'
+      features:
+        additionalProperties:
+          type: boolean
+        type: object
       system:
         $ref: '#/definitions/system.System'
       version:
@@ -1281,12 +1926,70 @@ definitions:
       swap_used:
         type: integer
     type: object
+  tempfiles.Result:
+    properties:
+      delete_key:
+        type: string
+      expires_at:
+        type: string
+      filename:
+        type: string
+      password_protected:
+        type: boolean
+      public_id:
+        type: string
+      size:
+        type: integer
+      url:
+        type: string
+    type: object
 info:
   contact: {}
   description: API documentation for the FeatherWings daemon.
   title: FeatherWings API
   version: "1.0"
 paths:
+  /api/backups/{server}/{backup}:
+    delete:
+      parameters:
+      - description: UUID of the server the backup was made of
+        in: path
+        name: server
+        required: true
+        type: string
+      - description: Backup identifier
+        in: path
+        name: backup
+        required: true
+        type: string
+      - description: PBS snapshot path
+        in: query
+        name: snapshot
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Delete kept backup
+      tags:
+      - Backups
   /api/config:
     get:
       description: Returns the complete wings configuration file as raw YAML with
@@ -1440,6 +2143,59 @@ paths:
       summary: Generate diagnostics bundle
       tags:
       - System
+  /api/firewall/allocations:
+    get:
+      description: Shows the configured and detected backend, firewall managers found
+        on the host, and for IPv4 and IPv6 whether the FEATHER-ALLOC chain and its
+        jump from DOCKER-USER exist and match the allocations of the servers on this
+        node. Inspecting the rules never changes them.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/allocfw.Status'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Allocation firewall status
+      tags:
+      - Firewall
+  /api/firewall/allocations/reconcile:
+    post:
+      description: Rewrites the FEATHER-ALLOC chains and their jump from DOCKER-USER
+        so they match the allocations of the servers on this node, or removes them
+        when the feature is off. With dry_run=1 nothing is changed and the planned
+        changes are returned.
+      parameters:
+      - description: Only report the changes
+        in: query
+        name: dry_run
+        type: boolean
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/allocfw.Plan'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/allocfw.Plan'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Reconcile allocation firewall
+      tags:
+      - Firewall
   /api/modules:
     get:
       produces:
@@ -1798,6 +2554,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/router.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
         "500":
           description: Internal Server Error
           schema:
@@ -1843,6 +2603,38 @@ paths:
       summary: Send console commands
       tags:
       - Servers
+  /api/servers/{server}/completion:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Server identifier
+        in: path
+        name: server
+        required: true
+        type: string
+      - description: Partial console line
+        in: body
+        name: payload
+        required: true
+        schema:
+          $ref: '#/definitions/completion.Request'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/completion.Response'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Console Tab completion
+      tags:
+      - Servers
   /api/servers/{server}/deleteAllBackups:
     delete:
       parameters:
@@ -1861,6 +2653,52 @@ paths:
       security:
       - NodeToken: []
       summary: Delete all server backups
+      tags:
+      - Servers
+  /api/servers/{server}/exec:
+    post:
+      consumes:
+      - application/json
+      description: Runs a one-shot /bin/sh -c command inside the running server container
+        and returns stdout/stderr/exit code.
+      parameters:
+      - description: Server identifier
+        in: path
+        name: server
+        required: true
+        type: string
+      - description: Exec request
+        in: body
+        name: payload
+        required: true
+        schema:
+          $ref: '#/definitions/router.ServerExecRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/router.ServerExecResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+        "502":
+          description: Bad Gateway
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+        "504":
+          description: Gateway Timeout
+          schema:
+            $ref: '#/definitions/router.ServerExecResponse'
+      security:
+      - NodeToken: []
+      summary: Execute shell command in container
       tags:
       - Servers
   /api/servers/{server}/fastdl:
@@ -1981,6 +2819,84 @@ paths:
       summary: Enable FastDL for server
       tags:
       - Servers
+  /api/servers/{server}/files/archive/extract:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Server identifier
+        in: path
+        name: server
+        required: true
+        type: string
+      - description: Extraction request
+        in: body
+        name: payload
+        required: true
+        schema:
+          $ref: '#/definitions/router.ServerArchiveExtractRequest'
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Extract selected paths from archive
+      tags:
+      - Server Files
+  /api/servers/{server}/files/archive/list:
+    get:
+      parameters:
+      - description: Server identifier
+        in: path
+        name: server
+        required: true
+        type: string
+      - description: Server directory containing the archive
+        in: query
+        name: directory
+        type: string
+      - description: Archive file path relative to directory
+        in: query
+        name: file
+        required: true
+        type: string
+      - description: Path inside the archive to list (empty or . for root)
+        in: query
+        name: path
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: List directory inside an archive
+      tags:
+      - Server Files
   /api/servers/{server}/files/chmod:
     post:
       consumes:
@@ -2036,6 +2952,10 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/filesystem.Stat'
+        "202":
+          description: Background operation
+          schema:
+            $ref: '#/definitions/router.FileOperationAcceptedResponse'
         "400":
           description: Bad Request
           schema:
@@ -2176,6 +3096,10 @@ paths:
         schema:
           $ref: '#/definitions/router.ServerDecompressRequest'
       responses:
+        "202":
+          description: Background operation
+          schema:
+            $ref: '#/definitions/router.FileOperationAcceptedResponse'
         "204":
           description: No Content
         "400":
@@ -2236,6 +3160,11 @@ paths:
         name: directory
         required: true
         type: string
+      - description: When true, include recursive directory_size for subfolders (cached;
+          refreshes asynchronously)
+        in: query
+        name: directory_sizes
+        type: boolean
       produces:
       - application/json
       responses:
@@ -2256,6 +3185,31 @@ paths:
       security:
       - NodeToken: []
       summary: List directory contents
+      tags:
+      - Server Files
+  /api/servers/{server}/files/operations/{operation}:
+    delete:
+      parameters:
+      - description: Server identifier
+        in: path
+        name: server
+        required: true
+        type: string
+      - description: Operation identifier
+        in: path
+        name: operation
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Cancel file operation
       tags:
       - Server Files
   /api/servers/{server}/files/pull:
@@ -2420,6 +3374,90 @@ paths:
       security:
       - NodeToken: []
       summary: Search server files
+      tags:
+      - Server Files
+  /api/servers/{server}/files/share:
+    get:
+      parameters:
+      - description: Server identifier
+        in: path
+        name: server
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/router.ServerShareStatusResponse'
+      security:
+      - NodeToken: []
+      summary: List file share jobs
+      tags:
+      - Server Files
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Server identifier
+        in: path
+        name: server
+        required: true
+        type: string
+      - description: Share request
+        in: body
+        name: payload
+        required: true
+        schema:
+          $ref: '#/definitions/router.ServerShareFileRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/tempfiles.Result'
+        "202":
+          description: Background share
+          schema:
+            $ref: '#/definitions/router.RemoteShareAcceptedResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Share server file via temp uploads
+      tags:
+      - Server Files
+  /api/servers/{server}/files/share/{share}:
+    delete:
+      parameters:
+      - description: Server identifier
+        in: path
+        name: server
+        required: true
+        type: string
+      - description: Share job identifier
+        in: path
+        name: share
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+      security:
+      - NodeToken: []
+      summary: Cancel file share job
       tags:
       - Server Files
   /api/servers/{server}/files/write:
@@ -2749,6 +3787,10 @@ paths:
           description: Accepted
           schema:
             type: string
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
         "500":
           description: Internal Server Error
           schema:
@@ -2938,6 +3980,33 @@ paths:
       summary: Delete server proxy
       tags:
       - Server Proxy
+  /api/servers/{server}/reconcile:
+    post:
+      parameters:
+      - description: Server identifier
+        in: path
+        name: server
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Force runtime reconcile
+      tags:
+      - Servers
   /api/servers/{server}/reinstall:
     post:
       parameters:
@@ -3129,6 +4198,22 @@ paths:
       summary: Get system information
       tags:
       - System
+  /api/system/backups:
+    get:
+      description: Returns the default backup adapter and PBS configuration status
+        for this Wings node.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/router.SystemBackupDestinationsResponse'
+      security:
+      - NodeToken: []
+      summary: Get backup destinations
+      tags:
+      - System
   /api/system/docker/disk:
     get:
       produces:
@@ -3181,6 +4266,148 @@ paths:
       security:
       - NodeToken: []
       summary: List system IP addresses
+      tags:
+      - System
+  /api/system/node-backup:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Node backup request
+        in: body
+        name: payload
+        required: true
+        schema:
+          $ref: '#/definitions/router.nodeBackupCreateRequest'
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            $ref: '#/definitions/nodebackup.Info'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Create node backup
+      tags:
+      - System
+  /api/system/node-backup/restore:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Restore request
+        in: body
+        name: payload
+        required: true
+        schema:
+          $ref: '#/definitions/router.nodeBackupRestoreRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Restore node backup
+      tags:
+      - System
+  /api/system/node-backups:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - NodeToken: []
+      summary: List node backups
+      tags:
+      - System
+  /api/system/node-backups/{backup}:
+    delete:
+      parameters:
+      - description: Backup UUID
+        in: path
+        name: backup
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Delete node backup
+      tags:
+      - System
+    get:
+      parameters:
+      - description: Backup UUID
+        in: path
+        name: backup
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/nodebackup.Info'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Get node backup
+      tags:
+      - System
+  /api/system/node-backups/{backup}/download:
+    get:
+      parameters:
+      - description: Backup UUID
+        in: path
+        name: backup
+        required: true
+        type: string
+      produces:
+      - application/gzip
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: file
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Download node backup
       tags:
       - System
   /api/system/self-update:
@@ -3393,6 +4620,41 @@ paths:
           description: OK
           schema:
             type: file
+        "206":
+          description: Partial Content
+          schema:
+            type: file
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - ServerJWT: []
+      summary: Download server backup
+      tags:
+      - Downloads
+    head:
+      parameters:
+      - description: Signed backup token
+        in: query
+        name: token
+        required: true
+        type: string
+      produces:
+      - application/octet-stream
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: file
+        "206":
+          description: Partial Content
+          schema:
+            type: file
         "404":
           description: Not Found
           schema:
@@ -3421,6 +4683,10 @@ paths:
           description: OK
           schema:
             type: file
+        "206":
+          description: Partial Content
+          schema:
+            type: file
         "404":
           description: Not Found
           schema:
@@ -3434,6 +4700,65 @@ paths:
       summary: Download server file
       tags:
       - Downloads
+    head:
+      parameters:
+      - description: Signed file token
+        in: query
+        name: token
+        required: true
+        type: string
+      produces:
+      - application/octet-stream
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: file
+        "206":
+          description: Partial Content
+          schema:
+            type: file
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - ServerJWT: []
+      summary: Download server file
+      tags:
+      - Downloads
+  /health/live:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/router.HealthResponse'
+      summary: Liveness probe
+      tags:
+      - Health
+  /health/ready:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/router.HealthResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/router.HealthResponse'
+      summary: Readiness probe
+      tags:
+      - Health
   /upload/file:
     post:
       consumes:

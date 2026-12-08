@@ -15,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/mythicalltd/featherwings/config"
+	"github.com/mythicalltd/featherwings/firewall/allocfw"
 	"github.com/mythicalltd/featherwings/internal/diagnostics"
 	"github.com/mythicalltd/featherwings/internal/selfupdate"
 	"github.com/mythicalltd/featherwings/router/middleware"
@@ -467,6 +468,7 @@ func postUpdateConfiguration(c *gin.Context) {
 	// Since we wrote it to the disk successfully now update the global configuration
 	// state to use this new configuration struct.
 	config.Set(cfg)
+	allocfw.Trigger()
 
 	// Requests we make back to the Panel use credentials that were captured when
 	// the client was created at boot, so they have to be rotated explicitly.
