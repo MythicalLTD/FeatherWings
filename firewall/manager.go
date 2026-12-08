@@ -3,7 +3,6 @@ package firewall
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"net"
 	"os/exec"
 	"strconv"
@@ -105,15 +104,31 @@ func validateProtocol(protocol string) error {
 	return nil
 }
 
-// buildIptablesRuleArgs builds iptables command arguments to prevent command injection
-// Validates all inputs before building the command
-func (m *Manager) buildIptablesRuleArgs(rule *models.FirewallRule, action string) ([]string, error) {
-	// Validate IP address before use
+// Per-server rules live in raw/PREROUTING so they match the original
+// destination port before Docker rewrites it (DNAT).
+const (
+	ruleTable = "raw"
+	ruleChain = "PREROUTING"
+)
+
+// ruleTarget returns the iptables target for a rule type.
+func ruleTarget(ruleType models.FirewallRuleType) (string, error) {
+	switch ruleType {
+	case models.FirewallRuleTypeAllow:
+		return "ACCEPT", nil
+	case models.FirewallRuleTypeBlock:
+		return "DROP", nil
+	default:
+		return "", errors.Errorf("invalid rule type: %s", ruleType)
+	}
+}
+
+// ruleMatchArgs returns the match and target part of a rule, shared by the
+// insert, check and delete commands so they always describe the same rule.
+func ruleMatchArgs(rule *models.FirewallRule) ([]string, error) {
 	if err := ValidateIP(rule.RemoteIP); err != nil {
 		return nil, errors.Wrap(err, "invalid remote IP")
 	}
-
-	// Validate and normalize protocol
 	protocol := rule.Protocol
 	if protocol == "" {
 		protocol = "tcp"
@@ -121,59 +136,76 @@ func (m *Manager) buildIptablesRuleArgs(rule *models.FirewallRule, action string
 	if err := validateProtocol(protocol); err != nil {
 		return nil, err
 	}
-
-	// Validate port
 	if rule.ServerPort < 1 || rule.ServerPort > 65535 {
 		return nil, errors.Errorf("invalid port: %d (must be between 1 and 65535)", rule.ServerPort)
 	}
-
-	// For Docker containers, traffic is DNAT'd in PREROUTING (nat table)
-	// This means the destination port changes in FORWARD chain
-	// We need to match on the original destination port BEFORE DNAT
-	// Solution: Use PREROUTING in the raw table to match original port before DNAT
-	table := "raw"
-	chain := "PREROUTING"
-
-	var target string
-	if rule.Type == models.FirewallRuleTypeAllow {
-		// For allow rules, we use ACCEPT to let the packet continue
-		target = "ACCEPT"
-	} else {
-		// For blocking, use DROP to stop the packet before DNAT
-		target = "DROP"
+	target, err := ruleTarget(rule.Type)
+	if err != nil {
+		return nil, err
 	}
-
-	// Build arguments array
-	args := []string{"-t", table}
-
-	// For INSERT, try priority-based positioning, otherwise append
-	if action == "-I" {
-		// Calculate position based on priority
-		position := m.calculateRulePosition(rule)
-		if position > 0 && position == 1 {
-			// Insert at the beginning (position 1)
-			args = append(args, "-I", chain)
-		} else if position > 1 {
-			// Insert at specific position
-			args = append(args, "-I", chain, fmt.Sprintf("%d", position))
-		} else {
-			// Position calculation failed, use append instead
-			args = append(args, "-A", chain)
-		}
-	} else {
-		// For other actions (like -D), use standard format
-		args = append(args, action, chain)
-	}
-
-	// Add rule parameters
-	args = append(args,
+	return []string{
 		"-p", protocol,
 		"-s", rule.RemoteIP,
-		"--dport", fmt.Sprintf("%d", rule.ServerPort),
+		"--dport", strconv.Itoa(rule.ServerPort),
 		"-j", target,
-	)
+	}, nil
+}
 
-	return args, nil
+// ruleCheckArgs builds the iptables -C arguments for a rule.
+func ruleCheckArgs(rule *models.FirewallRule) ([]string, error) {
+	match, err := ruleMatchArgs(rule)
+	if err != nil {
+		return nil, err
+	}
+	return append([]string{"-t", ruleTable, "-C", ruleChain}, match...), nil
+}
+
+// ruleDeleteArgs builds the iptables -D arguments for a rule.
+func ruleDeleteArgs(rule *models.FirewallRule) ([]string, error) {
+	match, err := ruleMatchArgs(rule)
+	if err != nil {
+		return nil, err
+	}
+	return append([]string{"-t", ruleTable, "-D", ruleChain}, match...), nil
+}
+
+// buildIptablesRuleArgs builds iptables command arguments to prevent command injection
+// Validates all inputs before building the command
+func (m *Manager) buildIptablesRuleArgs(rule *models.FirewallRule, action string) ([]string, error) {
+	match, err := ruleMatchArgs(rule)
+	if err != nil {
+		return nil, err
+	}
+
+	position := -1
+	if action == "-I" {
+		// Calculate position based on priority
+		position = m.calculateRulePosition(rule)
+	}
+	return ruleCommandArgs(action, position, match), nil
+}
+
+// ruleCommandArgs assembles the table, chain and action for a rule. For "-I" a
+// position of 1 inserts at the top, a larger position inserts there and 0 (the
+// position could not be calculated) appends instead. Other actions ignore the
+// position.
+func ruleCommandArgs(action string, position int, match []string) []string {
+	// For Docker containers, traffic is DNAT'd in PREROUTING (nat table), so
+	// the raw table is used to match the original port before DNAT.
+	args := []string{"-t", ruleTable}
+	if action == "-I" {
+		switch {
+		case position == 1:
+			args = append(args, "-I", ruleChain)
+		case position > 1:
+			args = append(args, "-I", ruleChain, strconv.Itoa(position))
+		default:
+			args = append(args, "-A", ruleChain)
+		}
+	} else {
+		args = append(args, action, ruleChain)
+	}
+	return append(args, match...)
 }
 
 // getChainLength gets the actual number of rules in the raw/PREROUTING chain from iptables
@@ -274,82 +306,7 @@ func (m *Manager) ApplyRule(rule *models.FirewallRule) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	// Set default protocol if not set
-	protocol := rule.Protocol
-	if protocol == "" {
-		protocol = "tcp"
-	}
-
-	target := map[models.FirewallRuleType]string{
-		models.FirewallRuleTypeAllow: "ACCEPT",
-		models.FirewallRuleTypeBlock: "DROP",
-	}[rule.Type]
-
-	// Validate inputs before building commands
-	if err := ValidateIP(rule.RemoteIP); err != nil {
-		return errors.Wrap(err, "invalid remote IP")
-	}
-	if err := validateProtocol(protocol); err != nil {
-		return errors.Wrap(err, "invalid protocol")
-	}
-
-	// First, check if rule already exists in iptables (to avoid duplicates)
-	// Use -C (check) which returns 0 if rule exists, 1 if it doesn't
-	checkArgs := []string{
-		"-t", "raw",
-		"-C", "PREROUTING",
-		"-p", protocol,
-		"-s", rule.RemoteIP,
-		"--dport", fmt.Sprintf("%d", rule.ServerPort),
-		"-j", target,
-	}
-
-	// Execute check silently - we expect it to fail (exit code 1) if rule doesn't exist
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, "iptables", checkArgs...)
-	cmd.Stdout = nil
-	cmd.Stderr = nil
-
-	checkErr := cmd.Run()
-	if checkErr == nil {
-		// Rule already exists, skip insertion
-		log.WithFields(log.Fields{
-			"rule_id":   rule.ID,
-			"remote_ip": rule.RemoteIP,
-			"port":      rule.ServerPort,
-			"type":      rule.Type,
-		}).Debug("firewall rule already exists in iptables, skipping")
-		return nil
-	}
-	// If check failed (exit code 1), rule doesn't exist - this is expected, continue with insertion
-
-	// Build and insert the rule with priority consideration
-	insertArgs, err := m.buildIptablesRuleArgs(rule, "-I")
-	if err != nil {
-		return errors.Wrap(err, "failed to build iptables rule arguments")
-	}
-
-	log.WithFields(log.Fields{
-		"rule_id": rule.ID,
-		"command": strings.Join(append([]string{"iptables"}, insertArgs...), " "),
-	}).Debug("applying firewall rule to iptables")
-
-	if err := m.executeIptables(insertArgs...); err != nil {
-		return errors.Wrapf(err, "failed to apply firewall rule %d", rule.ID)
-	}
-
-	log.WithFields(log.Fields{
-		"rule_id":   rule.ID,
-		"server":    rule.ServerUUID,
-		"remote_ip": rule.RemoteIP,
-		"port":      rule.ServerPort,
-		"type":      rule.Type,
-		"priority":  rule.Priority,
-	}).Info("firewall rule applied")
-
-	return nil
+	return m.applyRuleUnlocked(rule)
 }
 
 // RemoveRule removes a firewall rule from iptables
@@ -362,33 +319,10 @@ func (m *Manager) RemoveRule(rule *models.FirewallRule) error {
 // removeRuleUnlocked removes a firewall rule from iptables without acquiring the lock
 // This is used internally when the lock is already held
 func (m *Manager) removeRuleUnlocked(rule *models.FirewallRule) error {
-	// Validate inputs
-	if err := ValidateIP(rule.RemoteIP); err != nil {
-		return errors.Wrap(err, "invalid remote IP")
-	}
-
-	protocol := rule.Protocol
-	if protocol == "" {
-		protocol = "tcp"
-	}
-	if err := validateProtocol(protocol); err != nil {
-		return errors.Wrap(err, "invalid protocol")
-	}
-
-	target := map[models.FirewallRuleType]string{
-		models.FirewallRuleTypeAllow: "ACCEPT",
-		models.FirewallRuleTypeBlock: "DROP",
-	}[rule.Type]
-
-	// We use raw table PREROUTING for both allow and block rules
-	// Build delete command arguments
-	deleteArgs := []string{
-		"-t", "raw",
-		"-D", "PREROUTING",
-		"-p", protocol,
-		"-s", rule.RemoteIP,
-		"--dport", strconv.Itoa(rule.ServerPort),
-		"-j", target,
+	// Delete from the same table and chain the rule was inserted into.
+	deleteArgs, err := ruleDeleteArgs(rule)
+	if err != nil {
+		return err
 	}
 
 	if err := m.executeIptables(deleteArgs...); err != nil {
@@ -417,42 +351,15 @@ func (m *Manager) removeRuleUnlocked(rule *models.FirewallRule) error {
 
 // applyRuleUnlocked is like ApplyRule but without locking (for use within locked contexts)
 func (m *Manager) applyRuleUnlocked(rule *models.FirewallRule) error {
-	// Validate inputs before building commands (defense against command injection)
-	if err := ValidateIP(rule.RemoteIP); err != nil {
-		return errors.Wrap(err, "invalid remote IP")
-	}
-	if rule.ServerPort < 1 || rule.ServerPort > 65535 {
-		return errors.Errorf("invalid port: %d (must be between 1 and 65535)", rule.ServerPort)
-	}
-
-	// Set default protocol if not set
-	protocol := rule.Protocol
-	if protocol == "" {
-		protocol = "tcp"
-	}
-	if err := validateProtocol(protocol); err != nil {
-		return errors.Wrap(err, "invalid protocol")
-	}
-
-	target := map[models.FirewallRuleType]string{
-		models.FirewallRuleTypeAllow: "ACCEPT",
-		models.FirewallRuleTypeBlock: "DROP",
-	}[rule.Type]
-	if target == "" {
-		return errors.Errorf("invalid rule type: %s", rule.Type)
-	}
-
-	// First, check if rule already exists in iptables (to avoid duplicates)
+	// ruleCheckArgs validates every input before a command is built.
+	// First, check if rule already exists in iptables (to avoid duplicates).
 	// Use -C (check) which returns 0 if rule exists, 1 if it doesn't.
-	// Stderr is discarded to suppress the expected "Bad rule" message when rule doesn't exist.
-	// In DOCKER-USER, --dport matches the original host port
-	checkArgs := []string{
-		"-t", "filter",
-		"-C", "DOCKER-USER",
-		"-p", protocol,
-		"-s", rule.RemoteIP,
-		"--dport", fmt.Sprintf("%d", rule.ServerPort),
-		"-j", target,
+	// The check must look at the same table and chain the rule is inserted into
+	// (raw/PREROUTING, see buildIptablesRuleArgs), otherwise it never matches and
+	// every sync or rebuild inserts the rule again.
+	checkArgs, err := ruleCheckArgs(rule)
+	if err != nil {
+		return errors.Wrap(err, "failed to build iptables check arguments")
 	}
 
 	// Execute check silently - we expect it to fail (exit code 1) if rule doesn't exist
