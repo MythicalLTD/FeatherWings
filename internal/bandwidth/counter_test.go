@@ -1,0 +1,73 @@
+package bandwidth
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+)
+
+func TestDeltaWithoutBaseline(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	// A container that just started is counted in full.
+	d, next := delta(baseline{}, Sample{Rx: 100, Tx: 50, Uptime: 30 * time.Second, At: now})
+	assert.Equal(t, Counters{Rx: 100, Tx: 50}, d)
+	assert.True(t, next.ok)
+
+	// One that has run for a long time is not, so that old traffic is not booked today.
+	d, next = delta(baseline{}, Sample{Rx: 1 << 40, Tx: 1 << 30, Uptime: 72 * time.Hour, At: now})
+	assert.Equal(t, Counters{}, d)
+	assert.Equal(t, uint64(1<<40), next.rx)
+
+	// Unknown uptime is treated the same.
+	d, _ = delta(baseline{}, Sample{Rx: 10, Tx: 10, At: now})
+	assert.Equal(t, Counters{}, d)
+}
+
+func TestDeltaNormalAndRestart(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	_, b := delta(baseline{}, Sample{Rx: 1000, Tx: 500, Uptime: time.Hour, At: now})
+
+	// Same container, a little uptime drift: only the difference counts.
+	now = now.Add(time.Minute)
+	d, b := delta(b, Sample{Rx: 1600, Tx: 700, Uptime: time.Hour + time.Minute + 3*time.Second, At: now})
+	assert.Equal(t, Counters{Rx: 600, Tx: 200}, d)
+
+	// Counter went down: the container was replaced, so the new value is all new traffic.
+	now = now.Add(time.Minute)
+	d, b = delta(b, Sample{Rx: 40, Tx: 20, Uptime: 20 * time.Second, At: now})
+	assert.Equal(t, Counters{Rx: 40, Tx: 20}, d)
+
+	// Restarted again between two readings and already past the old values.
+	now = now.Add(10 * time.Minute)
+	d, _ = delta(b, Sample{Rx: 5000, Tx: 3000, Uptime: time.Minute, At: now})
+	assert.Equal(t, Counters{Rx: 5000, Tx: 3000}, d)
+}
+
+func TestPolicy(t *testing.T) {
+	c := Config{QuotaBytes: 1000, QuotaPeriod: "DAY", QuotaCount: "out", QuotaAction: "throttle", ThrottleMbit: 5, RateLimitMbit: 100}.Normalized()
+	assert.Equal(t, PeriodDay, c.QuotaPeriod)
+	assert.Equal(t, CountOut, c.QuotaCount)
+	assert.Equal(t, ActionThrottle, c.QuotaAction)
+
+	at := time.Date(2026, 12, 10, 23, 30, 0, 0, time.FixedZone("x", -3*3600))
+	assert.Equal(t, "2026-12-11", c.PeriodKey(at), "periods follow UTC")
+
+	assert.Equal(t, uint64(700), c.Counted(Counters{Rx: 300, Tx: 700}))
+	assert.False(t, c.Exceeded(Counters{Rx: 5000, Tx: 999}))
+	assert.True(t, c.Exceeded(Counters{Tx: 1000}))
+	assert.Equal(t, 100, c.DesiredRate(false))
+	assert.Equal(t, 5, c.DesiredRate(true))
+
+	m := Config{QuotaPeriod: "weird", QuotaCount: "", QuotaAction: "explode"}.Normalized()
+	assert.Equal(t, PeriodMonth, m.QuotaPeriod)
+	assert.Equal(t, CountBoth, m.QuotaCount)
+	assert.Equal(t, ActionNotify, m.QuotaAction)
+	assert.Equal(t, "2026-12", m.PeriodKey(at.UTC()))
+	assert.False(t, m.HasLimits())
+	assert.False(t, m.Exceeded(Counters{Rx: 1 << 50}), "no quota is never exceeded")
+
+	n := Config{QuotaBytes: 10, QuotaAction: ActionNotify, ThrottleMbit: 1}
+	assert.Equal(t, 0, n.DesiredRate(true), "notify never slows the server")
+}

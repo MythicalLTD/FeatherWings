@@ -1,0 +1,85 @@
+package bandwidth
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const linkOutput = `1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 1000\    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00
+14: eth0@if15: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP mode DEFAULT group default \    link/ether 02:42:ac:11:00:02 brd ff:ff:ff:ff:ff:ff link-netnsid 0
+`
+
+type fakeRunner struct {
+	calls []string
+	fail  map[string]bool
+}
+
+func (f *fakeRunner) run(_ context.Context, name string, args ...string) ([]byte, error) {
+	line := name + " " + strings.Join(args, " ")
+	f.calls = append(f.calls, line)
+	if strings.Contains(line, " ip -o link show") {
+		return []byte(linkOutput), nil
+	}
+	for k := range f.fail {
+		if strings.Contains(line, k) {
+			return []byte("RTNETLINK answers: No such file or directory"), errors.New("exit status 2")
+		}
+	}
+	return nil, nil
+}
+
+func newTestShaper(f *fakeRunner) *Shaper {
+	return &Shaper{run: f.run, lookPath: func(s string) (string, error) { return "/usr/sbin/" + s, nil }, goos: "linux"}
+}
+
+func TestParseInterfaces(t *testing.T) {
+	assert.Equal(t, []string{"eth0"}, parseInterfaces([]byte(linkOutput)))
+	assert.Empty(t, parseInterfaces([]byte("garbage\n")))
+}
+
+func TestShaperApplyLimit(t *testing.T) {
+	f := &fakeRunner{fail: map[string]bool{"filter del": true}}
+	s := newTestShaper(f)
+	require.NoError(t, s.Apply(context.Background(), "/var/run/docker/netns/abc", 50))
+
+	require.Len(t, f.calls, 5)
+	for _, c := range f.calls {
+		assert.True(t, strings.HasPrefix(c, "nsenter --net=/var/run/docker/netns/abc "), c)
+	}
+	assert.Contains(t, f.calls[1], "tc qdisc replace dev eth0 root tbf rate 50mbit burst 125000 latency 50ms")
+	assert.Contains(t, f.calls[2], "tc qdisc replace dev eth0 handle ffff: ingress")
+	assert.Contains(t, f.calls[4], "police rate 50mbit burst 125000 drop")
+}
+
+func TestShaperClearIgnoresMissingRules(t *testing.T) {
+	f := &fakeRunner{fail: map[string]bool{"qdisc del": true}}
+	s := newTestShaper(f)
+	require.NoError(t, s.Apply(context.Background(), "/ns", 0))
+	assert.Len(t, f.calls, 3)
+}
+
+func TestShaperReportsFailures(t *testing.T) {
+	f := &fakeRunner{fail: map[string]bool{"root tbf": true}}
+	s := newTestShaper(f)
+	err := s.Apply(context.Background(), "/ns", 10)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "RTNETLINK")
+}
+
+func TestShaperUnsupported(t *testing.T) {
+	s := &Shaper{run: (&fakeRunner{}).run, lookPath: func(string) (string, error) { return "", errors.New("missing") }, goos: "linux"}
+	assert.ErrorIs(t, s.Apply(context.Background(), "/ns", 10), ErrShapingUnsupported)
+
+	s = &Shaper{goos: "darwin"}
+	assert.ErrorIs(t, s.Supported(), ErrShapingUnsupported)
+}
+
+func TestBurstBytes(t *testing.T) {
+	assert.Equal(t, 32768, burstBytes(1))
+	assert.Equal(t, 2500000, burstBytes(1000))
+}

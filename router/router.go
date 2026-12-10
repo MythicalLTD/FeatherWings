@@ -154,6 +154,7 @@ func Configure(m *wserver.Manager, client remote.Client) *gin.Engine {
 	protected.DELETE("/api/system/docker/image/prune", pruneDockerImages)
 	protected.GET("/api/system/ips", getSystemIps)
 	protected.GET("/api/system/utilization", getSystemUtilization)
+	protected.GET("/api/system/bandwidth", getSystemBandwidth)
 	protected.POST("/api/system/terminal/exec", postSystemHostCommand)
 
 	// Configuration management routes (new, preserves comments)
@@ -190,6 +191,7 @@ func Configure(m *wserver.Manager, client remote.Client) *gin.Engine {
 
 		server.GET("/logs", getServerLogs)
 		server.GET("/install-logs", getServerInstallLogs)
+		server.GET("/bandwidth", getServerBandwidth)
 		server.POST("/power", postServerPower)
 		server.POST("/commands", postServerCommands)
 		server.POST("/completion", postServerCompletion)

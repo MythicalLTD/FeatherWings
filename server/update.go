@@ -65,4 +65,7 @@ func (s *Server) SyncWithEnvironment() {
 			}(s)
 		}
 	}
+
+	// Apply a changed speed limit or quota without waiting for the next check.
+	go s.EnforceBandwidth(true)
 }
