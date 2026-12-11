@@ -256,6 +256,10 @@ func (m *Manager) InitServer(uuid string, data remote.ServerConfigurationRespons
 		return nil, err
 	} else {
 		s.Environment = env
+		// Record state changes as they are made, in that order, instead of when
+		// the event listener receives them.
+		env.SetStateChangeHook(s.recordStateChange)
+		s.stateReports.recordedByHook.Store(true)
 		s.StartEventListeners()
 	}
 

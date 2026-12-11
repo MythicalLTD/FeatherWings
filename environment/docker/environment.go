@@ -71,6 +71,9 @@ type Environment struct {
 
 	// Tracks the environment state.
 	st *system.AtomicString
+	// stateMu orders state changes and protects stateChangeHook.
+	stateMu         sync.Mutex
+	stateChangeHook func(state string)
 
 	// reattachedAt and reattachedCount track how often attaching to a container
 	// Docker reports running failed, so one that can't be attached to is
@@ -235,12 +238,29 @@ func (e *Environment) SetState(state string) {
 		panic(errors.New(fmt.Sprintf("invalid server state received: %s", state)))
 	}
 
+	// State changes are applied one at a time, so the new state and the
+	// notifications that follow it stay in the order the changes were made.
+	e.stateMu.Lock()
+	defer e.stateMu.Unlock()
+
 	// Emit the event to any listeners that are currently registered.
 	if e.State() != state {
 		// If the state changed make sure we update the internal tracking to note that.
 		e.st.Store(state)
+		if e.stateChangeHook != nil {
+			e.stateChangeHook(state)
+		}
 		e.Events().Publish(environment.StateChangeEvent, state)
 	}
+}
+
+// SetStateChangeHook sets a function that is called with the new state whenever
+// the state changes, before the state change event is published. It runs in the
+// goroutine that changed the state, so it must not block.
+func (e *Environment) SetStateChangeHook(hook func(state string)) {
+	e.stateMu.Lock()
+	defer e.stateMu.Unlock()
+	e.stateChangeHook = hook
 }
 
 func (e *Environment) SetLogCallback(f func([]byte)) {
