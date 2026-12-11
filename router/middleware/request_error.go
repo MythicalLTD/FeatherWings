@@ -70,10 +70,12 @@ func (re *RequestError) Abort(c *gin.Context, status int) {
 		// canceled" error is generally when a request is terminated before all of the
 		// logic is finished running.
 		if errors.Is(re.err, context.DeadlineExceeded) {
-			re.SetStatus(http.StatusGatewayTimeout)
+			status = http.StatusGatewayTimeout
+			re.SetStatus(status)
 			re.SetMessage("The server could not process this request in time, please try again.")
 		} else if strings.Contains(re.Cause().Error(), "context canceled") {
-			re.SetStatus(http.StatusBadRequest)
+			status = http.StatusBadRequest
+			re.SetStatus(status)
 			re.SetMessage("Request aborted by client.")
 		}
 	}

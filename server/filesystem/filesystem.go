@@ -39,6 +39,11 @@ type Filesystem struct {
 	walking      bool
 	walkReserved int64
 
+	// renameMu is held by CheckedRename from its denylist check until the
+	// rename is done, so that no other user rename can change a directory
+	// between it being checked and it being moved.
+	renameMu sync.Mutex
+
 	// lookupMu prevents the disk usage from being calculated more than once
 	// at the same time.
 	lookupMu          sync.Mutex

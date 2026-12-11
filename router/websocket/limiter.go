@@ -14,11 +14,12 @@ type LimiterBucket struct {
 }
 
 func (h *Handler) IsThrottled(e Event) bool {
+	name := limiterName(e)
 	l := h.limiter.For(e)
 
 	h.limiter.mu.Lock()
 	if l.Allow() {
-		h.limiter.throttles[e] = false
+		h.limiter.throttles[name] = false
 		h.limiter.mu.Unlock()
 
 		return false
@@ -26,8 +27,8 @@ func (h *Handler) IsThrottled(e Event) bool {
 
 	// If not allowed, track the throttling and send an event over the wire
 	// if one wasn't already sent in the same throttling period.
-	notify := !h.limiter.throttles[e]
-	h.limiter.throttles[e] = true
+	notify := !h.limiter.throttles[name]
+	h.limiter.throttles[name] = true
 	h.limiter.mu.Unlock()
 
 	if notify {
@@ -60,6 +61,11 @@ func (l *LimiterBucket) For(e Event) *rate.Limiter {
 	l.mu.RUnlock()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+
+	// Another goroutine may have created it while the lock was released.
+	if v, ok := l.limits[name]; ok {
+		return v
+	}
 
 	limit, burst := limitValuesFor(e)
 	l.limits[name] = rate.NewLimiter(limit, burst)

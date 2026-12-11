@@ -298,12 +298,9 @@ func putServerRenameFiles(c *gin.Context) {
 					return ctx.Err()
 				default:
 					fs := s.Filesystem()
-					// Ignore renames on a file that is on the denylist (both as the rename from or
-					// the rename to value).
-					if err := fs.IsIgnored(pf, pt); err != nil {
-						return err
-					}
-					if err := fs.Rename(pf, pt); err != nil {
+					// Refuse renames on a file that is on the denylist (both as the rename from or
+					// the rename to value), including anything inside a directory being moved.
+					if err := fs.CheckedRename(pf, pt); err != nil {
 						// Return nil if the error is an is not exists.
 						if errors.Is(err, os.ErrNotExist) {
 							s.Log().WithField("error", err).
@@ -706,6 +703,7 @@ func postServerPullRemoteFile(c *gin.Context) {
 		UseHeader: data.UseHeader,
 	})
 	if err := s.Filesystem().IsIgnored(dl.Path()); err != nil {
+		dl.Cancel()
 		middleware.CaptureAndAbort(c, err)
 		return
 	}
@@ -776,6 +774,12 @@ func postServerCreateDirectory(c *gin.Context) {
 		return
 	}
 
+	// The new path is a directory, so it is also checked in its directory form.
+	newDir := path.Join(data.Path, data.Name)
+	if err := s.Filesystem().IsIgnored(newDir, newDir+"/"); err != nil {
+		middleware.CaptureAndAbort(c, err)
+		return
+	}
 	if err := s.Filesystem().CreateDirectory(data.Name, data.Path); err != nil {
 		if errors.Is(err, ufs.ErrNotDirectory) {
 			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{
@@ -1089,6 +1093,15 @@ func postServerChmodFile(c *gin.Context) {
 			"error": "No files to chmod were provided.",
 		})
 		return
+	}
+
+	// Refuse the whole request before anything is changed if one of the files is
+	// on the denylist.
+	for _, file := range data.Files {
+		if err := s.Filesystem().IsIgnoredEntry(path.Join(data.Root, file.File)); err != nil {
+			middleware.CaptureAndAbort(c, err)
+			return
+		}
 	}
 
 	g, ctx := errgroup.WithContext(c.Request.Context())

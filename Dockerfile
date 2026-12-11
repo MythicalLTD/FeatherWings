@@ -1,13 +1,20 @@
 # Stage 1 (Build)
-FROM golang:1.27.4-alpine AS builder
+# Run the builder natively on the build host and let Go cross-compile for the
+# target platform, instead of emulating the whole Go toolchain under QEMU.
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS builder
 
-ARG VERSION
 RUN apk add --update --no-cache git make
 WORKDIR /app/
 COPY go.mod go.sum /app/
 RUN go mod download
 COPY . /app/
-RUN CGO_ENABLED=0 go build \
+# Declare build args only where they are used: every RUN after an ARG gets it in
+# its environment, so declaring VERSION (dev-<sha>) earlier would invalidate the
+# cache for apk add / go mod download on every commit.
+ARG VERSION
+ARG TARGETOS
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
     -ldflags="-s -w -X github.com/mythicalltd/featherwings/system.Version=$VERSION" \
     -v \
     -trimpath \

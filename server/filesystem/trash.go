@@ -206,6 +206,13 @@ func (fs *Filesystem) MoveFilesToTrash(root string, files []string, limits Trash
 			return errors.New("cannot move the trash folder into itself")
 		}
 
+		// Moving a directory to the trash moves everything inside it, so nothing
+		// in it may be on the denylist.
+		if err := fs.checkNoDenylisted(source); err != nil {
+			rollbackMoves()
+			return err
+		}
+
 		st, err := fs.unixFS.Lstat(source)
 		if err != nil {
 			rollbackMoves()
@@ -251,6 +258,12 @@ func (fs *Filesystem) MoveFilesToTrash(root string, files []string, limits Trash
 			return err
 		}
 		moved = append(moved, trashMoveRecord{source: source, dest: dest})
+		// A file may have been written into the directory after it was checked
+		// and before it was moved, so check the moved tree again.
+		if err := fs.checkTree(dest, source, source); err != nil {
+			rollbackMoves()
+			return err
+		}
 
 		idx.Entries = append(idx.Entries, TrashEntry{
 			ID:           id,

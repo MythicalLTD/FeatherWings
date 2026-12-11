@@ -22,6 +22,15 @@ import (
 	"github.com/mythicalltd/featherwings/system"
 )
 
+// criticalHeaders are the headers Wings sets itself; custom headers from the
+// configuration can never replace them.
+var criticalHeaders = map[string]bool{
+	"Authorization": true,
+	"User-Agent":    true,
+	"Accept":        true,
+	"Content-Type":  true,
+}
+
 type Client interface {
 	GetBackupRemoteUploadURLs(ctx context.Context, backup string, size int64) (BackupRemoteUploadResponse, error)
 	GetInstallationScript(ctx context.Context, uuid string) (InstallationScript, error)
@@ -145,7 +154,9 @@ func (c *client) requestOnce(ctx context.Context, method, path string, body io.R
 	// Add custom headers if they exist
 	if c.customHeaders != nil {
 		for key, value := range c.customHeaders {
-			req.Header.Set(key, value)
+			if !criticalHeaders[http.CanonicalHeaderKey(key)] {
+				req.Header.Set(key, value)
+			}
 		}
 	}
 

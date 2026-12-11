@@ -524,7 +524,7 @@ func (fs *UnixFS) Rename(oldpath, newpath string) error {
 	case !errors.Is(err, ErrNotExist):
 		return err
 	}
-	if err := unix.Renameat(olddirfd, oldname, newdirfd, newname); err != nil {
+	if err := renameNoReplace(olddirfd, oldname, newdirfd, newname); err != nil {
 		return &LinkError{Op: "rename", Old: oldpath, New: newpath, Err: err}
 	}
 	return nil
