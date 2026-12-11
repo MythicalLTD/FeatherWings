@@ -35,7 +35,9 @@ send it get counting only, with no quota and no speed limit.
   "quota_period": "month",
   "quota_count": "both",
   "quota_action": "throttle",
-  "throttle_mbit": 10
+  "throttle_mbit": 10,
+  "bonus_bytes": 107374182400,
+  "bonus_period": "2026-12"
 }
 ```
 
@@ -49,6 +51,8 @@ send it get counting only, with no quota and no speed limit.
 | `quota_count` | `both`, `in` (received by the server) or `out` (sent by the server). |
 | `quota_action` | `notify` (the Panel tells the owner), `throttle` (limit to `throttle_mbit` until the period ends) or `stop` (stop the server; it cannot start again until the period ends). |
 | `throttle_mbit` | Speed for the `throttle` action, in both directions. It only lowers a limit, never raises one. |
+| `bonus_bytes` | Extra traffic added to `quota_bytes`, only in the period named by `bonus_period`. It ends by itself when that period ends. Ignored when `quota_bytes` is `0`. |
+| `bonus_period` | The period the bonus is for: `YYYY-MM` for a monthly quota, `YYYY-MM-DD` for a daily one (UTC). |
 
 ## Speed limits
 

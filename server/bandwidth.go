@@ -105,6 +105,7 @@ func (s *Server) bandwidthUsage(now time.Time) (bandwidth.Config, bool, bandwidt
 	if !ok {
 		cfg = bandwidth.Config{}.Normalized()
 	}
+	cfg = cfg.ForPeriod(now)
 	usage, err := bandwidth.Default().Usage(s.ID(), cfg.PeriodStart(now))
 	return cfg, ok, usage, err
 }

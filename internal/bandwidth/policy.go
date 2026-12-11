@@ -42,6 +42,12 @@ type Config struct {
 	QuotaAction string `json:"quota_action"`
 	// ThrottleMbit is the speed applied by the throttle action.
 	ThrottleMbit int `json:"throttle_mbit"`
+	// BonusBytes is extra traffic an admin granted on top of QuotaBytes. It
+	// only counts in the period named by BonusPeriod, so it ends by itself.
+	BonusBytes int64 `json:"bonus_bytes"`
+	// BonusPeriod is the PeriodKey of the period BonusBytes is for, such as
+	// 2026-12 or 2026-12-10.
+	BonusPeriod string `json:"bonus_period"`
 }
 
 // Normalized returns a copy with unknown or missing values replaced by defaults.
@@ -73,6 +79,22 @@ func (c Config) Normalized() Config {
 	if c.QuotaBytes < 0 {
 		c.QuotaBytes = 0
 	}
+	if c.BonusBytes < 0 {
+		c.BonusBytes = 0
+	}
+	c.BonusPeriod = strings.TrimSpace(c.BonusPeriod)
+	return c
+}
+
+// ForPeriod returns the config with the bonus traffic added to the quota when
+// the bonus is for the period that t falls in. A server without a quota has
+// nothing to add the bonus to and stays unlimited.
+func (c Config) ForPeriod(t time.Time) Config {
+	c = c.Normalized()
+	if c.QuotaBytes > 0 && c.BonusBytes > 0 && c.BonusPeriod == c.PeriodKey(t) {
+		c.QuotaBytes += c.BonusBytes
+	}
+	c.BonusBytes, c.BonusPeriod = 0, ""
 	return c
 }
 

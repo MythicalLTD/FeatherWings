@@ -85,3 +85,19 @@ func TestPolicySeparateDirections(t *testing.T) {
 	assert.Equal(t, Rates{In: 3, Out: 10}, th.DesiredRates(true), "the throttle never raises a lower limit")
 	assert.Equal(t, Rates{In: 3, Out: 50}, th.DesiredRates(false))
 }
+
+func TestPolicyBonus(t *testing.T) {
+	at := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	c := Config{QuotaBytes: 100, BonusBytes: 50, BonusPeriod: "2026-12"}
+	assert.Equal(t, int64(150), c.ForPeriod(at).QuotaBytes)
+	assert.Equal(t, int64(100), c.ForPeriod(at.AddDate(0, 1, 0)).QuotaBytes, "the bonus ends with its period")
+	assert.True(t, c.ForPeriod(at).Exceeded(Counters{Rx: 150}))
+	assert.False(t, c.ForPeriod(at).Exceeded(Counters{Rx: 149}))
+
+	d := Config{QuotaBytes: 100, QuotaPeriod: PeriodDay, BonusBytes: 5, BonusPeriod: "2026-12-11"}
+	assert.Equal(t, int64(105), d.ForPeriod(at).QuotaBytes)
+	assert.Equal(t, int64(100), d.ForPeriod(at.Add(24*time.Hour)).QuotaBytes)
+
+	u := Config{BonusBytes: 50, BonusPeriod: "2026-12"}
+	assert.Equal(t, int64(0), u.ForPeriod(at).QuotaBytes, "no quota stays unlimited")
+}
