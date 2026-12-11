@@ -313,6 +313,7 @@ func (s *Server) applyBandwidthRates(desired bandwidth.Rates, force bool, now ti
 func (s *Server) checkBandwidthBeforeStart() error {
 	cfg, configured, usage, err := s.bandwidthUsage(time.Now())
 	if !configured || cfg.QuotaAction != bandwidth.ActionStop || cfg.QuotaBytes <= 0 {
+		s.rearmQuotaStop()
 		return nil
 	}
 	if err != nil {
@@ -320,10 +321,20 @@ func (s *Server) checkBandwidthBeforeStart() error {
 		return errors.WithMessage(err, "could not check the network transfer quota")
 	}
 	if !cfg.Exceeded(usage) {
+		s.rearmQuotaStop()
 		return nil
 	}
 	s.PublishConsoleOutputFromDaemon("Server has used its network transfer quota for this period and cannot be started until the next period begins.")
 	return ErrBandwidthQuotaExceeded
+}
+
+// rearmQuotaStop lets the quota stop the server again. It runs when a start is
+// allowed, so that a server started under a raised quota is stopped once it uses
+// that quota up, even before a quota check has seen it under the quota.
+func (s *Server) rearmQuotaStop() {
+	s.bw.mu.Lock()
+	s.bw.stopPeriod = ""
+	s.bw.mu.Unlock()
 }
 
 // BandwidthStatus returns the traffic of the current period and the speed limit.
