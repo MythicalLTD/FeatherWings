@@ -26,6 +26,12 @@ type stateReportEnvironment struct {
 	state string
 	bus   *events.Bus
 	hook  func(state string)
+	exit  *testExitState
+}
+
+type testExitState struct {
+	code uint32
+	oom  bool
 }
 
 func (e *stateReportEnvironment) State() string {
@@ -37,6 +43,17 @@ func (e *stateReportEnvironment) State() string {
 func (e *stateReportEnvironment) Events() *events.Bus { return e.bus }
 
 func (e *stateReportEnvironment) SetLogCallback(func([]byte)) {}
+
+// ExitState reports the exit state set by the test, or an error when none was
+// set, as a container that cannot be inspected would.
+func (e *stateReportEnvironment) ExitState() (uint32, bool, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.exit == nil {
+		return 0, false, errors.New("no exit state")
+	}
+	return e.exit.code, e.exit.oom, nil
+}
 
 func (e *stateReportEnvironment) SetState(state string) {
 	e.mu.Lock()

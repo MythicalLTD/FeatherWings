@@ -64,6 +64,15 @@ var Features = map[string]bool{
 	// POST /api/servers/:server/ws/permissions and
 	// POST /api/permissions/invalidate.
 	"ws_live_permissions": true,
+	// Per user ignored_files patterns from the Panel are enforced for SFTP,
+	// direct uploads and downloads, collaborative editing, and archive
+	// requests that carry them.
+	"user_ignored_files": true,
+	// The server configuration accepts devices passed to the container.
+	"device_passthrough": true,
+	// The server configuration accepts a crash_policy, and state reports
+	// carry the exit code and OOM flag of a crashed process.
+	"crash_policy": true,
 }
 
 type Information struct {

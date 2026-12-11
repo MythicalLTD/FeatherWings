@@ -482,7 +482,9 @@ func (e *Environment) Create() error {
 
 		// Define resource limits for the container based on the data passed through
 		// from the Panel.
-		Resources: e.Configuration.Limits().AsContainerResources(),
+		// Host devices passed through by the Panel are only set when the
+		// container is created; Docker cannot change them on a running one.
+		Resources: e.createResources(),
 
 		DNS: dns,
 
@@ -836,6 +838,32 @@ func formatPullBytes(n int64) string {
 		exp++
 	}
 	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
+// createResources returns the resources for a new container: the limits and
+// any host devices.
+func (e *Environment) createResources() container.Resources {
+	r := e.Configuration.Limits().AsContainerResources()
+	r.Devices = ConvertDevices(e.Configuration.Devices())
+	return r
+}
+
+// ConvertDevices maps devices to Docker device mappings. Devices that are not
+// valid are left out, so a bad entry can never reach Docker.
+func ConvertDevices(devices []environment.Device) []container.DeviceMapping {
+	clean, _ := environment.SanitizeDevices(devices)
+	if len(clean) == 0 {
+		return nil
+	}
+	out := make([]container.DeviceMapping, 0, len(clean))
+	for _, d := range clean {
+		out = append(out, container.DeviceMapping{
+			PathOnHost:        d.HostPath,
+			PathInContainer:   d.ContainerPath,
+			CgroupPermissions: d.Permissions,
+		})
+	}
+	return out
 }
 
 func (e *Environment) convertMounts() []mount.Mount {

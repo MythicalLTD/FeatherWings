@@ -132,6 +132,10 @@ func getDownloadFile(c *gin.Context) {
 		middleware.CaptureAndAbort(c, err)
 		return
 	}
+	if userIgnoreForToken(s.ID(), token.UserUuid, token.IssuedAt, token.IgnoredFiles).Matches(token.FilePath) {
+		abortUserIgnored(c)
+		return
+	}
 
 	f, st, err := s.Filesystem().File(token.FilePath)
 	if err != nil {

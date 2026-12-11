@@ -9,6 +9,9 @@ type Settings struct {
 	Allocations Allocations
 	Limits      Limits
 	Labels      map[string]string
+	// Devices are host devices passed through to the container. They are
+	// expected to be sanitized with SanitizeDevices.
+	Devices []Device
 }
 
 // Defines the actual configuration struct for the environment with all of the settings
@@ -67,6 +70,14 @@ func (c *Configuration) Mounts() []Mount {
 	defer c.mu.RUnlock()
 
 	return c.settings.Mounts
+}
+
+// Devices returns the host devices passed through to the container.
+func (c *Configuration) Devices() []Device {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.settings.Devices
 }
 
 // Labels returns the container labels associated with this instance.

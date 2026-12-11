@@ -1,9 +1,11 @@
 package sftp
 
 import (
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +17,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/mythicalltd/featherwings/config"
+	"github.com/mythicalltd/featherwings/router/tokens"
 	"github.com/mythicalltd/featherwings/server"
 	"github.com/mythicalltd/featherwings/server/filesystem"
 )
@@ -39,6 +42,11 @@ type Handler struct {
 	logger      *log.Entry
 	ro          bool
 	open        atomic.Int32
+	// ignoredBase are the user's ignored_files patterns from the Panel when the
+	// session was authenticated; authAt is when that happened. Patterns the
+	// Panel pushes later replace them (see userIgnore).
+	ignoredBase []string
+	authAt      time.Time
 }
 
 // openFile returns a slot for a file opened by the session, or nil if the
@@ -117,7 +125,20 @@ func NewHandler(sc *ssh.ServerConn, srv *server.Server) (*Handler, error) {
 		server: srv.ID(),
 	}
 
+	var ignored []string
+	if raw := sc.Permissions.Extensions["ignored_files"]; raw != "" {
+		if err := json.Unmarshal([]byte(raw), &ignored); err != nil {
+			return nil, errors.Wrap(err, "sftp: invalid ignored_files from the Panel")
+		}
+	}
+	authAt := time.Now()
+	if ns, err := strconv.ParseInt(sc.Permissions.Extensions["auth_at"], 10, 64); err == nil && ns > 0 {
+		authAt = time.Unix(0, ns)
+	}
+
 	return &Handler{
+		ignoredBase: ignored,
+		authAt:      authAt,
 		permissions: strings.Split(sc.Permissions.Extensions["permissions"], ","),
 		server:      srv,
 		fs:          srv.Filesystem(),
@@ -152,7 +173,12 @@ func (h *Handler) Fileread(request *sftp.Request) (io.ReaderAt, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if err := h.fs.IsIgnored(request.Filepath); err != nil {
+		slot.close()
 		return nil, err
+	}
+	if h.userIgnore().Matches(request.Filepath) {
+		slot.close()
+		return nil, sftp.ErrSSHFxPermissionDenied
 	}
 	f, _, err := h.fs.File(request.Filepath)
 	if err != nil {
@@ -183,6 +209,9 @@ func (h *Handler) Filewrite(request *sftp.Request) (io.WriterAt, error) {
 
 	if err := h.fs.IsIgnored(request.Filepath); err != nil {
 		return nil, err
+	}
+	if h.userIgnore().Matches(request.Filepath) {
+		return nil, sftp.ErrSSHFxPermissionDenied
 	}
 	// The specific permission required to perform this action. If the file exists on the
 	// system already it only needs to be an update, otherwise we'll check for a create.
@@ -307,6 +336,9 @@ func (h *Handler) Filecmd(request *sftp.Request) error {
 		if err := h.fs.IsIgnored(request.Target); err != nil {
 			return err
 		}
+	}
+	if err := h.checkUserIgnore(request); err != nil {
+		return err
 	}
 
 	switch request.Method {
@@ -449,6 +481,14 @@ func (h *Handler) Filelist(request *sftp.Request) (sftp.ListerAt, error) {
 		return nil, sftp.ErrSSHFxPermissionDenied
 	}
 
+	ui := h.userIgnore()
+	if ui.Matches(request.Filepath) {
+		if request.Method == "Stat" {
+			return nil, sftp.ErrSSHFxNoSuchFile
+		}
+		return nil, sftp.ErrSSHFxPermissionDenied
+	}
+
 	switch request.Method {
 	case "List":
 		entries, err := h.fs.ReadDirStat(request.Filepath)
@@ -462,7 +502,7 @@ func (h *Handler) Filelist(request *sftp.Request) (sftp.ListerAt, error) {
 			if e.IsDir() {
 				item += "/"
 			}
-			if h.fs.IsIgnored(item) == nil {
+			if h.fs.IsIgnored(item) == nil && !ui.Matches(item) {
 				visible = append(visible, e)
 			}
 		}
@@ -501,6 +541,42 @@ func (h *Handler) can(permission string) bool {
 		}
 	}
 	return false
+}
+
+// userIgnore returns the ignored_files patterns that apply to this session.
+func (h *Handler) userIgnore() *filesystem.UserIgnore {
+	if h.server == nil || h.events == nil {
+		return filesystem.CompileUserIgnore(h.ignoredBase)
+	}
+	return filesystem.CompileUserIgnore(tokens.EffectiveIgnoredFiles(h.server.ID(), h.events.user, h.authAt, h.ignoredBase))
+}
+
+// checkUserIgnore refuses a file command on a path the session's
+// ignored_files patterns cover. Renaming or removing a directory would also
+// move or remove what is inside it, so it is refused when a pattern matched
+// from the server root may cover something inside it.
+func (h *Handler) checkUserIgnore(request *sftp.Request) error {
+	ui := h.userIgnore()
+	if ui.Empty() {
+		return nil
+	}
+	if ui.Matches(request.Filepath) || (request.Target != "" && ui.Matches(request.Target)) {
+		return sftp.ErrSSHFxPermissionDenied
+	}
+	switch request.Method {
+	case "Rename", "Rmdir", "Remove":
+		if ui.MayContainAnchored(request.Filepath) || (request.Target != "" && ui.MayContainAnchored(request.Target)) {
+			if st, err := h.fs.UnixFS().Lstat(request.Filepath); err == nil && st.IsDir() {
+				return sftp.ErrSSHFxPermissionDenied
+			}
+			if request.Method == "Rename" && request.Target != "" {
+				if st, err := h.fs.UnixFS().Lstat(request.Target); err == nil && st.IsDir() {
+					return sftp.ErrSSHFxPermissionDenied
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (h *Handler) User() string {

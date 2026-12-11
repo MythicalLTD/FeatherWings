@@ -7,6 +7,7 @@ import (
 	"github.com/mythicalltd/featherwings/router/tokens"
 	"github.com/mythicalltd/featherwings/server"
 	"github.com/mythicalltd/featherwings/server/collab"
+	"github.com/mythicalltd/featherwings/server/filesystem"
 )
 
 const ErrMissingPermissionMessage = "missing permission"
@@ -35,6 +36,15 @@ func (h *Handler) handleCollab(m Message, jwt *tokens.WebsocketPayload) error {
 		perm = PermissionFileUpdate
 	}
 	if !jwt.HasPermission(perm) {
+		_ = h.SendJson(Message{
+			Event: FileCollabErrorEvent,
+			Args:  []string{path, ErrMissingPermissionMessage},
+		})
+		return nil
+	}
+	// Files covered by the user's ignored_files patterns cannot be opened or
+	// edited together either. Unsubscribing is always allowed.
+	if m.Event != FileCollabUnsubscribeEvent && filesystem.CompileUserIgnore(jwt.EffectiveIgnoredFiles()).Matches(path) {
 		_ = h.SendJson(Message{
 			Event: FileCollabErrorEvent,
 			Args:  []string{path, ErrMissingPermissionMessage},

@@ -240,6 +240,7 @@ func (m *Manager) InitServer(uuid string, data remote.ServerConfigurationRespons
 		Allocations: s.cfg.Allocations,
 		Limits:      s.cfg.Build,
 		Labels:      s.cfg.Labels,
+		Devices:     s.sanitizedDevices(),
 	}
 
 	envCfg := environment.NewConfiguration(settings, s.GetEnvironmentVariables())

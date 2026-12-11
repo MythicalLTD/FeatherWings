@@ -290,6 +290,10 @@ func postServerChunkedUpload(c *gin.Context) {
 			middleware.CaptureAndAbort(c, err)
 			return
 		}
+		if userIgnoreForToken(s.ID(), token.UserUuid, token.IssuedAt, token.IgnoredFiles).Matches(meta.destination()) {
+			abortUserIgnored(c)
+			return
+		}
 		open, staged := stagedChunkedTotals(filepath.Dir(dir))
 		if open >= chunkedUploadMaxOpen {
 			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{"error": "Too many unfinished uploads for this server. Finish or cancel some first."})
@@ -410,6 +414,10 @@ func postServerChunkedUploadComplete(c *gin.Context) {
 	tmp := path.Join(path.Dir(dest), ".fw-upload-"+filepath.Base(dir)+".part")
 	if err := s.Filesystem().IsIgnored(dest, tmp); err != nil {
 		middleware.CaptureAndAbort(c, err)
+		return
+	}
+	if userIgnoreForToken(s.ID(), token.UserUuid, token.IssuedAt, token.IgnoredFiles).Matches(dest) {
+		abortUserIgnored(c)
 		return
 	}
 	if _, err := s.Filesystem().WriteFrom(tmp, io.TeeReader(data, hasher)); err != nil {

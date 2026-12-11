@@ -75,6 +75,21 @@ func ClearPushedPermissionsForUser(user string) {
 	})
 }
 
+// EffectiveIgnoredFiles returns the ignored_files patterns that apply to a
+// token issued at issuedAt for the user on the server: the patterns pushed by
+// the Panel when they were set after the token was issued, otherwise the
+// patterns carried by the token itself.
+func EffectiveIgnoredFiles(server, user string, issuedAt time.Time, own []string) []string {
+	if server != "" && user != "" {
+		if o, ok := GetPushedPermissions(server, user); ok {
+			if issuedAt.IsZero() || !issuedAt.After(o.SetAt) {
+				return o.IgnoredFiles
+			}
+		}
+	}
+	return own
+}
+
 // PermissionsAllow reports whether the permission list grants permission.
 // A "*" grants everything except admin permissions.
 func PermissionsAllow(permissions []string, permission string) bool {

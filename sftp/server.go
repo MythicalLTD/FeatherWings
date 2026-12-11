@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"github.com/mythicalltd/featherwings/internal/metrics"
 	"io"
@@ -27,6 +28,7 @@ import (
 	"github.com/mythicalltd/featherwings/internal/network"
 	"github.com/mythicalltd/featherwings/remote"
 	"github.com/mythicalltd/featherwings/server"
+	"github.com/mythicalltd/featherwings/server/filesystem"
 )
 
 // Usernames all follow the same format, so don't even bother hitting the API if the username is not
@@ -569,7 +571,13 @@ func (c *SFTPServer) makeCredentialsRequest(conn ssh.ConnMetadata, t remote.Sftp
 			"uuid":        resp.Server,
 			"user":        resp.User,
 			"permissions": strings.Join(resp.Permissions, ","),
+			"auth_at":     strconv.FormatInt(time.Now().UnixNano(), 10),
 		},
+	}
+	if ignored := filesystem.NormalizeUserIgnorePatterns(resp.IgnoredFiles); len(ignored) > 0 {
+		if b, err := json.Marshal(ignored); err == nil {
+			permissions.Extensions["ignored_files"] = string(b)
+		}
 	}
 
 	return &permissions, nil

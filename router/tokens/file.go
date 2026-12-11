@@ -12,6 +12,9 @@ type FilePayload struct {
 	ServerUuid string `json:"server_uuid"`
 	UserUuid   string `json:"user_uuid"`
 	UniqueId   string `json:"unique_id"`
+	// IgnoredFiles are the user's ignored_files patterns (and, for uploads,
+	// the egg denylist) set by the Panel when the token was issued.
+	IgnoredFiles []string `json:"ignored_files,omitempty"`
 }
 
 // Returns the JWT payload.

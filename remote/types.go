@@ -89,6 +89,9 @@ type SftpAuthResponse struct {
 	Server      string   `json:"server"`
 	User        string   `json:"user"`
 	Permissions []string `json:"permissions"`
+	// IgnoredFiles are the user's ignored_files patterns on the server. Panels
+	// that do not send them leave the user without extra restrictions.
+	IgnoredFiles []string `json:"ignored_files,omitempty"`
 }
 
 type OutputLineMatcher struct {
@@ -219,4 +222,8 @@ type ImportStatusRequest struct {
 type ServerStateChange struct {
 	PrevState string `json:"previous_state"`
 	NewState  string `json:"new_state"`
+	// ExitCode and OomKilled describe how the process stopped when it went
+	// from running or starting to offline. They are omitted otherwise.
+	ExitCode  *int  `json:"exit_code,omitempty"`
+	OomKilled *bool `json:"oom_killed,omitempty"`
 }

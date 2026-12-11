@@ -207,6 +207,9 @@ type ServerArchiveRequest struct {
 	Extension  string   `json:"extension"`
 	Format     string   `json:"format"`
 	Foreground *bool    `json:"foreground"`
+	// IgnoredFiles are the requesting user's ignored_files patterns. Matching
+	// entries are left out of the archive.
+	IgnoredFiles []string `json:"ignored_files,omitempty"`
 }
 
 // ServerArchiveResponse returns metadata for generated archives.
@@ -224,6 +227,9 @@ type ServerDecompressRequest struct {
 	RootPath   string `json:"root"`
 	File       string `json:"file"`
 	Foreground *bool  `json:"foreground"`
+	// IgnoredFiles are the requesting user's ignored_files patterns. Matching
+	// entries are not extracted.
+	IgnoredFiles []string `json:"ignored_files,omitempty"`
 }
 
 // ServerArchiveExtractRequest selects files/directories inside an archive to extract without unpacking the whole archive.
@@ -232,6 +238,9 @@ type ServerArchiveExtractRequest struct {
 	File        string   `json:"file"`
 	Destination string   `json:"destination"`
 	Entries     []string `json:"entries"`
+	// IgnoredFiles are the requesting user's ignored_files patterns. Matching
+	// entries are not extracted.
+	IgnoredFiles []string `json:"ignored_files,omitempty"`
 }
 
 // ServerChmodFile describes a chmod action.

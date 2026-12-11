@@ -297,8 +297,17 @@ func (s *Server) applyStateChange(st string) {
 	//
 	// Transitioning to ProcessErrorState must NOT trigger crash restarts — the runtime
 	// is unhealthy and auto-start would loop into the same failure.
+	sc := remote.ServerStateChange{PrevState: prevState, NewState: st}
 	if (prevState == environment.ProcessStartingState || prevState == environment.ProcessRunningState) && st == environment.ProcessOfflineState {
 		s.Log().Info("detected server as entering a crashed state; running crash handler")
+
+		// Tell the Panel how the process stopped so its crash history has the
+		// exit code. This is read before the crash handler may restart it.
+		if code, oom, err := s.Environment.ExitState(); err == nil {
+			ec := int(code)
+			sc.ExitCode = &ec
+			sc.OomKilled = &oom
+		}
 
 		go func(server *Server) {
 			if err := server.handleServerCrash(); err != nil {
@@ -315,7 +324,6 @@ func (s *Server) applyStateChange(st string) {
 	}
 
 	// Push status update to Panel
-	sc := remote.ServerStateChange{PrevState: prevState, NewState: st}
 	s.Log().WithField("state_change", sc).Debug("pushing server status change to panel")
 	err := s.client.PushServerStateChange(context.Background(), s.ID(), sc)
 	if err != nil {

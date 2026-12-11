@@ -33,7 +33,7 @@ import (
 func (fs *Filesystem) CompressFiles(ctx context.Context, dir string, name string, paths []string, extension string) (ufs.FileInfo, string, error) {
 	var validPaths []string
 	for _, file := range paths {
-		if err := fs.IsIgnored(path.Join(dir, file)); err == nil {
+		if err := fs.isIgnoredCtx(ctx, path.Join(dir, file)); err == nil {
 			validPaths = append(validPaths, file)
 		}
 	}
@@ -119,7 +119,7 @@ func (fs *Filesystem) CompressFiles(ctx context.Context, dir string, name string
 		if file.IsDir() {
 			check += "/"
 		}
-		if fs.IsIgnored(check) == nil {
+		if fs.isIgnoredCtx(ctx, check) == nil {
 			kept = append(kept, file)
 		}
 	}
@@ -433,7 +433,7 @@ func (fs *Filesystem) extractStream(ctx context.Context, opts extractStreamOptio
 		p := filepath.Join(opts.Directory, strings.TrimSuffix(opts.FileName, opts.Format.Extension()))
 
 		// Make sure it's not ignored
-		if err := fs.IsIgnored(p); err != nil {
+		if err := fs.isIgnoredCtx(ctx, p); err != nil {
 			return nil
 		}
 
@@ -458,6 +458,16 @@ func (fs *Filesystem) extractStream(ctx context.Context, opts extractStreamOptio
 		// If it is ignored, just don't do anything with the entry and skip over it.
 		if !opts.KeepDenylist {
 			if err := fs.IsIgnored(p); err != nil {
+				return nil
+			}
+		}
+		// Entries the requesting user may not access are skipped, and so are
+		// links that would point at one.
+		if u := UserIgnoreFromContext(ctx); u != nil {
+			if u.Matches(p) {
+				return nil
+			}
+			if f.Mode()&iofs.ModeSymlink != 0 && f.LinkTarget != "" && u.Matches(linkTargetPath(p, f.LinkTarget)) {
 				return nil
 			}
 		}

@@ -98,8 +98,14 @@ type configurationData struct {
 	// crashDetectionFromPanel is true when the panel sent crash_detection_enabled for this
 	// server. Otherwise the node wide setting is read live (see CrashDetection).
 	crashDetectionFromPanel bool
-	Mounts                  []Mount          `json:"mounts"`
-	Egg                     EggConfiguration `json:"egg,omitempty"`
+	Mounts                  []Mount `json:"mounts"`
+	// Devices are host devices passed through to the container. Panels that
+	// do not send them leave the container without extra devices.
+	Devices []environment.Device `json:"devices,omitempty"`
+	// CrashPolicy overrides the node wide crash detection limits for this
+	// server. It is nil when the Panel does not send it.
+	CrashPolicy *CrashPolicy     `json:"crash_policy,omitempty"`
+	Egg         EggConfiguration `json:"egg,omitempty"`
 
 	Container struct {
 		// Defines the Docker image that will be used for this server
@@ -155,6 +161,19 @@ func (c *Configuration) BandwidthConfig() (bandwidth.Config, bool) {
 		return bandwidth.Config{}, false
 	}
 	return c.Bandwidth.Normalized(), true
+}
+
+// sanitizedDevices returns the host devices from the Panel that may be passed
+// through to the container, logging the ones that are dropped.
+func (s *Server) sanitizedDevices() []environment.Device {
+	s.cfg.mu.RLock()
+	devices := append([]environment.Device(nil), s.cfg.Devices...)
+	s.cfg.mu.RUnlock()
+	clean, errs := environment.SanitizeDevices(devices)
+	for _, err := range errs {
+		s.Log().WithField("error", err).Warn("ignoring a device from the panel configuration")
+	}
+	return clean
 }
 
 func (s *Server) Config() *Configuration {

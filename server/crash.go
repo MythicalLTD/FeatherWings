@@ -14,6 +14,60 @@ import (
 	"github.com/mythicalltd/featherwings/internal/models"
 )
 
+// CrashPolicy is the per server crash restart policy sent by the Panel. A nil
+// field keeps the node wide value from the crash_detection configuration.
+type CrashPolicy struct {
+	// MaxRestarts is how many automatic restarts are allowed (within
+	// WindowSeconds when it is set). 0 means unlimited.
+	MaxRestarts *int `json:"max_restarts,omitempty"`
+	// WindowSeconds is how long restarts are counted for. After this long
+	// without a crash the counter starts again. 0 counts until the server is
+	// started by hand.
+	WindowSeconds *int `json:"window_seconds,omitempty"`
+	// CooldownSeconds is the shortest time between two crashes for the second
+	// one to still be restarted automatically. 0 always restarts.
+	CooldownSeconds *int `json:"cooldown_seconds,omitempty"`
+}
+
+const (
+	maxCrashPolicySeconds  = 7 * 24 * 60 * 60
+	maxCrashPolicyRestarts = 1000
+)
+
+// crashLimits are the crash restart limits that apply to a server.
+type crashLimits struct {
+	cooldown    int
+	maxRestarts int
+	window      int
+}
+
+func clampPolicyValue(v *int, limit, fallback int) int {
+	if v == nil || *v < 0 {
+		return fallback
+	}
+	if *v > limit {
+		return limit
+	}
+	return *v
+}
+
+// CrashLimits returns the crash restart limits for the server: the Panel's
+// per server policy where it sets a value, otherwise the node wide setting.
+func (c *Configuration) crashLimits() crashLimits {
+	cd := config.Get().System.CrashDetection
+	c.mu.RLock()
+	p := c.CrashPolicy
+	c.mu.RUnlock()
+	l := crashLimits{cooldown: cd.Timeout, maxRestarts: cd.MaxRestarts}
+	if p == nil {
+		return l
+	}
+	l.cooldown = clampPolicyValue(p.CooldownSeconds, maxCrashPolicySeconds, l.cooldown)
+	l.maxRestarts = clampPolicyValue(p.MaxRestarts, maxCrashPolicyRestarts, l.maxRestarts)
+	l.window = clampPolicyValue(p.WindowSeconds, maxCrashPolicySeconds, 0)
+	return l
+}
+
 type CrashHandler struct {
 	mu sync.RWMutex
 
@@ -54,6 +108,19 @@ func (cd *CrashHandler) IncrementConsecutiveRestarts() {
 	cd.mu.Lock()
 	cd.consecutiveRestarts++
 	cd.mu.Unlock()
+}
+
+// resetOutsideWindow clears the automatic restart counter when the last crash
+// happened more than window seconds before now. A window of 0 never resets it.
+func (cd *CrashHandler) resetOutsideWindow(window int, now time.Time) {
+	if window <= 0 {
+		return
+	}
+	cd.mu.Lock()
+	defer cd.mu.Unlock()
+	if !cd.lastCrash.IsZero() && now.Sub(cd.lastCrash) > time.Duration(window)*time.Second {
+		cd.consecutiveRestarts = 0
+	}
 }
 
 // ResetConsecutiveRestarts clears the automatic restart counter for a server.
@@ -110,8 +177,13 @@ func (s *Server) handleServerCrash() error {
 	s.PublishConsoleOutputFromDaemon(fmt.Sprintf("Out of memory: %t", oomKilled))
 
 	c := s.crasher.LastCrashTime()
-	timeout := config.Get().System.CrashDetection.Timeout
-	maxRestarts := config.Get().System.CrashDetection.MaxRestarts
+	limits := s.Config().crashLimits()
+	timeout := limits.cooldown
+	maxRestarts := limits.maxRestarts
+
+	// Restarts are only counted within the policy window: a server that ran
+	// for longer than the window since its last crash starts counting again.
+	s.crasher.resetOutsideWindow(limits.window, time.Now())
 
 	// If the last crash time was within the last `timeout` seconds we do not want to perform
 	// an automatic reboot of the process. Return an error that can be handled.
@@ -138,9 +210,10 @@ func (s *Server) handleServerCrash() error {
 
 	// Log that the server has crashed
 	s.SaveActivity(s.NewRequestActivity("", "127.0.0.1"), ActivityServerCrashed, models.ActivityMeta{
-		"exit_code": exitCode,
-		"oomkilled": oomKilled,
-		"logs":      logs,
+		"exit_code":      exitCode,
+		"oomkilled":      oomKilled,
+		"logs":           logs,
+		"auto_restarted": true,
 	})
 
 	s.crasher.SetLastCrash(time.Now())

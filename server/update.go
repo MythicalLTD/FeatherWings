@@ -29,6 +29,7 @@ func (s *Server) SyncWithEnvironment() {
 		Allocations: cfg.Allocations,
 		Limits:      cfg.Build,
 		Labels:      cfg.Labels,
+		Devices:     s.sanitizedDevices(),
 	})
 
 	// For Docker specific environments we also want to update the configured image

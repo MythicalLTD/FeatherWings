@@ -103,6 +103,11 @@ func getDownloadDirectory(c *gin.Context) {
 		abortWithError(c, http.StatusNotFound, "The requested resource was not found on this server.")
 		return
 	}
+	userIgnore := userIgnoreForToken(s.ID(), token.UserUuid, token.IssuedAt, token.IgnoredFiles)
+	if userIgnore.Matches(token.FilePath) {
+		abortUserIgnored(c)
+		return
+	}
 	formatName := c.Query("archive_format")
 	if formatName == "" {
 		formatName = c.Query("format")
@@ -129,7 +134,7 @@ func getDownloadDirectory(c *gin.Context) {
 	if c.Request.Method == http.MethodHead {
 		return
 	}
-	if err := s.Filesystem().StreamDirectory(c.Request.Context(), token.FilePath, format, c.Writer); err != nil {
+	if err := s.Filesystem().StreamDirectory(filesystem.WithUserIgnore(c.Request.Context(), userIgnore), token.FilePath, format, c.Writer); err != nil {
 		// The response has started, so the client sees a truncated archive.
 		s.Log().WithField("error", err).WithField("path", token.FilePath).Warn("failed to stream directory download")
 		_ = c.Error(err)

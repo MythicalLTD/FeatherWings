@@ -88,6 +88,9 @@ type WebsocketPayload struct {
 	UserName    string   `json:"user_name"`
 	ServerUUID  string   `json:"server_uuid"`
 	Permissions []string `json:"permissions"`
+	// IgnoredFiles are the user's ignored_files patterns when the token was
+	// issued. Patterns pushed by the Panel later replace them.
+	IgnoredFiles []string `json:"ignored_files,omitempty"`
 }
 
 // Returns the JWT payload.
@@ -130,6 +133,18 @@ func (p *WebsocketPayload) HasPermission(permission string) bool {
 		return false
 	}
 	return !p.denylistedLocked()
+}
+
+// EffectiveIgnoredFiles returns the ignored_files patterns that apply to the
+// token's user: pushed patterns newer than the token, else the token's own.
+func (p *WebsocketPayload) EffectiveIgnoredFiles() []string {
+	p.RLock()
+	defer p.RUnlock()
+	var iat time.Time
+	if p.IssuedAt != nil {
+		iat = p.IssuedAt.Time
+	}
+	return EffectiveIgnoredFiles(p.ServerUUID, p.UserUUID, iat, p.IgnoredFiles)
 }
 
 // effectivePermissionsLocked returns the permissions pushed by the Panel for

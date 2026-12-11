@@ -605,10 +605,10 @@ func (fs *Filesystem) StreamDirectory(ctx context.Context, dir string, format Di
 		}
 		full := path.Join(dir, relative)
 		if d.IsDir() {
-			if fs.IsIgnored(full, full+"/") != nil {
+			if fs.isIgnoredCtx(ctx, full, full+"/") != nil {
 				return ufs.SkipDir
 			}
-		} else if fs.IsIgnored(full) != nil {
+		} else if fs.isIgnoredCtx(ctx, full) != nil {
 			return nil
 		}
 		info, err := d.Info()

@@ -223,7 +223,12 @@ func postServerArchiveExtract(c *gin.Context) {
 	}
 
 	s := middleware.ExtractServer(c)
-	err := s.Filesystem().ExtractArchiveMembers(c.Request.Context(), data.Root, data.File, data.Destination, data.Entries)
+	userIgnore := filesystem.CompileUserIgnore(data.IgnoredFiles)
+	if userIgnore.Matches(path.Join(data.Root, data.File)) || userIgnore.Matches(data.Destination) {
+		abortUserIgnored(c)
+		return
+	}
+	err := s.Filesystem().ExtractArchiveMembers(filesystem.WithUserIgnore(c.Request.Context(), userIgnore), data.Root, data.File, data.Destination, data.Entries)
 	if err != nil {
 		if filesystem.IsErrorCode(err, filesystem.ErrCodeUnknownArchive) {
 			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{
@@ -834,6 +839,12 @@ func postServerCompressFiles(c *gin.Context) {
 		return
 	}
 
+	userIgnore := filesystem.CompileUserIgnore(data.IgnoredFiles)
+	if userIgnore.Matches(data.RootPath) {
+		abortUserIgnored(c)
+		return
+	}
+
 	if !s.Filesystem().HasSpaceAvailable(true) {
 		c.AbortWithStatusJSON(http.StatusConflict, gin.H{
 			"error": "This server does not have enough available disk space to generate a compressed archive.",
@@ -866,7 +877,7 @@ func postServerCompressFiles(c *gin.Context) {
 		id, _ := s.Operations().Add(op)
 		opCtx, _ := s.Operations().Context(id)
 		go func() {
-			_, _, err := s.Filesystem().CompressFiles(opCtx, data.RootPath, data.Name, data.Files, data.Extension)
+			_, _, err := s.Filesystem().CompressFiles(filesystem.WithUserIgnore(opCtx, userIgnore), data.RootPath, data.Name, data.Files, data.Extension)
 			if err != nil {
 				s.Operations().Fail(id, operationErrorMessage(err))
 				return
@@ -879,7 +890,7 @@ func postServerCompressFiles(c *gin.Context) {
 		return
 	}
 
-	f, mimetype, err := s.Filesystem().CompressFiles(c.Request.Context(), data.RootPath, data.Name, data.Files, data.Extension)
+	f, mimetype, err := s.Filesystem().CompressFiles(filesystem.WithUserIgnore(c.Request.Context(), userIgnore), data.RootPath, data.Name, data.Files, data.Extension)
 	if err != nil {
 		middleware.CaptureAndAbort(c, err)
 		return
@@ -912,6 +923,12 @@ func postServerDecompressFiles(c *gin.Context) {
 	s := middleware.ExtractServer(c)
 	lg := middleware.ExtractLogger(c).WithFields(log.Fields{"root_path": data.RootPath, "file": data.File})
 
+	userIgnore := filesystem.CompileUserIgnore(data.IgnoredFiles)
+	if userIgnore.Matches(data.RootPath) || userIgnore.Matches(path.Join(data.RootPath, data.File)) {
+		abortUserIgnored(c)
+		return
+	}
+
 	if !fileOperationForeground(c, data.Foreground) {
 		totalBytes := uint64(0)
 		if st, statErr := s.Filesystem().Stat(path.Join(data.RootPath, data.File)); statErr == nil && st.Size() > 0 {
@@ -937,7 +954,7 @@ func postServerDecompressFiles(c *gin.Context) {
 				s.Operations().Fail(id, operationErrorMessage(err))
 				return
 			}
-			if err := s.Filesystem().DecompressFile(opCtx, data.RootPath, data.File); err != nil {
+			if err := s.Filesystem().DecompressFile(filesystem.WithUserIgnore(opCtx, userIgnore), data.RootPath, data.File); err != nil {
 				s.Operations().Fail(id, operationErrorMessage(err))
 				return
 			}
@@ -961,7 +978,7 @@ func postServerDecompressFiles(c *gin.Context) {
 	}
 
 	lg.Info("starting file decompression")
-	if err := s.Filesystem().DecompressFile(c.Request.Context(), data.RootPath, data.File); err != nil {
+	if err := s.Filesystem().DecompressFile(filesystem.WithUserIgnore(c.Request.Context(), userIgnore), data.RootPath, data.File); err != nil {
 		// If the file is busy for some reason just return a nicer error to the user since there is not
 		// much we specifically can do. They'll need to stop the running server process in order to overwrite
 		// a file like this.
@@ -1192,6 +1209,11 @@ func postServerUploadFiles(c *gin.Context) {
 	}
 
 	directory := c.Query("directory")
+	userIgnore := userIgnoreForToken(s.ID(), token.UserUuid, token.IssuedAt, token.IgnoredFiles)
+	if userIgnore.Matches(directory) {
+		abortUserIgnored(c)
+		return
+	}
 
 	maxFileSize := config.Get().Api.UploadLimit
 	maxFileSizeBytes := maxFileSize * 1024 * 1024
@@ -1213,6 +1235,10 @@ func postServerUploadFiles(c *gin.Context) {
 		found = true
 
 		name := part.FileName()
+		if userIgnore.Matches(filepath.Join(directory, name)) {
+			abortUserIgnored(c)
+			return
+		}
 		if err := handleFileUpload(filepath.Join(directory, name), s, part, maxFileSizeBytes); err != nil {
 			if errors.Is(err, errUploadTooLarge) {
 				c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{

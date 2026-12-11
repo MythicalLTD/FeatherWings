@@ -138,7 +138,7 @@ func (fs *Filesystem) ExtractArchiveMembers(ctx context.Context, root, archiveFi
 	archSlash := filepath.ToSlash(archiveFile)
 	archSlash = strings.TrimPrefix(archSlash, "/")
 	ignoreKey := path.Join(rootSlash, archSlash)
-	if err := fs.IsIgnored(ignoreKey); err != nil {
+	if err := fs.isIgnoredCtx(ctx, ignoreKey); err != nil {
 		return err
 	}
 
@@ -171,7 +171,7 @@ func (fs *Filesystem) ExtractArchiveMembers(ctx context.Context, root, archiveFi
 		if err := validateExtractionRelativePath(outRel); err != nil {
 			return errors.Wrap(err, "invalid extraction path")
 		}
-		if err := fs.IsIgnored(outRel); err != nil {
+		if err := fs.isIgnoredCtx(ctx, outRel); err != nil {
 			continue
 		}
 
