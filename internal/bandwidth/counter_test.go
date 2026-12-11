@@ -122,10 +122,11 @@ func TestDeltaNewContainer(t *testing.T) {
 	d, _ = delta(b, Sample{Rx: 300, Tx: 100, Uptime: 5*time.Minute + 15*time.Second, At: now}, true)
 	assert.Equal(t, Counters{Rx: 40, Tx: 10}, d)
 
-	// The first reading of a new container with an unknown uptime is new too.
+	// The first reading of a new container with an unknown uptime is new too,
+	// even with counters above the old container's in both directions.
 	now = now.Add(time.Minute)
-	d, _ = delta(b, Sample{Rx: 30, Tx: 5, At: now}, true)
-	assert.Equal(t, Counters{Rx: 30, Tx: 5}, d)
+	d, _ = delta(b, Sample{Rx: 400, Tx: 150, At: now}, true)
+	assert.Equal(t, Counters{Rx: 400, Tx: 150}, d)
 }
 
 func TestDeltaUnknownUptimeIsNotARestart(t *testing.T) {
