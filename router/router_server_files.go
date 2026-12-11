@@ -774,7 +774,9 @@ func postServerCreateDirectory(c *gin.Context) {
 		return
 	}
 
-	if err := s.Filesystem().IsIgnored(path.Join(data.Path, data.Name)); err != nil {
+	// The new path is a directory, so it is also checked in its directory form.
+	newDir := path.Join(data.Path, data.Name)
+	if err := s.Filesystem().IsIgnored(newDir, newDir+"/"); err != nil {
 		middleware.CaptureAndAbort(c, err)
 		return
 	}
@@ -1096,7 +1098,7 @@ func postServerChmodFile(c *gin.Context) {
 	// Refuse the whole request before anything is changed if one of the files is
 	// on the denylist.
 	for _, file := range data.Files {
-		if err := s.Filesystem().IsIgnored(path.Join(data.Root, file.File)); err != nil {
+		if err := s.Filesystem().IsIgnoredEntry(path.Join(data.Root, file.File)); err != nil {
 			middleware.CaptureAndAbort(c, err)
 			return
 		}

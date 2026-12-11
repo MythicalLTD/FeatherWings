@@ -43,7 +43,7 @@ func newDenylistRouterTest(t *testing.T) *denylistRouterTest {
 	settings, err := json.Marshal(map[string]any{
 		"uuid":  denylistTestServerUuid,
 		"build": map[string]any{"disk_space": 0},
-		"egg":   map[string]any{"file_denylist": []string{"/plugins/secret.yml"}},
+		"egg":   map[string]any{"file_denylist": []string{"/plugins/secret.yml", "/locked/", "/vault/"}},
 	})
 	require.NoError(t, err)
 	manager := server.NewEmptyManager(nil)
@@ -65,7 +65,10 @@ func newDenylistRouterTest(t *testing.T) *denylistRouterTest {
 		p := filepath.Join(root, name)
 		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
 		require.NoError(t, os.WriteFile(p, []byte(content), 0o644))
+		// Do not depend on the umask of the process running the tests.
+		require.NoError(t, os.Chmod(p, 0o644))
 	}
+	require.NoError(t, os.Mkdir(filepath.Join(root, "locked"), 0o755))
 	return &denylistRouterTest{url: srv.URL, root: root}
 }
 
@@ -126,6 +129,40 @@ func TestCreateDirectoryRefusesDenylistedPath(t *testing.T) {
 	status, _ = d.do(t, http.MethodPost, base, map[string]string{"name": "fresh", "path": "/plugins"})
 	require.Equal(t, http.StatusNoContent, status)
 	require.DirExists(t, filepath.Join(d.root, "plugins/fresh"))
+}
+
+// A denylist entry for a directory ("vault/") applies to a new directory of that
+// name, and to an existing one, also when it is empty.
+func TestDirectoryDenylistEntriesApplyToEmptyDirectories(t *testing.T) {
+	d := newDenylistRouterTest(t)
+	prefix := "/api/servers/" + denylistTestServerUuid + "/files/"
+
+	status, _ := d.do(t, http.MethodPost, prefix+"create-directory", map[string]string{"name": "vault", "path": "/"})
+	require.Equal(t, http.StatusForbidden, status)
+	require.NoDirExists(t, filepath.Join(d.root, "vault"))
+
+	status, _ = d.do(t, http.MethodPost, prefix+"chmod", map[string]any{
+		"root":  "/",
+		"files": []map[string]string{{"file": "locked", "mode": "700"}},
+	})
+	require.Equal(t, http.StatusForbidden, status)
+	st, err := os.Stat(filepath.Join(d.root, "locked"))
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o755), st.Mode().Perm())
+
+	status, _ = d.do(t, http.MethodPut, prefix+"rename", map[string]any{
+		"root":  "/",
+		"files": []map[string]string{{"from": "locked", "to": "unlocked"}},
+	})
+	require.Equal(t, http.StatusForbidden, status)
+	require.DirExists(t, filepath.Join(d.root, "locked"))
+
+	status, _ = d.do(t, http.MethodPut, prefix+"rename", map[string]any{
+		"root":  "/",
+		"files": []map[string]string{{"from": "plain", "to": "vault"}},
+	})
+	require.Equal(t, http.StatusForbidden, status)
+	require.DirExists(t, filepath.Join(d.root, "plain"))
 }
 
 func TestChmodRefusesDenylistedFile(t *testing.T) {

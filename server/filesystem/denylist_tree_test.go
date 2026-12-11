@@ -4,10 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mythicalltd/featherwings/internal/ufs"
 )
@@ -82,6 +85,52 @@ func TestFilesystem_IsIgnoredTreeDestination(t *testing.T) {
 	}
 	if err := fs.IsIgnoredTree("fine", "plugins"); err != nil {
 		t.Errorf("expected moving fine/ onto plugins/ to be allowed, got %v", err)
+	}
+}
+
+// A denylist entry for a directory applies to the directory itself, also when
+// it is empty, both where it is and where a directory would be moved to.
+func TestFilesystem_IsIgnoredTreeDirectoryEntries(t *testing.T) {
+	fs, root := newDenylistFs(t, "/vault/")
+	for _, d := range []string{"vault", "plain/empty", "plain/sub"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeAll(t, root, "file", []byte("x"))
+
+	for _, c := range [][2]string{{"vault", "v2"}, {"plain/sub", "vault"}} {
+		if err := fs.IsIgnoredTree(c[0], c[1]); !IsErrorCode(err, ErrCodeDenylistFile) {
+			t.Errorf("IsIgnoredTree(%q, %q) = %v, want a denylist error", c[0], c[1], err)
+		}
+	}
+	if err := fs.IsIgnoredTree("plain", "plain2"); err != nil {
+		t.Errorf("IsIgnoredTree(plain, plain2) = %v, want nil", err)
+	}
+	if err := fs.IsIgnoredEntry("vault"); !IsErrorCode(err, ErrCodeDenylistFile) {
+		t.Errorf("IsIgnoredEntry(vault) = %v, want a denylist error", err)
+	}
+	if err := fs.IsIgnoredEntry("file"); err != nil {
+		t.Errorf("IsIgnoredEntry(file) = %v, want nil", err)
+	}
+	if err := fs.checkNoDenylisted("vault"); !IsErrorCode(err, ErrCodeDenylistFile) {
+		t.Errorf("checkNoDenylisted(vault) = %v, want a denylist error", err)
+	}
+}
+
+// The name a moved tree is parked under stays within the name length limit.
+func TestRestoredNameStaysWithinNameLimit(t *testing.T) {
+	long := "/dir/" + strings.Repeat("é", 200)
+	got := restoredName(long, "0123456789abcdef")
+	base := path.Base(got)
+	if len(base) > maxNameBytes {
+		t.Errorf("restored name is %d bytes long, want at most %d", len(base), maxNameBytes)
+	}
+	if !utf8.ValidString(base) || !strings.HasSuffix(base, ".restored-0123456789abcdef") || path.Dir(got) != "/dir" {
+		t.Errorf("unexpected restored name %q", got)
+	}
+	if got := restoredName("/a/staging", "x"); got != "/a/staging.restored-x" {
+		t.Errorf("unexpected restored name %q", got)
 	}
 }
 

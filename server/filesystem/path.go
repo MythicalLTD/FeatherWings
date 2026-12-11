@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"emperror.dev/errors"
 	"github.com/apex/log"
@@ -78,18 +79,34 @@ func (fs *Filesystem) checkTree(dir, a, b string) error {
 		}
 		return err
 	}
-	return fs.unixFS.WalkDirat(dirfd, name, func(_ int, _, relative string, _ ufs.DirEntry, err error) error {
+	return fs.unixFS.WalkDirat(dirfd, name, func(_ int, _, relative string, d ufs.DirEntry, err error) error {
 		if err != nil {
 			if errors.Is(err, ufs.ErrNotExist) {
 				return nil
 			}
 			return err
 		}
-		if relative == "." {
-			return nil
+		pa, pb := path.Join(a, relative), path.Join(b, relative)
+		// A directory is matched with a trailing slash, so that a denylist
+		// entry for a directory ("config/") applies to it, also when it is empty.
+		if d != nil && d.IsDir() {
+			pa, pb = pa+"/", pb+"/"
 		}
-		return fs.IsIgnored(path.Join(a, relative), path.Join(b, relative))
+		return fs.IsIgnored(pa, pb)
 	})
+}
+
+// IsIgnoredEntry is IsIgnored for a path that may be a directory: a directory is
+// also checked in its directory form, which is what a denylist entry such as
+// "config/" matches.
+func (fs *Filesystem) IsIgnoredEntry(p string) error {
+	if err := fs.IsIgnored(p); err != nil {
+		return err
+	}
+	if st, err := fs.unixFS.Lstat(p); err == nil && st.IsDir() {
+		return fs.IsIgnored(strings.TrimRight(p, "/") + "/")
+	}
+	return nil
 }
 
 // checkNoDenylisted returns a denylist error if p, or anything inside it when
@@ -165,7 +182,22 @@ func (fs *Filesystem) undoRename(to, from string) error {
 	for i := 0; i < maxRestoreAttempts && errors.Is(err, os.ErrExist); i++ {
 		b := make([]byte, 8)
 		_, _ = rand.Read(b)
-		err = fs.Rename(to, from+".restored-"+hex.EncodeToString(b))
+		err = fs.Rename(to, restoredName(from, hex.EncodeToString(b)))
 	}
 	return err
+}
+
+// maxNameBytes is the longest name most filesystems accept for one path element.
+const maxNameBytes = 255
+
+// restoredName returns "<from>.restored-<suffix>" with the name of from cut
+// short where needed, so that the result is a name the filesystem accepts.
+func restoredName(from, suffix string) string {
+	tail := ".restored-" + suffix
+	dir, base := path.Split(from)
+	for len(base)+len(tail) > maxNameBytes {
+		_, size := utf8.DecodeLastRuneInString(base)
+		base = base[:len(base)-size]
+	}
+	return dir + base + tail
 }
