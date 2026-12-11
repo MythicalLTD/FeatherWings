@@ -125,6 +125,15 @@ func writeFakeBinary(t *testing.T, script string) (bin string, fake string) {
 	return bin, fake
 }
 
+// resolvedRoot returns the server directory with symlinks resolved, which is
+// the path the filesystem reports (for example /private/var instead of /var on macOS).
+func (e *snapshotTestEnv) resolvedRoot() string {
+	if resolved, err := filepath.EvalSymlinks(e.root); err == nil {
+		return resolved
+	}
+	return e.root
+}
+
 // newSnapshotTestEnv configures Wings with the fake binary for both adapters
 // and creates a server directory with a denylisted file.
 func newSnapshotTestEnv(t *testing.T, script string) *snapshotTestEnv {
@@ -215,15 +224,14 @@ func TestResticGenerateTagsExcludesAndReportsSnapshot(t *testing.T) {
 	require.Contains(t, env, "RESTIC_REPOSITORY=/srv/restic-repo")
 
 	cwd := strings.TrimSpace(e.read(t, "cwd"))
-	resolvedRoot, _ := filepath.EvalSymlinks(e.root)
-	require.Equal(t, resolvedRoot, cwd, "restic runs inside the server root")
+	require.Equal(t, e.resolvedRoot(), cwd, "restic runs inside the server root")
 
 	lines := strings.Split(strings.TrimSpace(e.read(t, "exclude.txt")), "\n")
 	sort.Strings(lines)
 	require.Equal(t, []string{
-		escapeGlob(e.root) + "/cache",
-		escapeGlob(e.root) + "/logs/a.log",
-		escapeGlob(e.root) + "/plugins/secret.yml",
+		escapeGlob(e.resolvedRoot()) + "/cache",
+		escapeGlob(e.resolvedRoot()) + "/logs/a.log",
+		escapeGlob(e.resolvedRoot()) + "/plugins/secret.yml",
 	}, lines)
 }
 
@@ -404,7 +412,7 @@ func TestKopiaGenerateConnectsSetsPolicyAndReportsSnapshot(t *testing.T) {
 	args := e.read(t, "args.log")
 	require.Contains(t, args, "repository connect filesystem --path=/srv/kopia-repo")
 	require.Contains(t, args, "repository create filesystem --path=/srv/kopia-repo")
-	require.Contains(t, args, "snapshot create "+e.root+" --json --tags=server:"+snapTestServer+" --tags=backup:"+snapTestBackup)
+	require.Contains(t, args, "snapshot create "+e.resolvedRoot()+" --json --tags=server:"+snapTestServer+" --tags=backup:"+snapTestBackup)
 	require.Contains(t, args, "--pin=featherpanel", "snapshots are pinned when no retention is configured")
 	require.Contains(t, args, "--config-file="+filepath.Join(config.Get().System.RootDirectory, "kopia", "repository.config"))
 	require.NotContains(t, args, snapTestSecret)
@@ -412,8 +420,8 @@ func TestKopiaGenerateConnectsSetsPolicyAndReportsSnapshot(t *testing.T) {
 
 	policy := strings.Split(strings.TrimSpace(e.read(t, "policy.log")), "\n")
 	require.Len(t, policy, 2)
-	require.Equal(t, e.root+" --clear-ignore", policy[0])
-	require.Equal(t, e.root+" --add-ignore=/cache/ --add-ignore=/logs/a.log --add-ignore=/plugins/secret.yml", policy[1])
+	require.Equal(t, e.resolvedRoot()+" --clear-ignore", policy[0])
+	require.Equal(t, e.resolvedRoot()+" --add-ignore=/cache/ --add-ignore=/logs/a.log --add-ignore=/plugins/secret.yml", policy[1])
 }
 
 func TestKopiaGenerateIsInterruptedOnCancel(t *testing.T) {

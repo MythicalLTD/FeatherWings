@@ -106,3 +106,51 @@ func TestDecompressFileSkipsUserIgnoredEntries(t *testing.T) {
 	_, err = os.Stat(filepath.Join(root, "dest/folder/secrets/key.pem"))
 	require.True(t, os.IsNotExist(err), "ignored entry must not be extracted")
 }
+
+// TestStreamDirectoryFromSymlinkedRoot covers a server root that is reached
+// through a symlink (like /var -> /private/var on macOS) and reads entries of a
+// subdirectory, which must still be found and filtered.
+func TestStreamDirectoryFromSymlinkedRoot(t *testing.T) {
+	NewFs()
+	base := t.TempDir()
+	realRoot := filepath.Join(base, "real")
+	linkRoot := filepath.Join(base, "link")
+	require.NoError(t, os.MkdirAll(realRoot, 0o755))
+	require.NoError(t, os.Symlink(realRoot, linkRoot))
+	fs, err := New(linkRoot, 0, nil)
+	require.NoError(t, err)
+	fs.isTest = true
+	for name, content := range map[string]string{
+		"folder/keep.txt":        "keep",
+		"folder/.env":            "A=1",
+		"folder/secrets/key.pem": "k",
+		"folder/sub/ok.txt":      "ok",
+	} {
+		p := filepath.Join(realRoot, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
+		require.NoError(t, os.WriteFile(p, []byte(content), 0o644))
+	}
+
+	collect := func(ctx context.Context, dir string) []string {
+		var buf bytes.Buffer
+		require.NoError(t, fs.StreamDirectory(ctx, dir, DirectoryArchiveTar, &buf))
+		keys := make([]string, 0)
+		for k := range archiveNames(t, DirectoryArchiveTar, buf.Bytes()) {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		return keys
+	}
+
+	require.Equal(t, []string{".env", "keep.txt", "secrets/", "secrets/key.pem", "sub/", "sub/ok.txt"}, func() []string {
+		keys := collect(context.Background(), "/folder")
+		return keys
+	}())
+
+	ctx := WithUserIgnore(context.Background(), CompileUserIgnore([]string{"*.env", "/folder/secrets/**"}))
+	require.Equal(t, []string{"keep.txt", "sub/", "sub/ok.txt"}, collect(ctx, "/folder"))
+
+	largest, err := fs.LargestDirectories(context.Background(), "folder", 1000)
+	require.NoError(t, err)
+	require.Len(t, largest, 2)
+}
