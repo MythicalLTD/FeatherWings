@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -17,11 +18,14 @@ import (
 
 // stateReportEnvironment is a container whose state the test sets by hand. Like
 // the Docker environment it publishes a state change event for every change.
+// When hook is set, it is called with the new state before the event is
+// published, as the Docker environment does.
 type stateReportEnvironment struct {
 	environment.ProcessEnvironment
 	mu    sync.Mutex
 	state string
 	bus   *events.Bus
+	hook  func(state string)
 }
 
 func (e *stateReportEnvironment) State() string {
@@ -40,7 +44,28 @@ func (e *stateReportEnvironment) SetState(state string) {
 	e.state = state
 	e.mu.Unlock()
 	if changed {
+		if e.hook != nil {
+			e.hook(state)
+		}
 		e.bus.Publish(environment.StateChangeEvent, state)
+	}
+}
+
+// useStateChangeHook makes the environment record its state changes directly,
+// as the Docker environment does in production.
+func useStateChangeHook(s *Server, env *stateReportEnvironment) {
+	env.hook = s.recordStateChange
+	s.stateReports.recordedByHook.Store(true)
+}
+
+func waitUntil(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting until %s", what)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -160,14 +185,13 @@ func TestStopIsReportedInOrder(t *testing.T) {
 			t.Fatal("the stopping report was not sent")
 		}
 		env.SetState(environment.ProcessOfflineState)
-		// Give the event listener time to pick the offline event up while the
-		// stopping report is still in flight.
-		time.Sleep(20 * time.Millisecond)
+		// Release the stopping report only once the offline event is queued
+		// behind it.
+		waitUntil(t, "the offline event is queued", func() bool { return s.queuedStateReports() >= 1 })
 		close(client.release)
 
-		got := client.waitFor(t, 2)
-		time.Sleep(20 * time.Millisecond)
-		got = client.snapshot()
+		waitUntil(t, "all state reports are handled", s.stateReportsIdle)
+		got := client.snapshot()
 		if !equalChanges(got,
 			change(environment.ProcessRunningState, environment.ProcessStoppingState),
 			change(environment.ProcessStoppingState, environment.ProcessOfflineState),
@@ -191,7 +215,7 @@ func TestStateEventsAreReportedInOrder(t *testing.T) {
 		env.SetState(environment.ProcessOfflineState)
 
 		client.waitFor(t, 4)
-		time.Sleep(20 * time.Millisecond)
+		waitUntil(t, "all state reports are handled", s.stateReportsIdle)
 		got := client.snapshot()
 		if !equalChanges(got,
 			change(environment.ProcessOfflineState, environment.ProcessStartingState),
@@ -269,9 +293,12 @@ func TestReportPowerStateDoesNotDuplicateQueuedStop(t *testing.T) {
 				s.OnStateChange()
 			}()
 		}
-		time.Sleep(20 * time.Millisecond)
+		// Release the stopping report only once the offline event and all the
+		// ReportPowerState and OnStateChange calls are queued behind it.
+		waitUntil(t, "the offline event and the calls are queued", func() bool { return s.queuedStateReports() >= 9 })
 		close(client.release)
 		wg.Wait()
+		waitUntil(t, "all state reports are handled", s.stateReportsIdle)
 
 		got := client.snapshot()
 		offlineTransitions := 0
@@ -314,5 +341,109 @@ func TestStateReportReturnsWhenServerDestroyed(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("state report did not return after the server was destroyed")
+	}
+}
+
+// With the Docker environment, state changes are recorded as they are made. A
+// periodic sync that runs after a stop was made, while an earlier report is
+// still on its way to the Panel, is queued after the stop and does not report
+// the stop ahead of it.
+func TestSyncAfterRecordedStopKeepsOrder(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		client := &stateReportClient{entered: make(chan struct{}), release: make(chan struct{})}
+		s, env := newStateReportServer(t, client, environment.ProcessRunningState)
+		useStateChangeHook(s, env)
+		s.StartEventListeners()
+
+		env.SetState(environment.ProcessStartingState)
+		select {
+		case <-client.entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the starting report was not sent")
+		}
+		env.SetState(environment.ProcessRunningState)
+		env.SetState(environment.ProcessStoppingState)
+		env.SetState(environment.ProcessOfflineState)
+
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := s.ReportPowerState(context.Background()); err != nil {
+				t.Errorf("ReportPowerState: %v", err)
+			}
+		}()
+		waitUntil(t, "every change and the sync are queued", func() bool { return s.queuedStateReports() >= 4 })
+		close(client.release)
+		wg.Wait()
+		waitUntil(t, "all state reports are handled", s.stateReportsIdle)
+
+		got := client.snapshot()
+		if !equalChanges(got,
+			change(environment.ProcessRunningState, environment.ProcessStartingState),
+			change(environment.ProcessStartingState, environment.ProcessRunningState),
+			change(environment.ProcessRunningState, environment.ProcessStoppingState),
+			change(environment.ProcessStoppingState, environment.ProcessOfflineState),
+			change(environment.ProcessOfflineState, environment.ProcessOfflineState),
+		) {
+			t.Fatalf("reported as %v", formatChanges(got))
+		}
+	}
+}
+
+// The time a server entered a state is noted when the state changes, not when
+// the change is reported to the Panel, so a slow earlier report does not make a
+// new stopping state look old to reconciliation.
+func TestStateEnteredTimeDoesNotWaitForPanel(t *testing.T) {
+	client := &stateReportClient{entered: make(chan struct{}), release: make(chan struct{})}
+	s, env := newStateReportServer(t, client, environment.ProcessRunningState)
+	useStateChangeHook(s, env)
+	s.StartEventListeners()
+
+	env.SetState(environment.ProcessStartingState)
+	select {
+	case <-client.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the starting report was not sent")
+	}
+	before := time.Now()
+	env.SetState(environment.ProcessStoppingState)
+	entered := s.stateEnteredAt()
+	close(client.release)
+	if entered.Before(before) {
+		t.Fatalf("stopping was noted at %v, before it began at %v", entered, before)
+	}
+}
+
+// ReportPowerState returns when its context ends while earlier reports are
+// still being sent, and the abandoned sync is not sent later.
+func TestReportPowerStateReturnsWhenContextEnds(t *testing.T) {
+	client := &stateReportClient{entered: make(chan struct{}), release: make(chan struct{})}
+	s, env := newStateReportServer(t, client, environment.ProcessRunningState)
+	useStateChangeHook(s, env)
+
+	env.SetState(environment.ProcessStartingState)
+	select {
+	case <-client.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the starting report was not sent")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.ReportPowerState(ctx) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected deadline exceeded, got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ReportPowerState did not return after its context ended")
+	}
+	close(client.release)
+	waitUntil(t, "all state reports are handled", s.stateReportsIdle)
+	if got := client.snapshot(); len(got) != 1 {
+		t.Fatalf("abandoned sync was sent: %v", formatChanges(got))
 	}
 }

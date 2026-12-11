@@ -113,8 +113,10 @@ func (s *Server) StartEventListeners() {
 						limit.Reset()
 						s.Throttler().Reset()
 					}
-					if st, ok := e.Data.(string); ok {
-						s.enqueueStateReport(&stateReportRequest{kind: stateReportEvent, state: st})
+					// Environments that record their state changes directly have
+					// already queued this one.
+					if st, ok := e.Data.(string); ok && !s.stateReports.recordedByHook.Load() {
+						s.recordStateChange(st)
 					}
 					continue
 				}
