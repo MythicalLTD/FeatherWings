@@ -123,5 +123,7 @@ func TestRuleAbsent(t *testing.T) {
 	assert.True(t, ruleAbsent([]byte("Error: Cannot find specified qdisc on specified device.")))
 	assert.True(t, ruleAbsent([]byte("RTNETLINK answers: No such file or directory")))
 	assert.False(t, ruleAbsent([]byte("RTNETLINK answers: Operation not permitted")))
+	assert.False(t, ruleAbsent([]byte("nsenter: cannot open /var/run/docker/netns/abc: No such file or directory")))
+	assert.False(t, ruleAbsent([]byte("nsenter: reassociate to namespace 'ns/net' failed: No such file or directory")))
 	assert.False(t, ruleAbsent(nil))
 }

@@ -99,8 +99,13 @@ var absentRuleMessages = []string{
 }
 
 // ruleAbsent reports whether tc's output says that the rule to delete is not there.
+// An error from nsenter itself, such as a namespace that cannot be opened, never
+// counts, even when its message reads the same.
 func ruleAbsent(out []byte) bool {
 	msg := strings.ToLower(string(out))
+	if strings.Contains(msg, "nsenter:") {
+		return false
+	}
 	for _, m := range absentRuleMessages {
 		if strings.Contains(msg, m) {
 			return true
