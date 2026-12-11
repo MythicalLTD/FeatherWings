@@ -17,6 +17,7 @@ import (
 
 	environmentDocker "github.com/mythicalltd/featherwings/environment/docker"
 	"github.com/mythicalltd/featherwings/firewall"
+	"github.com/mythicalltd/featherwings/internal/bandwidth"
 	"github.com/mythicalltd/featherwings/router/downloader"
 	"github.com/mythicalltd/featherwings/router/middleware"
 	"github.com/mythicalltd/featherwings/router/tokens"
@@ -544,6 +545,10 @@ func deleteServer(c *gin.Context) {
 	if err != nil && !os.IsNotExist(err) {
 		log.WithFields(log.Fields{"server_id": ID, "error": err}).Warn("failed to remove server install log during deletion process")
 	}
+
+	// Drop the in-memory network counters; stored days expire on their own and the
+	// panel keeps its own copy.
+	bandwidth.Default().Forget(ID)
 
 	// Remove all firewall rules for this server
 	{

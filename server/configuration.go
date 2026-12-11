@@ -6,6 +6,7 @@ import (
 
 	"github.com/mythicalltd/featherwings/config"
 	"github.com/mythicalltd/featherwings/environment"
+	"github.com/mythicalltd/featherwings/internal/bandwidth"
 	"github.com/mythicalltd/featherwings/server/filesystem"
 )
 
@@ -120,6 +121,11 @@ type configurationData struct {
 	// AutoStart mirrors the panel setting "Start after node reconnect". It is nil when the
 	// panel does not send it (older panels), which keeps the previous restore on boot behavior.
 	AutoStart *AutoStartConfiguration `json:"auto_start,omitempty"`
+
+	// Bandwidth holds the speed limit and transfer quota for this server. It is nil
+	// when the panel does not send it (older panels): traffic is still counted, but
+	// nothing is limited.
+	Bandwidth *bandwidth.Config `json:"bandwidth,omitempty"`
 }
 
 // AutoStartConfiguration is the per server auto start block sent by the panel.
@@ -138,6 +144,17 @@ func (c *Configuration) ShouldRestoreOnBoot() bool {
 		return true
 	}
 	return c.AutoStart.Enabled && !c.AutoStart.ManuallyStopped
+}
+
+// BandwidthConfig returns the normalized bandwidth configuration, and false when
+// the panel did not send one.
+func (c *Configuration) BandwidthConfig() (bandwidth.Config, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.Bandwidth == nil {
+		return bandwidth.Config{}, false
+	}
+	return c.Bandwidth.Normalized(), true
 }
 
 func (s *Server) Config() *Configuration {

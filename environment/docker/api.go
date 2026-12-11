@@ -121,3 +121,23 @@ func parseErrorFromResponse(res *http.Response, body []byte) error {
 
 	return errors.Wrap(errors.New(emsg), "Error response from daemon")
 }
+
+// NetworkNamespacePath returns the path of the running container's network
+// namespace, for tools that act inside it. Containers that share the host network
+// return an error, so that nothing is ever applied to the host's interfaces.
+func (e *Environment) NetworkNamespacePath(ctx context.Context) (string, error) {
+	ins, err := e.ContainerInspect(ctx)
+	if err != nil {
+		return "", errors.Wrap(err, "environment: could not inspect container")
+	}
+	if ins.State == nil || !ins.State.Running {
+		return "", errors.New("environment: container is not running")
+	}
+	if ins.HostConfig != nil && (ins.HostConfig.NetworkMode.IsHost() || ins.HostConfig.NetworkMode.IsNone() || ins.HostConfig.NetworkMode.IsContainer()) {
+		return "", errors.New("environment: container does not have its own network namespace")
+	}
+	if ins.NetworkSettings == nil || ins.NetworkSettings.SandboxKey == "" {
+		return "", errors.New("environment: container has no network namespace path")
+	}
+	return ins.NetworkSettings.SandboxKey, nil
+}

@@ -227,6 +227,12 @@ func (s *Server) onBeforeStart() error {
 		return ErrSuspended
 	}
 
+	// Disallow start when the transfer quota is used up and the panel asks for the
+	// server to stay stopped until the next period.
+	if err := s.checkBandwidthBeforeStart(); err != nil {
+		return err
+	}
+
 	// If a server has unlimited disk space, we don't care enough to block the startup to check remaining.
 	// However, we should trigger a size anyway, as it'd be good to kick it off for other processes.
 	if config.Get().System.Quotas.Enabled {

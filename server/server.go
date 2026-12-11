@@ -54,6 +54,7 @@ type Server struct {
 	crasher CrashHandler
 
 	resources   ResourceUsage
+	bw          bandwidthLimiter
 	Environment environment.ProcessEnvironment `json:"-"`
 
 	fs *filesystem.Filesystem
@@ -464,6 +465,7 @@ func (s *Server) OnStateChange() {
 	// views in the Panel correctly display 0.
 	if st == environment.ProcessOfflineState || st == environment.ProcessErrorState {
 		s.resources.Reset()
+		s.resetBandwidthLimiter()
 		s.Events().Publish(StatsEvent, s.Proc())
 	}
 

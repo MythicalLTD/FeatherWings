@@ -98,6 +98,9 @@ func (s *Server) StartEventListeners() {
 		for {
 			select {
 			case v := <-c:
+				// Count traffic here, in the order the readings came; the handlers
+				// below run in their own goroutines.
+				s.observeBandwidthEvent(v)
 				go func(v []byte, limit *diskSpaceLimiter) {
 					var e events.Event
 					if err := events.DecodeTo(v, &e); err != nil {

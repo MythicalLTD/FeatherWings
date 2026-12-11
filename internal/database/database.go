@@ -49,10 +49,17 @@ func Initialize() error {
 		&models.Activity{},
 		&models.Module{},
 		&models.FirewallRule{},
+		&models.BandwidthDaily{},
+		&models.BandwidthState{},
 	); err != nil {
 		return errors.WithStack(err)
 	}
 	return nil
+}
+
+// IsInitialized reports whether Initialize has opened the database.
+func IsInitialized() bool {
+	return db != nil
 }
 
 // Instance returns the gorm database instance that was configured when the application was

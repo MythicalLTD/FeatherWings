@@ -10,6 +10,9 @@ var (
 	ErrServerIsInstalling   = errors.New("server is currently installing")
 	ErrServerIsTransferring = errors.New("server is currently being transferred")
 	ErrServerIsRestoring    = errors.New("server is currently being restored")
+	// ErrBandwidthQuotaExceeded is returned when a server whose transfer quota is
+	// used up is started and the quota action is to keep it stopped.
+	ErrBandwidthQuotaExceeded = errors.New("server has used its network transfer quota for this period")
 	// ErrLifecycleBusy is returned when an installation, transfer or restore is
 	// requested while one of them is already running for the server.
 	ErrLifecycleBusy = errors.New("another installation, transfer or restore is already in progress for this server")

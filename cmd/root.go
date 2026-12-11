@@ -36,6 +36,7 @@ import (
 	"github.com/mythicalltd/featherwings/fastdl"
 	"github.com/mythicalltd/featherwings/firewall"
 	"github.com/mythicalltd/featherwings/firewall/allocfw"
+	"github.com/mythicalltd/featherwings/internal/bandwidth"
 	"github.com/mythicalltd/featherwings/internal/cron"
 	"github.com/mythicalltd/featherwings/internal/database"
 	"github.com/mythicalltd/featherwings/internal/network"
@@ -205,6 +206,9 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 		log.WithField("error", err).Fatal("failed to initialize database")
 		return
 	}
+
+	// Keep the daily network traffic of each server, saved every 30 seconds.
+	go bandwidth.Default().Run(cmd.Context())
 
 	// if quotas are enabled ensure they are added and enabled.
 	if runtime.GOOS == "linux" && config.Get().System.Quotas.Enabled {
@@ -570,6 +574,9 @@ func shutdownOnSignal(signals <-chan os.Signal, manager *server.Manager, srv *ht
 	log.WithField("signal", sig.String()).Info("received signal, shutting down")
 	if err := manager.PersistStates(); err != nil {
 		log.WithField("error", err).Warn("failed to persist server states to disk")
+	}
+	if err := bandwidth.Default().Flush(); err != nil {
+		log.WithField("error", err).Warn("failed to save network traffic counters")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

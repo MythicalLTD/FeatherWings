@@ -47,18 +47,7 @@ func (e *Environment) pollResources(ctx context.Context) error {
 	e.log().Info("starting resource polling for container")
 	defer e.log().Debug("stopped resource polling for container")
 
-	// Seed uptime once; subsequent samples advance it from PreRead/Read deltas.
-	// Bound the inspect so a hung Docker API cannot block stats forever.
 	var uptime int64
-	uctx, ucancel := context.WithTimeout(ctx, DefaultDockerOpTimeout)
-	u, uerr := e.Uptime(uctx)
-	ucancel()
-	if uerr != nil {
-		e.log().WithField("error", uerr).Warn("failed to calculate container uptime")
-	} else {
-		uptime = u
-	}
-
 	backoff := time.Second
 	for {
 		if err := ctx.Err(); err != nil {
@@ -67,6 +56,19 @@ func (e *Environment) pollResources(ctx context.Context) error {
 		if e.isStatsInactive() {
 			return nil
 		}
+
+		// Seed uptime from the container's start time on every (re)connect;
+		// samples advance it from PreRead/Read deltas, which leave out the time
+		// between two streams. Bound the inspect so a hung Docker API cannot
+		// block stats forever. When it fails the uptime is unknown (0) for this
+		// stream rather than a value that misses the time since the last one.
+		uctx, ucancel := context.WithTimeout(ctx, DefaultDockerOpTimeout)
+		u, uerr := e.Uptime(uctx)
+		ucancel()
+		if uerr != nil {
+			e.log().WithField("error", uerr).Warn("failed to calculate container uptime")
+		}
+		uptime = seedUptime(u, uerr)
 
 		err := e.streamResources(ctx, &uptime)
 		// Only stop polling when the attach-owned parent context is done.
@@ -238,9 +240,7 @@ func (e *Environment) streamResources(ctx context.Context, uptime *int64) error 
 				return nil
 			}
 
-			if !v.PreRead.IsZero() {
-				*uptime = *uptime + v.Read.Sub(v.PreRead).Milliseconds()
-			}
+			*uptime = advanceUptime(*uptime, v.PreRead, v.Read)
 
 			st := environment.Stats{
 				Uptime:      *uptime,
@@ -306,4 +306,22 @@ func calculateDockerAbsoluteCpu(stats container.StatsResponse) float64 {
 	cpuDelta := float64(current - previous)
 	timeDelta := float64(stats.Read.Sub(stats.PreRead).Nanoseconds())
 	return math.Round((cpuDelta/timeDelta)*100*1000) / 1000
+}
+
+// seedUptime is the uptime a stats stream starts from: the container's uptime,
+// or unknown (0) when it could not be read, never the last stream's value.
+func seedUptime(u int64, err error) int64 {
+	if err != nil {
+		return 0
+	}
+	return u
+}
+
+// advanceUptime moves a known uptime on by the time between two stats readings.
+// An unknown uptime (0) stays unknown instead of counting up from zero.
+func advanceUptime(uptime int64, preRead, read time.Time) int64 {
+	if preRead.IsZero() || uptime <= 0 {
+		return uptime
+	}
+	return uptime + read.Sub(preRead).Milliseconds()
 }
