@@ -15,8 +15,9 @@ const linkOutput = `1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state 
 `
 
 type fakeRunner struct {
-	calls []string
-	fail  map[string]bool
+	calls  []string
+	fail   map[string]bool
+	qdiscs string // output of tc qdisc show
 }
 
 func (f *fakeRunner) run(_ context.Context, name string, args ...string) ([]byte, error) {
@@ -24,6 +25,9 @@ func (f *fakeRunner) run(_ context.Context, name string, args ...string) ([]byte
 	f.calls = append(f.calls, line)
 	if strings.Contains(line, " ip -o link show") {
 		return []byte(linkOutput), nil
+	}
+	if strings.Contains(line, " tc qdisc show ") && !f.fail["tc qdisc show"] {
+		return []byte(f.qdiscs), nil
 	}
 	for k := range f.fail {
 		if strings.Contains(line, k) {
@@ -126,4 +130,36 @@ func TestRuleAbsent(t *testing.T) {
 	assert.False(t, ruleAbsent([]byte("nsenter: cannot open /var/run/docker/netns/abc: No such file or directory")))
 	assert.False(t, ruleAbsent([]byte("nsenter: reassociate to namespace 'ns/net' failed: No such file or directory")))
 	assert.False(t, ruleAbsent(nil))
+}
+
+func TestShaperLimited(t *testing.T) {
+	cases := map[string]struct {
+		qdiscs string
+		want   bool
+	}{
+		"docker default": {"qdisc noqueue 0: root refcnt 2 \n", false},
+		"egress limit":   {"qdisc tbf 8001: root refcnt 2 rate 50Mbit burst 312500b lat 50.0ms \n", true},
+		"ingress limit": {"qdisc noqueue 0: root refcnt 2 \n" +
+			"qdisc ingress ffff: parent ffff:fff1 ---------------- \n", true},
+		"tbf below another root": {"qdisc htb 1: root refcnt 2 r2q 10 default 0\n" +
+			"qdisc tbf 10: parent 1:1 rate 1Mbit burst 32Kb lat 50.0ms\n", false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeRunner{qdiscs: tc.qdiscs}
+			got, err := newTestShaper(f).Limited(context.Background(), "/var/run/docker/netns/abc")
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+			for _, c := range f.calls {
+				assert.NotContains(t, c, " replace ", "Limited must only read")
+				assert.NotContains(t, c, " del ", "Limited must only read")
+			}
+		})
+	}
+}
+
+func TestShaperLimitedReportsReadErrors(t *testing.T) {
+	f := &fakeRunner{fail: map[string]bool{"tc qdisc show": true}}
+	_, err := newTestShaper(f).Limited(context.Background(), "/var/run/docker/netns/abc")
+	require.Error(t, err)
 }

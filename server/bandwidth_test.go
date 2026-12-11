@@ -1,9 +1,12 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 
+	"github.com/mythicalltd/featherwings/environment"
+	"github.com/mythicalltd/featherwings/internal/bandwidth"
 	"github.com/mythicalltd/featherwings/remote"
 )
 
@@ -64,5 +67,82 @@ func TestStartWithoutStopQuotaClearsTheGuard(t *testing.T) {
 	defer s.bw.mu.Unlock()
 	if s.bw.stopPeriod != "" {
 		t.Fatalf("stop guard still set: %q", s.bw.stopPeriod)
+	}
+}
+
+// limiterEnvironment is a running container with its own network namespace.
+type limiterEnvironment struct {
+	environment.ProcessEnvironment
+}
+
+func (limiterEnvironment) State() string { return environment.ProcessRunningState }
+
+func (limiterEnvironment) NetworkNamespacePath(context.Context) (string, error) {
+	return "/var/run/docker/netns/test", nil
+}
+
+// fakeLimiter stands in for tc: limited says whether the container carries a
+// limit, and every Apply is recorded.
+type fakeLimiter struct {
+	limited bool
+	probes  int
+	applied []bandwidth.Rates
+}
+
+func (f *fakeLimiter) Supported() error { return nil }
+
+func (f *fakeLimiter) Apply(_ context.Context, _ string, r bandwidth.Rates) error {
+	f.applied = append(f.applied, r)
+	f.limited = !r.None()
+	return nil
+}
+
+func (f *fakeLimiter) Limited(context.Context, string) (bool, error) {
+	f.probes++
+	return f.limited, nil
+}
+
+func useFakeLimiter(t *testing.T, f *fakeLimiter) {
+	t.Helper()
+	prev := bandwidthShaper
+	bandwidthShaper = f
+	t.Cleanup(func() { bandwidthShaper = prev })
+}
+
+// Wings restarted while a limited container kept running, and the panel dropped
+// the bandwidth block meanwhile. The new Wings process never ran tc on that
+// container, yet it must still remove the limit that an earlier Wings left.
+func TestLimitLeftBeforeWingsRestartIsRemoved(t *testing.T) {
+	f := &fakeLimiter{limited: true}
+	useFakeLimiter(t, f)
+	s := newConfiguredServer(t)
+	s.Environment = limiterEnvironment{}
+
+	s.enforceBandwidth(false)
+
+	if len(f.applied) != 1 || !f.applied[0].None() {
+		t.Fatalf("leftover limit not removed, applied: %v", f.applied)
+	}
+	s.enforceBandwidth(false)
+	if len(f.applied) != 1 || f.probes != 1 {
+		t.Fatalf("container reconciled again: applied %v, probes %d", f.applied, f.probes)
+	}
+}
+
+// A container that never had a limit is checked once and never changed.
+func TestNeverLimitedContainerIsLeftAlone(t *testing.T) {
+	f := &fakeLimiter{}
+	useFakeLimiter(t, f)
+	s := newConfiguredServer(t)
+	s.Environment = limiterEnvironment{}
+
+	s.enforceBandwidth(false)
+	s.enforceBandwidth(false)
+
+	if len(f.applied) != 0 {
+		t.Fatalf("tc ran on a never-limited container: %v", f.applied)
+	}
+	if f.probes != 1 {
+		t.Fatalf("container checked %d times, want once", f.probes)
 	}
 }

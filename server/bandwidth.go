@@ -22,7 +22,14 @@ const (
 	bandwidthRetryInterval = 5 * time.Minute
 )
 
-var bandwidthShaper = bandwidth.NewShaper()
+// speedLimiter applies speed limits inside a container's network namespace.
+type speedLimiter interface {
+	Supported() error
+	Apply(ctx context.Context, nsPath string, rates bandwidth.Rates) error
+	Limited(ctx context.Context, nsPath string) (bool, error)
+}
+
+var bandwidthShaper speedLimiter = bandwidth.NewShaper()
 
 // networkNamespacer is implemented by environments whose containers have their
 // own network namespace (Docker).
@@ -40,6 +47,8 @@ type bandwidthLimiter struct {
 	gen         uint64          // bumped each time the container's namespace goes away
 	known       bool            // applied reflects the running container
 	touched     bool            // Wings ran tc on the running container
+	probed      bool            // the running container was checked for a limit left from before a Wings restart
+	probeAt     time.Time       // when that check last failed
 	applied     bandwidth.Rates // Mbit/s in place per direction, 0 for none
 	lastEval    time.Time
 	lastAttempt time.Time
@@ -128,6 +137,8 @@ func (s *Server) resetBandwidthLimiter() {
 	s.bw.gen++
 	s.bw.known = false
 	s.bw.touched = false
+	s.bw.probed = false
+	s.bw.probeAt = time.Time{}
 	s.bw.applied = bandwidth.Rates{}
 	s.bw.lastErr = ""
 	s.bw.mu.Unlock()
@@ -191,7 +202,7 @@ func (s *Server) enforceBandwidth(force bool) {
 		s.bw.mu.Lock()
 		touched := s.bw.touched
 		s.bw.mu.Unlock()
-		if !touched {
+		if !touched && !s.adoptLeftoverLimit(now) {
 			return
 		}
 	}
@@ -200,6 +211,61 @@ func (s *Server) enforceBandwidth(force bool) {
 		return
 	}
 	s.applyBandwidthRates(desired, force, now)
+}
+
+// adoptLeftoverLimit checks a running container once for a speed limit that
+// Wings put on it before Wings restarted, which the touched flag no longer
+// shows. When it finds one, Wings owns that limit again, so that a limit the
+// panel dropped while Wings was down is still removed. A container that never
+// had a limit is only read, never changed. It reports whether a limit was found.
+func (s *Server) adoptLeftoverLimit(now time.Time) bool {
+	if !s.IsRunning() {
+		return false
+	}
+	s.bw.mu.Lock()
+	if s.bw.probed || (!s.bw.probeAt.IsZero() && now.Sub(s.bw.probeAt) < bandwidthRetryInterval) {
+		s.bw.mu.Unlock()
+		return false
+	}
+	gen := s.bw.gen
+	s.bw.mu.Unlock()
+
+	ns, ok := s.Environment.(networkNamespacer)
+	if !ok || bandwidthShaper.Supported() != nil {
+		// No namespace or no tc on this host: Wings cannot have put a limit there.
+		s.bw.mu.Lock()
+		if s.bw.gen == gen {
+			s.bw.probed = true
+		}
+		s.bw.mu.Unlock()
+		return false
+	}
+
+	ctx, cancel := context.WithTimeout(s.Context(), 30*time.Second)
+	defer cancel()
+	path, err := ns.NetworkNamespacePath(ctx)
+	limited := false
+	if err == nil {
+		limited, err = bandwidthShaper.Limited(ctx, path)
+	}
+
+	s.bw.mu.Lock()
+	defer s.bw.mu.Unlock()
+	if s.bw.gen != gen {
+		return false
+	}
+	if err != nil {
+		if s.bw.probeAt.IsZero() {
+			s.Log().WithField("error", err).Warn("bandwidth: could not check the container for a speed limit")
+		}
+		s.bw.probeAt = now
+		return false
+	}
+	s.bw.probed, s.bw.probeAt = true, time.Time{}
+	if limited {
+		s.bw.touched, s.bw.known = true, false
+	}
+	return limited
 }
 
 // enforceQuotaStop stops a running server once per quota period when its quota

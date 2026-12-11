@@ -79,6 +79,55 @@ func (s *Shaper) Apply(ctx context.Context, nsPath string, rates Rates) error {
 	return nil
 }
 
+// Limited reports whether an interface in the network namespace at nsPath
+// carries a speed limit of the kind Apply sets: a root tbf qdisc or an ingress
+// qdisc. It only reads, so a container that was never limited is left as it is.
+func (s *Shaper) Limited(ctx context.Context, nsPath string) (bool, error) {
+	if err := s.Supported(); err != nil {
+		return false, err
+	}
+	if nsPath == "" {
+		return false, errors.New("bandwidth: the container has no network namespace")
+	}
+	out, err := s.run(ctx, "nsenter", "--net="+nsPath, "ip", "-o", "link", "show")
+	if err != nil {
+		return false, errors.Wrapf(err, "bandwidth: could not list container interfaces: %s", strings.TrimSpace(string(out)))
+	}
+	for _, iface := range parseInterfaces(out) {
+		out, err := s.run(ctx, "nsenter", "--net="+nsPath, "tc", "qdisc", "show", "dev", iface)
+		if err != nil {
+			return false, errors.Wrapf(err, "bandwidth: could not read the speed limit of %s: %s", iface, strings.TrimSpace(string(out)))
+		}
+		if hasLimitQdisc(out) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// hasLimitQdisc reads `tc qdisc show` output and reports whether it lists a
+// root tbf qdisc or an ingress qdisc, the two that Apply adds.
+func hasLimitQdisc(out []byte) bool {
+	sc := bufio.NewScanner(bytes.NewReader(out))
+	for sc.Scan() {
+		f := strings.Fields(sc.Text())
+		if len(f) < 2 || f[0] != "qdisc" {
+			continue
+		}
+		switch f[1] {
+		case "ingress":
+			return true
+		case "tbf":
+			for _, w := range f[2:] {
+				if w == "root" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // tcCommand is one tc invocation. mayFail marks deletes of rules that may not
 // exist, where an error that says the rule is not there is the wanted state.
 type tcCommand struct {
