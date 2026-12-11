@@ -17,6 +17,16 @@
 
 ### Fixed
 
+- Directory renames and SFTP deletes follow the file denylist by @nayskutzu (ported from pelican-dev/wings#268, with extra checks for the trash):
+  - Renaming a directory over HTTP or SFTP checks every entry inside it, where it is now and where it would end up, so a denylisted file can no longer be moved out of its protected path, and a file can no longer be put on a protected path by renaming its parent. Renames made by users are serialized, the moved tree is checked once more after the rename, and a rename that turns out to hold a denylisted file is undone (beside the source as `<name>.restored-<random>` if something was created there in the meantime). Renaming a file or folder onto a name that was taken after the check is refused by the kernel (renameat2 with `RENAME_NOREPLACE`) instead of replacing it.
+  - SFTP RMDIR, and REMOVE sent for a directory, leave denylisted files in place like the HTTP delete endpoint and answer "permission denied" when something was left behind.
+  - Moving a folder to the trash is refused when a denylisted file is inside it.
+  - Creating a folder and changing permissions over HTTP are refused for denylisted paths (ported from pterodactyl/wings v1.13.6).
+- Router and Panel client fixes ported from pelican-dev/wings#271 by @nayskutzu:
+  - Tokens that are not valid yet (`nbf`) are refused and reported as a JWT error on websockets; an upload token without a unique ID is refused; the websocket denylist check takes the payload lock; the websocket limiter creates one limiter per shared event bucket and tracks throttling per bucket.
+  - A remote download cancelled before it starts no longer runs, the cancel function is guarded by a lock, and a server with no downloads left is dropped from the download cache. A pull refused by the denylist is cancelled instead of staying tracked.
+  - The file search stops when the client disconnects and answers with one JSON document; a timeout or a cancelled request is answered with the intended 504 or 400; a Panel error without a response has status code 0 instead of panicking; custom Panel headers can no longer replace `Authorization`, `User-Agent`, `Accept` or `Content-Type` whatever their capitalisation.
+- The "configuration file not found" notice prints the default location from the configuration (pelican-dev/wings#265). `make rmdebug` starts dlv on 127.0.0.1 only. Docker images are cross-compiled on the build host instead of under QEMU and tag builds reuse the layers cached by main (pelican-dev/wings#263), CodeQL uses the v4 actions without persisted checkout credentials, the Push workflow only has read access and the release workflow validates the tag format before using it (pelican-dev/wings#275). by @nayskutzu
 - Server firewall rules are no longer added again on every sync or Wings restart by @nayskutzu: the check for an existing rule looked at `filter/DOCKER-USER` while rules are inserted into `raw/PREROUTING`, so it never found them. Insert, check and delete now build the same rule from one place.
 - Console output no longer stalls when a websocket client drains its buffer at the same moment an older message is dropped from a full buffer. Dropping the oldest message now never waits, so later console lines and disconnecting clients are not held up. by @nayskutzu
 

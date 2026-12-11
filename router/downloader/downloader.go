@@ -152,7 +152,8 @@ type Download struct {
 	req        DownloadRequest
 	server     *server.Server
 	progress   float64
-	cancelFunc *context.CancelFunc
+	cancelFunc context.CancelFunc
+	canceled   bool
 }
 
 // New starts a new tracked download which allows for cancellation later on by calling
@@ -202,7 +203,16 @@ func (dl *Download) MarshalJSON() ([]byte, error) {
 // completed the download will be removed from the cache.
 func (dl *Download) Execute() error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Hour*12)
-	dl.cancelFunc = &cancel
+	dl.mu.Lock()
+	if dl.canceled {
+		// Cancelled before it started, so there is nothing to run.
+		dl.mu.Unlock()
+		cancel()
+		instance.remove(dl.Identifier)
+		return context.Canceled
+	}
+	dl.cancelFunc = cancel
+	dl.mu.Unlock()
 	defer dl.Cancel()
 
 	// At this point we have verified the destination is not within the local network, so we can
@@ -335,8 +345,13 @@ func (dl *Download) Execute() error {
 // Cancel cancels a running download and frees up the associated resources. If a file is being
 // written a partial file will remain present on the disk.
 func (dl *Download) Cancel() {
-	if dl.cancelFunc != nil {
-		(*dl.cancelFunc)()
+	dl.mu.Lock()
+	dl.canceled = true
+	cancel := dl.cancelFunc
+	dl.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
 	}
 	instance.remove(dl.Identifier)
 }
@@ -421,7 +436,11 @@ func (d *Downloader) remove(dlID string) {
 				out = append(out, k)
 			}
 		}
-		d.serverCache[sID] = out
+		if len(out) == 0 {
+			delete(d.serverCache, sID)
+		} else {
+			d.serverCache[sID] = out
+		}
 	}
 }
 

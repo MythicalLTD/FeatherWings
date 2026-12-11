@@ -206,6 +206,13 @@ func (fs *Filesystem) MoveFilesToTrash(root string, files []string, limits Trash
 			return errors.New("cannot move the trash folder into itself")
 		}
 
+		// Moving a directory to the trash moves everything inside it, so nothing
+		// in it may be on the denylist.
+		if err := fs.checkNoDenylisted(source); err != nil {
+			rollbackMoves()
+			return err
+		}
+
 		st, err := fs.unixFS.Lstat(source)
 		if err != nil {
 			rollbackMoves()
