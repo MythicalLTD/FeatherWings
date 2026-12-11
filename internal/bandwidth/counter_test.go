@@ -11,37 +11,37 @@ func TestDeltaWithoutBaseline(t *testing.T) {
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 
 	// A container that just started is counted in full.
-	d, next := delta(baseline{}, Sample{Rx: 100, Tx: 50, Uptime: 30 * time.Second, At: now})
+	d, next := delta(baseline{}, Sample{Rx: 100, Tx: 50, Uptime: 30 * time.Second, At: now}, false)
 	assert.Equal(t, Counters{Rx: 100, Tx: 50}, d)
 	assert.True(t, next.ok)
 
 	// One that has run for a long time is not, so that old traffic is not booked today.
-	d, next = delta(baseline{}, Sample{Rx: 1 << 40, Tx: 1 << 30, Uptime: 72 * time.Hour, At: now})
+	d, next = delta(baseline{}, Sample{Rx: 1 << 40, Tx: 1 << 30, Uptime: 72 * time.Hour, At: now}, false)
 	assert.Equal(t, Counters{}, d)
 	assert.Equal(t, uint64(1<<40), next.rx)
 
 	// Unknown uptime is treated the same.
-	d, _ = delta(baseline{}, Sample{Rx: 10, Tx: 10, At: now})
+	d, _ = delta(baseline{}, Sample{Rx: 10, Tx: 10, At: now}, false)
 	assert.Equal(t, Counters{}, d)
 }
 
 func TestDeltaNormalAndRestart(t *testing.T) {
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	_, b := delta(baseline{}, Sample{Rx: 1000, Tx: 500, Uptime: time.Hour, At: now})
+	_, b := delta(baseline{}, Sample{Rx: 1000, Tx: 500, Uptime: time.Hour, At: now}, false)
 
 	// Same container, a little uptime drift: only the difference counts.
 	now = now.Add(time.Minute)
-	d, b := delta(b, Sample{Rx: 1600, Tx: 700, Uptime: time.Hour + time.Minute + 3*time.Second, At: now})
+	d, b := delta(b, Sample{Rx: 1600, Tx: 700, Uptime: time.Hour + time.Minute + 3*time.Second, At: now}, false)
 	assert.Equal(t, Counters{Rx: 600, Tx: 200}, d)
 
 	// Counter went down: the container was replaced, so the new value is all new traffic.
 	now = now.Add(time.Minute)
-	d, b = delta(b, Sample{Rx: 40, Tx: 20, Uptime: 20 * time.Second, At: now})
+	d, b = delta(b, Sample{Rx: 40, Tx: 20, Uptime: 20 * time.Second, At: now}, false)
 	assert.Equal(t, Counters{Rx: 40, Tx: 20}, d)
 
 	// Restarted again between two readings and already past the old values.
 	now = now.Add(10 * time.Minute)
-	d, _ = delta(b, Sample{Rx: 5000, Tx: 3000, Uptime: time.Minute, At: now})
+	d, _ = delta(b, Sample{Rx: 5000, Tx: 3000, Uptime: time.Minute, At: now}, false)
 	assert.Equal(t, Counters{Rx: 5000, Tx: 3000}, d)
 }
 
@@ -100,4 +100,25 @@ func TestPolicyBonus(t *testing.T) {
 
 	u := Config{BonusBytes: 50, BonusPeriod: "2026-12"}
 	assert.Equal(t, int64(0), u.ForPeriod(at).QuotaBytes, "no quota stays unlimited")
+}
+
+func TestDeltaNewContainer(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	_, b := delta(baseline{}, Sample{Rx: 100, Tx: 50, Uptime: 10 * time.Second, At: now}, false)
+
+	// Replaced within seconds: higher counters and a close start time look like
+	// the old container, but Wings started a new one, so all of it is new.
+	now = now.Add(15 * time.Second)
+	d, b := delta(b, Sample{Rx: 200, Tx: 80, Uptime: 5 * time.Second, At: now}, true)
+	assert.Equal(t, Counters{Rx: 200, Tx: 80}, d)
+
+	// The next reading of that container counts only the difference again.
+	now = now.Add(10 * time.Second)
+	d, b = delta(b, Sample{Rx: 260, Tx: 90, Uptime: 15 * time.Second, At: now}, false)
+	assert.Equal(t, Counters{Rx: 60, Tx: 10}, d)
+
+	// A start that attached to a container running for minutes is not counted again.
+	now = now.Add(5 * time.Minute)
+	d, _ = delta(b, Sample{Rx: 300, Tx: 100, Uptime: 5*time.Minute + 15*time.Second, At: now}, true)
+	assert.Equal(t, Counters{Rx: 40, Tx: 10}, d)
 }

@@ -70,19 +70,43 @@ func (s *Shaper) Apply(ctx context.Context, nsPath string, rates Rates) error {
 	for _, iface := range ifaces {
 		for _, c := range shapeCommands(iface, rates) {
 			out, err := s.run(ctx, "nsenter", append([]string{"--net=" + nsPath, "tc"}, c.args...)...)
-			if err != nil && !c.mayFail {
-				return errors.Wrapf(err, "bandwidth: tc %s failed: %s", strings.Join(c.args, " "), strings.TrimSpace(string(out)))
+			if err == nil || (c.mayFail && ctx.Err() == nil && ruleAbsent(out)) {
+				continue
 			}
+			return errors.Wrapf(err, "bandwidth: tc %s failed: %s", strings.Join(c.args, " "), strings.TrimSpace(string(out)))
 		}
 	}
 	return nil
 }
 
 // tcCommand is one tc invocation. mayFail marks deletes of rules that may not
-// exist, where an error is the wanted state.
+// exist, where an error that says the rule is not there is the wanted state.
 type tcCommand struct {
 	args    []string
 	mayFail bool
+}
+
+// absentRuleMessages are the tc and kernel messages for a delete of a rule that
+// is not there. Any other failure, such as a missing permission, is reported.
+var absentRuleMessages = []string{
+	"no such file or directory",
+	"cannot find",
+	"invalid handle",
+	"handle of zero",
+	"doesn't exist",
+	"does not exist",
+	"not found",
+}
+
+// ruleAbsent reports whether tc's output says that the rule to delete is not there.
+func ruleAbsent(out []byte) bool {
+	msg := strings.ToLower(string(out))
+	for _, m := range absentRuleMessages {
+		if strings.Contains(msg, m) {
+			return true
+		}
+	}
+	return false
 }
 
 // parseInterfaces reads `ip -o link show` output and returns every interface

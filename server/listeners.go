@@ -98,6 +98,9 @@ func (s *Server) StartEventListeners() {
 		for {
 			select {
 			case v := <-c:
+				// Count traffic here, in the order the readings came; the handlers
+				// below run in their own goroutines.
+				s.observeBandwidthEvent(v)
 				go func(v []byte, limit *diskSpaceLimiter) {
 					var e events.Event
 					if err := events.DecodeTo(v, &e); err != nil {
@@ -115,7 +118,6 @@ func (s *Server) StartEventListeners() {
 								return
 							}
 							s.resources.UpdateStats(stats.Data)
-							s.recordBandwidth(stats.Data)
 							// If there is no disk space available at this point, trigger the server
 							// disk limiter logic which will start to stop the running instance.
 							if !s.Filesystem().HasSpaceAvailable(true) {

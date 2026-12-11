@@ -110,3 +110,45 @@ func TestTrackerWithoutDatabase(t *testing.T) {
 	assert.Equal(t, Counters{Rx: 10, Tx: 20}, usage)
 	tr.Forget(testUUID)
 }
+
+func TestTrackerContainerStarted(t *testing.T) {
+	db := openTestDB(t)
+	clock := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	tr := NewTracker(func() *gorm.DB { return db })
+	tr.now = func() time.Time { return clock }
+
+	tr.Observe(testUUID, 100, 10, 10*time.Second)
+	tr.ContainerStarted(testUUID)
+	clock = clock.Add(12 * time.Second)
+	tr.Observe(testUUID, 150, 20, 3*time.Second)
+
+	u, err := tr.Usage(testUUID, clock)
+	require.NoError(t, err)
+	assert.Equal(t, Counters{Rx: 250, Tx: 30}, u)
+}
+
+func TestTrackerRetriesFailedBaselineLoad(t *testing.T) {
+	db := openTestDB(t)
+	require.NoError(t, db.Create(&models.BandwidthState{ServerUUID: testUUID, LastRx: 1000, LastTx: 100, ContainerStart: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC), UpdatedAt: time.Now()}).Error)
+	clock := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	broken := true
+	tr := NewTracker(func() *gorm.DB {
+		if broken {
+			return db.Table("missing_table")
+		}
+		return db
+	})
+	tr.now = func() time.Time { return clock }
+
+	// The stored counters cannot be read: the reading is skipped, not measured
+	// against an empty baseline.
+	tr.Observe(testUUID, 1200, 150, 9*24*time.Hour)
+	require.NoError(t, tr.Flush())
+
+	broken = false
+	clock = clock.Add(time.Minute)
+	tr.Observe(testUUID, 1500, 200, 9*24*time.Hour+time.Minute)
+	u, err := tr.Usage(testUUID, clock)
+	require.NoError(t, err)
+	assert.Equal(t, Counters{Rx: 500, Tx: 100}, u)
+}

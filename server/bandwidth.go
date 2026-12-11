@@ -6,9 +6,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"emperror.dev/errors"
 	"github.com/apex/log"
 
 	"github.com/mythicalltd/featherwings/environment"
+	"github.com/mythicalltd/featherwings/events"
 	"github.com/mythicalltd/featherwings/internal/bandwidth"
 )
 
@@ -31,15 +33,18 @@ type networkNamespacer interface {
 // bandwidthLimiter tracks the speed limit applied to a server's container and
 // the state of its transfer quota.
 type bandwidthLimiter struct {
-	busy atomic.Bool
+	busy         atomic.Bool
+	pendingForce atomic.Bool // a forced check arrived while another one ran
 
 	mu          sync.Mutex
+	gen         uint64          // bumped each time the container's namespace goes away
 	known       bool            // applied reflects the running container
+	touched     bool            // Wings ran tc on the running container
 	applied     bandwidth.Rates // Mbit/s in place per direction, 0 for none
 	lastEval    time.Time
 	lastAttempt time.Time
 	lastErr     string
-	stopPeriod  string // quota period in which the stop action already ran
+	stopPeriod  string // quota period in which the stop action ran or is running
 }
 
 // BandwidthStatus is the bandwidth state of a server, as returned by the API.
@@ -73,8 +78,10 @@ type BandwidthRateStatus struct {
 	ActiveMbit     int             `json:"active_mbit"`
 	Active         bandwidth.Rates `json:"active"`
 	Throttled      bool            `json:"throttled"`
-	Supported      bool            `json:"supported"`
-	Error          string          `json:"error,omitempty"`
+	// Supported is false when the host lacks the commands for speed limits. A
+	// host that has them but cannot reach the namespace reports it in Error.
+	Supported bool   `json:"supported"`
+	Error     string `json:"error,omitempty"`
 }
 
 // recordBandwidth adds a stats reading to the daily traffic and checks the quota
@@ -89,11 +96,38 @@ func (s *Server) recordBandwidth(st environment.Stats) {
 	}
 }
 
+// observeBandwidthEvent records traffic readings and container starts from a
+// raw environment event. It runs on the event loop before the event is handled
+// in its own goroutine, so that readings are counted in the order they came.
+func (s *Server) observeBandwidthEvent(v []byte) {
+	var e events.Event
+	if err := events.DecodeTo(v, &e); err != nil {
+		return
+	}
+	switch e.Topic {
+	case environment.ResourceEvent:
+		var stats struct {
+			Topic string
+			Data  environment.Stats
+		}
+		if err := events.DecodeTo(v, &stats); err != nil {
+			return
+		}
+		s.recordBandwidth(stats.Data)
+	case environment.StateChangeEvent:
+		if e.Data == environment.ProcessStartingState {
+			bandwidth.Default().ContainerStarted(s.ID())
+		}
+	}
+}
+
 // resetBandwidthLimiter forgets the applied speed limit; called when the
 // container stops, because its network namespace goes with it.
 func (s *Server) resetBandwidthLimiter() {
 	s.bw.mu.Lock()
+	s.bw.gen++
 	s.bw.known = false
+	s.bw.touched = false
 	s.bw.applied = bandwidth.Rates{}
 	s.bw.lastErr = ""
 	s.bw.mu.Unlock()
@@ -112,50 +146,98 @@ func (s *Server) bandwidthUsage(now time.Time) (bandwidth.Config, bool, bandwidt
 
 // EnforceBandwidth checks the transfer quota and brings the container's speed
 // limit in line with the configuration. With force set a failed limit is tried
-// again right away instead of after bandwidthRetryInterval.
+// again right away instead of after bandwidthRetryInterval. A forced check that
+// arrives while another check runs is run as soon as that one ends, so that it
+// reads the new configuration.
 func (s *Server) EnforceBandwidth(force bool) {
-	if !s.bw.busy.CompareAndSwap(false, true) {
-		return
+	if force {
+		s.bw.pendingForce.Store(true)
 	}
-	defer s.bw.busy.Store(false)
+	for {
+		if !s.bw.busy.CompareAndSwap(false, true) {
+			return
+		}
+		run := s.bw.pendingForce.Swap(false) || force
+		force = false
+		func() {
+			defer s.bw.busy.Store(false)
+			s.enforceBandwidth(run)
+		}()
+		if !s.bw.pendingForce.Load() {
+			return
+		}
+	}
+}
 
+func (s *Server) enforceBandwidth(force bool) {
 	now := time.Now()
 	s.bw.mu.Lock()
 	s.bw.lastEval = now
 	s.bw.mu.Unlock()
 
 	cfg, configured, usage, err := s.bandwidthUsage(now)
-	if err != nil {
-		s.Log().WithField("error", err).Warn("bandwidth: could not read traffic for quota check")
-		return
-	}
-	if !configured {
-		// Older panels send no bandwidth block: count traffic, limit nothing.
-		return
-	}
-	exceeded := cfg.Exceeded(usage)
-
-	if exceeded && cfg.QuotaAction == bandwidth.ActionStop && s.IsRunning() {
-		key := cfg.PeriodKey(now)
+	var desired bandwidth.Rates
+	if configured {
+		if err != nil {
+			s.Log().WithField("error", err).Warn("bandwidth: could not read traffic for quota check")
+			return
+		}
+		exceeded := cfg.Exceeded(usage)
+		s.enforceQuotaStop(cfg, exceeded, now)
+		desired = cfg.DesiredRates(exceeded)
+	} else {
+		// Older panels send no bandwidth block, and a panel can drop it: count
+		// traffic and only remove a limit that Wings put on this container.
 		s.bw.mu.Lock()
-		first := s.bw.stopPeriod != key
-		s.bw.stopPeriod = key
+		touched := s.bw.touched
 		s.bw.mu.Unlock()
-		if first {
-			s.PublishConsoleOutputFromDaemon("Server has used its network transfer quota for this period, stopping process now.")
-			go func() {
-				if err := s.Environment.WaitForStop(s.Context(), time.Minute, true); err != nil {
-					s.Log().WithField("error", err).Warn("bandwidth: failed to stop server after the transfer quota was used")
-				}
-			}()
+		if !touched {
+			return
 		}
 	}
 
 	if !s.IsRunning() {
 		return
 	}
-	desired := cfg.DesiredRates(exceeded)
+	s.applyBandwidthRates(desired, force, now)
+}
 
+// enforceQuotaStop stops a running server once per quota period when its quota
+// is used up and the quota action is to stop it.
+func (s *Server) enforceQuotaStop(cfg bandwidth.Config, exceeded bool, now time.Time) {
+	key := cfg.PeriodKey(now)
+	running := s.IsRunning()
+	s.bw.mu.Lock()
+	if !exceeded || cfg.QuotaAction != bandwidth.ActionStop {
+		// Under the quota again (a new period, a higher quota or bonus traffic):
+		// using up the new quota stops the server again.
+		s.bw.stopPeriod = ""
+		s.bw.mu.Unlock()
+		return
+	}
+	if !running || s.bw.stopPeriod == key {
+		s.bw.mu.Unlock()
+		return
+	}
+	s.bw.stopPeriod = key
+	s.bw.mu.Unlock()
+
+	s.PublishConsoleOutputFromDaemon("Server has used its network transfer quota for this period, stopping process now.")
+	go func() {
+		if err := s.Environment.WaitForStop(s.Context(), time.Minute, true); err != nil {
+			s.Log().WithField("error", err).Warn("bandwidth: failed to stop server after the transfer quota was used")
+			// Let the next check try again while the server is still over its quota.
+			s.bw.mu.Lock()
+			if s.bw.stopPeriod == key {
+				s.bw.stopPeriod = ""
+			}
+			s.bw.mu.Unlock()
+		}
+	}()
+}
+
+// applyBandwidthRates puts the desired speed limit on the running container.
+func (s *Server) applyBandwidthRates(desired bandwidth.Rates, force bool, now time.Time) {
 	s.bw.mu.Lock()
 	if s.bw.known && s.bw.applied == desired {
 		s.bw.mu.Unlock()
@@ -166,15 +248,18 @@ func (s *Server) EnforceBandwidth(force bool) {
 		return
 	}
 	s.bw.lastAttempt = now
+	gen := s.bw.gen
 	s.bw.mu.Unlock()
 
 	if err := bandwidthShaper.Supported(); err != nil {
 		s.bw.mu.Lock()
-		if desired.None() {
-			// Nothing to remove on a host that cannot add limits.
-			s.bw.known, s.bw.applied, s.bw.lastErr = true, bandwidth.Rates{}, ""
-		} else {
-			s.bw.lastErr = err.Error()
+		if s.bw.gen == gen {
+			if desired.None() {
+				// Nothing to remove on a host that cannot add limits.
+				s.bw.known, s.bw.applied, s.bw.lastErr = true, bandwidth.Rates{}, ""
+			} else {
+				s.bw.lastErr = err.Error()
+			}
 		}
 		s.bw.mu.Unlock()
 		if !desired.None() {
@@ -187,6 +272,12 @@ func (s *Server) EnforceBandwidth(force bool) {
 	if !ok {
 		return
 	}
+	s.bw.mu.Lock()
+	if s.bw.gen == gen {
+		s.bw.touched = true
+	}
+	s.bw.mu.Unlock()
+
 	ctx, cancel := context.WithTimeout(s.Context(), 30*time.Second)
 	defer cancel()
 	path, err := ns.NetworkNamespacePath(ctx)
@@ -196,6 +287,11 @@ func (s *Server) EnforceBandwidth(force bool) {
 
 	s.bw.mu.Lock()
 	defer s.bw.mu.Unlock()
+	if s.bw.gen != gen {
+		// The container went away while the limit was applied; the next check
+		// applies it to the new container.
+		return
+	}
 	if err != nil {
 		if s.bw.lastErr != err.Error() {
 			s.Log().WithFields(log.Fields{"error": err, "rate_in_mbit": desired.In, "rate_out_mbit": desired.Out}).Warn("bandwidth: failed to apply speed limit")
@@ -211,10 +307,19 @@ func (s *Server) EnforceBandwidth(force bool) {
 }
 
 // checkBandwidthBeforeStart refuses to start a server whose quota is used up
-// when the quota action is to stop it.
+// when the quota action is to stop it. When that quota applies and its traffic
+// cannot be read, the start is refused too, so that a failed read never lets a
+// server past its quota.
 func (s *Server) checkBandwidthBeforeStart() error {
 	cfg, configured, usage, err := s.bandwidthUsage(time.Now())
-	if err != nil || !configured || cfg.QuotaAction != bandwidth.ActionStop || !cfg.Exceeded(usage) {
+	if !configured || cfg.QuotaAction != bandwidth.ActionStop || cfg.QuotaBytes <= 0 {
+		return nil
+	}
+	if err != nil {
+		s.PublishConsoleOutputFromDaemon("Could not check this server's network transfer quota, so it was not started. Please try again in a moment.")
+		return errors.WithMessage(err, "could not check the network transfer quota")
+	}
+	if !cfg.Exceeded(usage) {
 		return nil
 	}
 	s.PublishConsoleOutputFromDaemon("Server has used its network transfer quota for this period and cannot be started until the next period begins.")

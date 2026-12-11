@@ -99,3 +99,29 @@ func TestBurstBytes(t *testing.T) {
 	assert.Equal(t, 32768, burstBytes(1))
 	assert.Equal(t, 2500000, burstBytes(1000))
 }
+
+func TestShaperReportsFailedDeletes(t *testing.T) {
+	f := &fakeRunner{}
+	s := newTestShaper(f)
+	s.run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		line := name + " " + strings.Join(args, " ")
+		if strings.Contains(line, " ip -o link show") {
+			return []byte(linkOutput), nil
+		}
+		if strings.Contains(line, "qdisc del") {
+			return []byte("RTNETLINK answers: Operation not permitted"), errors.New("exit status 2")
+		}
+		return nil, nil
+	}
+	err := s.Apply(context.Background(), "/ns", Rates{})
+	require.Error(t, err, "a delete that fails for another reason than a missing rule is reported")
+	assert.Contains(t, err.Error(), "Operation not permitted")
+}
+
+func TestRuleAbsent(t *testing.T) {
+	assert.True(t, ruleAbsent([]byte("Error: Cannot delete qdisc with handle of zero.")))
+	assert.True(t, ruleAbsent([]byte("Error: Cannot find specified qdisc on specified device.")))
+	assert.True(t, ruleAbsent([]byte("RTNETLINK answers: No such file or directory")))
+	assert.False(t, ruleAbsent([]byte("RTNETLINK answers: Operation not permitted")))
+	assert.False(t, ruleAbsent(nil))
+}

@@ -68,8 +68,10 @@ on the host. The node needs:
   capabilities.
 
 When this is missing, traffic is still counted and the `stop` action still
-works; `GET /api/servers/{server}/bandwidth` reports `rate_limit.supported:
-false` and the error. `rate_limit.configured` and `rate_limit.active` give the
+works. `GET /api/servers/{server}/bandwidth` reports `rate_limit.supported:
+false` when the commands are not there. When they are there but Wings cannot
+enter the container's namespace or lacks a capability, `supported` stays `true`
+and `rate_limit.error` gives the reason the limit could not be applied. `rate_limit.configured` and `rate_limit.active` give the
 limit per direction as `in_mbit` and `out_mbit`.
 
 A quota is a total per period; a speed limit is a ceiling at every moment. A

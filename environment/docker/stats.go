@@ -47,18 +47,7 @@ func (e *Environment) pollResources(ctx context.Context) error {
 	e.log().Info("starting resource polling for container")
 	defer e.log().Debug("stopped resource polling for container")
 
-	// Seed uptime once; subsequent samples advance it from PreRead/Read deltas.
-	// Bound the inspect so a hung Docker API cannot block stats forever.
 	var uptime int64
-	uctx, ucancel := context.WithTimeout(ctx, DefaultDockerOpTimeout)
-	u, uerr := e.Uptime(uctx)
-	ucancel()
-	if uerr != nil {
-		e.log().WithField("error", uerr).Warn("failed to calculate container uptime")
-	} else {
-		uptime = u
-	}
-
 	backoff := time.Second
 	for {
 		if err := ctx.Err(); err != nil {
@@ -66,6 +55,19 @@ func (e *Environment) pollResources(ctx context.Context) error {
 		}
 		if e.isStatsInactive() {
 			return nil
+		}
+
+		// Seed uptime from the container's start time on every (re)connect;
+		// samples advance it from PreRead/Read deltas, which leave out the time
+		// between two streams. Bound the inspect so a hung Docker API cannot
+		// block stats forever, and keep the last value when it fails.
+		uctx, ucancel := context.WithTimeout(ctx, DefaultDockerOpTimeout)
+		u, uerr := e.Uptime(uctx)
+		ucancel()
+		if uerr != nil {
+			e.log().WithField("error", uerr).Warn("failed to calculate container uptime")
+		} else {
+			uptime = u
 		}
 
 		err := e.streamResources(ctx, &uptime)

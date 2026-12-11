@@ -27,10 +27,12 @@ type Day struct {
 }
 
 type serverState struct {
-	loaded  bool
-	base    baseline
-	dirty   bool
-	pending map[string]Counters
+	loaded       bool
+	loadErr      string
+	base         baseline
+	newContainer bool
+	dirty        bool
+	pending      map[string]Counters
 }
 
 // Tracker turns cumulative container counters into daily totals and stores them.
@@ -47,30 +49,41 @@ func NewTracker(db func() *gorm.DB) *Tracker {
 	return &Tracker{db: db, now: time.Now, servers: make(map[string]*serverState)}
 }
 
-func (t *Tracker) state(uuid string) *serverState {
+// state returns the state of a server and loads its last counters from the
+// database the first time. When that load fails the error is returned and the
+// load is tried again on the next reading, so that a reading is never measured
+// against a missing baseline.
+func (t *Tracker) state(uuid string) (*serverState, error) {
 	st, ok := t.servers[uuid]
 	if !ok {
 		st = &serverState{pending: make(map[string]Counters)}
 		t.servers[uuid] = st
 	}
-	if !st.loaded {
-		db := t.db()
-		if db == nil {
-			return st
-		}
-		st.loaded = true
-		var row models.BandwidthState
-		err := db.Where("server_uuid = ?", uuid).Limit(1).Find(&row).Error
-		if err != nil {
-			log.WithFields(log.Fields{"server": uuid, "error": err}).Warn("bandwidth: could not load the last network counters")
-		} else if row.ServerUUID != "" {
-			st.base = baseline{rx: uint64(row.LastRx), tx: uint64(row.LastTx), start: row.ContainerStart, ok: true}
-		}
+	if st.loaded {
+		return st, nil
 	}
-	return st
+	db := t.db()
+	if db == nil {
+		return st, nil
+	}
+	var row models.BandwidthState
+	if err := db.Where("server_uuid = ?", uuid).Limit(1).Find(&row).Error; err != nil {
+		if st.loadErr != err.Error() {
+			log.WithFields(log.Fields{"server": uuid, "error": err}).Warn("bandwidth: could not load the last network counters")
+		}
+		st.loadErr = err.Error()
+		return st, errors.Wrap(err, "bandwidth: failed to load the last network counters")
+	}
+	st.loaded, st.loadErr = true, ""
+	if row.ServerUUID != "" {
+		st.base = baseline{rx: uint64(row.LastRx), tx: uint64(row.LastTx), start: row.ContainerStart, ok: true}
+	}
+	return st, nil
 }
 
-// Observe records a reading of a server's cumulative network counters.
+// Observe records a reading of a server's cumulative network counters. A
+// reading that arrives while the server's last counters cannot be loaded is
+// skipped; the next reading covers its traffic.
 func (t *Tracker) Observe(uuid string, rx, tx uint64, uptime time.Duration) {
 	if uuid == "" {
 		return
@@ -78,15 +91,35 @@ func (t *Tracker) Observe(uuid string, rx, tx uint64, uptime time.Duration) {
 	now := t.now().UTC()
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	st := t.state(uuid)
-	d, next := delta(st.base, Sample{Rx: rx, Tx: tx, Uptime: uptime, At: now})
+	st, err := t.state(uuid)
+	if err != nil {
+		return
+	}
+	d, next := delta(st.base, Sample{Rx: rx, Tx: tx, Uptime: uptime, At: now}, st.newContainer)
 	st.base = next
+	st.newContainer = false
 	st.dirty = true
 	if d.Rx == 0 && d.Tx == 0 {
 		return
 	}
 	day := now.Format(DayFormat)
 	st.pending[day] = st.pending[day].Add(d)
+}
+
+// ContainerStarted tells the tracker that Wings started a new container for the
+// server, so that the next reading is not taken for the old container's.
+func (t *Tracker) ContainerStarted(uuid string) {
+	if uuid == "" {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	st, ok := t.servers[uuid]
+	if !ok {
+		st = &serverState{pending: make(map[string]Counters)}
+		t.servers[uuid] = st
+	}
+	st.newContainer = true
 }
 
 // Flush writes the pending traffic and the last counters to the database. Traffic
@@ -153,6 +186,9 @@ func (t *Tracker) AllDaily(from time.Time) (map[string][]Day, error) {
 
 func (t *Tracker) daily(uuid *string, from time.Time) (map[string][]Day, error) {
 	fromDay := from.UTC().Format(DayFormat)
+	// Read the stored days and the pending traffic under one lock, so that a
+	// flush in between cannot drop its traffic from both.
+	t.mu.Lock()
 	var rows []models.BandwidthDaily
 	if db := t.db(); db != nil {
 		q := db.Model(&models.BandwidthDaily{}).Where("day >= ?", fromDay)
@@ -160,9 +196,25 @@ func (t *Tracker) daily(uuid *string, from time.Time) (map[string][]Day, error) 
 			q = q.Where("server_uuid = ?", *uuid)
 		}
 		if err := q.Find(&rows).Error; err != nil {
+			t.mu.Unlock()
 			return nil, errors.Wrap(err, "bandwidth: failed to read traffic")
 		}
 	}
+	pending := make(map[string]map[string]Counters)
+	for server, st := range t.servers {
+		if uuid != nil && server != *uuid {
+			continue
+		}
+		for day, c := range st.pending {
+			if day >= fromDay {
+				if pending[server] == nil {
+					pending[server] = make(map[string]Counters)
+				}
+				pending[server][day] = c
+			}
+		}
+	}
+	t.mu.Unlock()
 
 	totals := make(map[string]map[string]Counters)
 	add := func(server, day string, c Counters) {
@@ -174,19 +226,11 @@ func (t *Tracker) daily(uuid *string, from time.Time) (map[string][]Day, error) 
 	for _, r := range rows {
 		add(r.ServerUUID, r.Day, Counters{Rx: uint64(max(r.RxBytes, 0)), Tx: uint64(max(r.TxBytes, 0))})
 	}
-
-	t.mu.Lock()
-	for server, st := range t.servers {
-		if uuid != nil && server != *uuid {
-			continue
-		}
-		for day, c := range st.pending {
-			if day >= fromDay {
-				add(server, day, c)
-			}
+	for server, days := range pending {
+		for day, c := range days {
+			add(server, day, c)
 		}
 	}
-	t.mu.Unlock()
 
 	out := make(map[string][]Day, len(totals))
 	for server, days := range totals {
@@ -214,7 +258,8 @@ func (t *Tracker) Usage(uuid string, from time.Time) (Counters, error) {
 }
 
 // Forget drops the in-memory state of a server, for example when it is deleted.
-// Its stored days stay until they expire.
+// Its stored days stay until they expire: the Panel deletes a server from its old
+// node after a transfer too, and still collects that node's last days.
 func (t *Tracker) Forget(uuid string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
