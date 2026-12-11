@@ -60,12 +60,14 @@ func (e *Environment) pollResources(ctx context.Context) error {
 		// Seed uptime from the container's start time on every (re)connect;
 		// samples advance it from PreRead/Read deltas, which leave out the time
 		// between two streams. Bound the inspect so a hung Docker API cannot
-		// block stats forever, and keep the last value when it fails.
+		// block stats forever. When it fails the uptime is unknown (0) for this
+		// stream rather than a value that misses the time since the last one.
 		uctx, ucancel := context.WithTimeout(ctx, DefaultDockerOpTimeout)
 		u, uerr := e.Uptime(uctx)
 		ucancel()
 		if uerr != nil {
 			e.log().WithField("error", uerr).Warn("failed to calculate container uptime")
+			uptime = 0
 		} else {
 			uptime = u
 		}
@@ -240,7 +242,8 @@ func (e *Environment) streamResources(ctx context.Context, uptime *int64) error 
 				return nil
 			}
 
-			if !v.PreRead.IsZero() {
+			// An unknown uptime (0) stays unknown instead of counting up from zero.
+			if !v.PreRead.IsZero() && *uptime > 0 {
 				*uptime = *uptime + v.Read.Sub(v.PreRead).Milliseconds()
 			}
 

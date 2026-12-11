@@ -121,4 +121,20 @@ func TestDeltaNewContainer(t *testing.T) {
 	now = now.Add(5 * time.Minute)
 	d, _ = delta(b, Sample{Rx: 300, Tx: 100, Uptime: 5*time.Minute + 15*time.Second, At: now}, true)
 	assert.Equal(t, Counters{Rx: 40, Tx: 10}, d)
+
+	// The first reading of a new container with an unknown uptime is new too.
+	now = now.Add(time.Minute)
+	d, _ = delta(b, Sample{Rx: 30, Tx: 5, At: now}, true)
+	assert.Equal(t, Counters{Rx: 30, Tx: 5}, d)
+}
+
+func TestDeltaUnknownUptimeIsNotARestart(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	_, b := delta(baseline{}, Sample{Rx: 1000, Tx: 500, Uptime: time.Hour, At: now}, false)
+
+	// After a stats reconnect whose uptime could not be read, the reading has no
+	// uptime: only the difference counts, not the container's whole traffic.
+	now = now.Add(5 * time.Minute)
+	d, _ := delta(b, Sample{Rx: 1300, Tx: 600, At: now}, false)
+	assert.Equal(t, Counters{Rx: 300, Tx: 100}, d)
 }

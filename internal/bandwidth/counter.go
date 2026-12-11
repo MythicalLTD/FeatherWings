@@ -64,14 +64,15 @@ func (s Sample) containerStart() time.Time {
 // one day.
 //
 // newContainer is set for the first reading after Wings started a container.
-// When that reading's uptime shows a container that has just started, it is a
-// new container even if its counters and start time look like the old one's,
-// which happens when a container is replaced within seconds.
+// That reading is a new container even if its counters and start time look like
+// the old one's, which happens when a container is replaced within seconds. Only
+// an uptime that shows a container running for longer rules that out; an unknown
+// uptime does not.
 func delta(prev baseline, s Sample, newContainer bool) (Counters, baseline) {
 	start := s.containerStart()
 	next := baseline{rx: s.Rx, tx: s.Tx, start: start, ok: true}
 
-	if newContainer && s.Uptime > 0 && s.Uptime <= freshStartWindow {
+	if newContainer && s.Uptime <= freshStartWindow {
 		return Counters{Rx: s.Rx, Tx: s.Tx}, next
 	}
 	if !prev.ok {
