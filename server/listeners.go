@@ -101,11 +101,24 @@ func (s *Server) StartEventListeners() {
 				// Count traffic here, in the order the readings came; the handlers
 				// below run in their own goroutines.
 				s.observeBandwidthEvent(v)
-				go func(v []byte, limit *diskSpaceLimiter) {
-					var e events.Event
-					if err := events.DecodeTo(v, &e); err != nil {
-						return
+				var e events.Event
+				if err := events.DecodeTo(v, &e); err != nil {
+					continue
+				}
+				if e.Topic == environment.StateChangeEvent {
+					// Queue state changes here, in the order they were received, so
+					// that they are reported in that order. The handlers below run in
+					// their own goroutines and could otherwise reorder them.
+					if e.Data == environment.ProcessStartingState {
+						limit.Reset()
+						s.Throttler().Reset()
 					}
+					if st, ok := e.Data.(string); ok {
+						s.enqueueStateReport(&stateReportRequest{kind: stateReportEvent, state: st})
+					}
+					continue
+				}
+				go func(v []byte, e events.Event, limit *diskSpaceLimiter) {
 					switch e.Topic {
 					case environment.ResourceEvent:
 						{
@@ -125,15 +138,6 @@ func (s *Server) StartEventListeners() {
 							}
 							s.Events().Publish(StatsEvent, s.Proc())
 						}
-					case environment.StateChangeEvent:
-						{
-							// Reset the throttler when the process is started.
-							if e.Data == environment.ProcessStartingState {
-								limit.Reset()
-								s.Throttler().Reset()
-							}
-							s.OnStateChange()
-						}
 					case environment.DockerImagePullStatus:
 						s.Events().Publish(InstallOutputEvent, e.Data)
 					case environment.DockerImagePullStarted:
@@ -142,7 +146,7 @@ func (s *Server) StartEventListeners() {
 						s.PublishConsoleOutputFromDaemon("Finished pulling Docker container image")
 					default:
 					}
-				}(v, limit)
+				}(v, e, limit)
 			case <-s.Context().Done():
 				return
 			}

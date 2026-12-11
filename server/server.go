@@ -107,6 +107,9 @@ type Server struct {
 	// Tracks Docker runtime health for reconciliation (FeatherPanel#199).
 	runtimeOnce sync.Once
 	runtime     *runtimeTracker
+
+	// Runs state reports one at a time, in the order they were queued.
+	stateReports stateReporter
 }
 
 // New returns a new server instance with a context and all of the default
@@ -443,84 +446,6 @@ func (s *Server) EnsureDataDirectoryExists() error {
 		}
 	}
 	return nil
-}
-
-// OnStateChange sets the state of the server internally. This function handles crash detection as
-// well as reporting to event listeners for the server.
-func (s *Server) OnStateChange() {
-	prevState := s.resources.State.Load()
-
-	st := s.Environment.State()
-	// Update the currently tracked state for the server.
-	s.resources.State.Store(st)
-
-	// Emit the event to any listeners that are currently registered.
-	if prevState != s.Environment.State() {
-		s.Log().WithField("status", st).Debug("saw server status change event")
-		s.Events().Publish(StatusEvent, st)
-		s.noteStateEntered()
-	}
-
-	// Reset the resource usage to 0 when the process fully stops so that all the UI
-	// views in the Panel correctly display 0.
-	if st == environment.ProcessOfflineState || st == environment.ProcessErrorState {
-		s.resources.Reset()
-		s.resetBandwidthLimiter()
-		s.Events().Publish(StatsEvent, s.Proc())
-	}
-
-	// If server was in an online state, and is now in an offline state we should handle
-	// that as a crash event. In that scenario, check the last crash time, and the crash
-	// counter.
-	//
-	// In the event that we have passed the thresholds, don't do anything, otherwise
-	// automatically attempt to start the process back up for the user. This is done in a
-	// separate thread as to not block any actions currently taking place in the flow
-	// that called this function.
-	//
-	// Transitioning to ProcessErrorState must NOT trigger crash restarts — the runtime
-	// is unhealthy and auto-start would loop into the same failure.
-	if (prevState == environment.ProcessStartingState || prevState == environment.ProcessRunningState) && s.Environment.State() == environment.ProcessOfflineState {
-		s.Log().Info("detected server as entering a crashed state; running crash handler")
-
-		go func(server *Server) {
-			if err := server.handleServerCrash(); err != nil {
-				if IsTooFrequentCrashError(err) {
-					server.Log().Info("did not restart server after crash; occurred too soon after the last")
-				} else if IsMaxRestartsCrashError(err) {
-					server.Log().Info("did not restart server after crash; maximum automatic restart limit reached")
-				} else {
-					s.PublishConsoleOutputFromDaemon("Server crash was detected but an error occurred while handling it.")
-					server.Log().WithField("error", err).Error("failed to handle server crash")
-				}
-			}
-		}(s)
-	}
-
-	// Push status update to Panel
-	sc := remote.ServerStateChange{PrevState: prevState, NewState: st}
-	s.Log().WithField("state_change", sc).Debug("pushing server status change to panel")
-	err := s.client.PushServerStateChange(context.Background(), s.ID(), sc)
-	if err != nil {
-		s.Log().WithField("error", err).Error("error pushing server status change to panel")
-	}
-}
-
-// ReportPowerState re-reports the current container power state to the Panel so
-// its database stays accurate even when a transition push was missed. If local
-// tracking has drifted from the environment, this runs full OnStateChange
-// handling (events / crash detection) instead of a silent heartbeat.
-func (s *Server) ReportPowerState(ctx context.Context) error {
-	st := s.Environment.State()
-	prev := s.resources.State.Load()
-	if prev != st {
-		s.OnStateChange()
-		return nil
-	}
-
-	sc := remote.ServerStateChange{PrevState: st, NewState: st}
-	s.Log().WithField("state_change", sc).Debug("syncing server power state to panel")
-	return s.client.PushServerStateChange(ctx, s.ID(), sc)
 }
 
 // IsRunning determines if the server state is running or not. This is different
