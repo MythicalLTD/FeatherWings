@@ -45,7 +45,7 @@ func TestParseInterfaces(t *testing.T) {
 func TestShaperApplyLimit(t *testing.T) {
 	f := &fakeRunner{fail: map[string]bool{"filter del": true}}
 	s := newTestShaper(f)
-	require.NoError(t, s.Apply(context.Background(), "/var/run/docker/netns/abc", 50))
+	require.NoError(t, s.Apply(context.Background(), "/var/run/docker/netns/abc", Rates{In: 50, Out: 50}))
 
 	require.Len(t, f.calls, 5)
 	for _, c := range f.calls {
@@ -56,24 +56,40 @@ func TestShaperApplyLimit(t *testing.T) {
 	assert.Contains(t, f.calls[4], "police rate 50mbit burst 125000 drop")
 }
 
+func TestShaperSeparateDirections(t *testing.T) {
+	f := &fakeRunner{fail: map[string]bool{"qdisc del": true}}
+	s := newTestShaper(f)
+	require.NoError(t, s.Apply(context.Background(), "/ns", Rates{In: 0, Out: 20}))
+	require.Len(t, f.calls, 3)
+	assert.Contains(t, f.calls[1], "root tbf rate 20mbit")
+	assert.Contains(t, f.calls[2], "tc qdisc del dev eth0 ingress")
+
+	f = &fakeRunner{fail: map[string]bool{"del": true}}
+	s = newTestShaper(f)
+	require.NoError(t, s.Apply(context.Background(), "/ns", Rates{In: 80, Out: 0}))
+	require.Len(t, f.calls, 5)
+	assert.Contains(t, f.calls[1], "tc qdisc del dev eth0 root")
+	assert.Contains(t, f.calls[4], "police rate 80mbit")
+}
+
 func TestShaperClearIgnoresMissingRules(t *testing.T) {
 	f := &fakeRunner{fail: map[string]bool{"qdisc del": true}}
 	s := newTestShaper(f)
-	require.NoError(t, s.Apply(context.Background(), "/ns", 0))
+	require.NoError(t, s.Apply(context.Background(), "/ns", Rates{}))
 	assert.Len(t, f.calls, 3)
 }
 
 func TestShaperReportsFailures(t *testing.T) {
 	f := &fakeRunner{fail: map[string]bool{"root tbf": true}}
 	s := newTestShaper(f)
-	err := s.Apply(context.Background(), "/ns", 10)
+	err := s.Apply(context.Background(), "/ns", Rates{In: 10, Out: 10})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "RTNETLINK")
 }
 
 func TestShaperUnsupported(t *testing.T) {
 	s := &Shaper{run: (&fakeRunner{}).run, lookPath: func(string) (string, error) { return "", errors.New("missing") }, goos: "linux"}
-	assert.ErrorIs(t, s.Apply(context.Background(), "/ns", 10), ErrShapingUnsupported)
+	assert.ErrorIs(t, s.Apply(context.Background(), "/ns", Rates{In: 10, Out: 10}), ErrShapingUnsupported)
 
 	s = &Shaper{goos: "darwin"}
 	assert.ErrorIs(t, s.Supported(), ErrShapingUnsupported)

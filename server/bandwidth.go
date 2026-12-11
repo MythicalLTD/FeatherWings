@@ -34,8 +34,8 @@ type bandwidthLimiter struct {
 	busy atomic.Bool
 
 	mu          sync.Mutex
-	known       bool // applied reflects the running container
-	applied     int  // Mbit/s in place, 0 for none
+	known       bool            // applied reflects the running container
+	applied     bandwidth.Rates // Mbit/s in place per direction, 0 for none
 	lastEval    time.Time
 	lastAttempt time.Time
 	lastErr     string
@@ -63,14 +63,18 @@ type BandwidthPeriodStatus struct {
 	Exceeded     bool   `json:"exceeded"`
 }
 
-// BandwidthRateStatus is the speed limit of a server.
+// BandwidthRateStatus is the speed limit of a server. ConfiguredMbit and
+// ActiveMbit are the shared limit and the higher of the two directions in
+// place, kept for clients that do not read the per-direction fields.
 type BandwidthRateStatus struct {
-	ConfiguredMbit int    `json:"configured_mbit"`
-	ThrottleMbit   int    `json:"throttle_mbit"`
-	ActiveMbit     int    `json:"active_mbit"`
-	Throttled      bool   `json:"throttled"`
-	Supported      bool   `json:"supported"`
-	Error          string `json:"error,omitempty"`
+	ConfiguredMbit int             `json:"configured_mbit"`
+	Configured     bandwidth.Rates `json:"configured"`
+	ThrottleMbit   int             `json:"throttle_mbit"`
+	ActiveMbit     int             `json:"active_mbit"`
+	Active         bandwidth.Rates `json:"active"`
+	Throttled      bool            `json:"throttled"`
+	Supported      bool            `json:"supported"`
+	Error          string          `json:"error,omitempty"`
 }
 
 // recordBandwidth adds a stats reading to the daily traffic and checks the quota
@@ -90,7 +94,7 @@ func (s *Server) recordBandwidth(st environment.Stats) {
 func (s *Server) resetBandwidthLimiter() {
 	s.bw.mu.Lock()
 	s.bw.known = false
-	s.bw.applied = 0
+	s.bw.applied = bandwidth.Rates{}
 	s.bw.lastErr = ""
 	s.bw.mu.Unlock()
 }
@@ -149,7 +153,7 @@ func (s *Server) EnforceBandwidth(force bool) {
 	if !s.IsRunning() {
 		return
 	}
-	desired := cfg.DesiredRate(exceeded)
+	desired := cfg.DesiredRates(exceeded)
 
 	s.bw.mu.Lock()
 	if s.bw.known && s.bw.applied == desired {
@@ -165,14 +169,14 @@ func (s *Server) EnforceBandwidth(force bool) {
 
 	if err := bandwidthShaper.Supported(); err != nil {
 		s.bw.mu.Lock()
-		if desired == 0 {
+		if desired.None() {
 			// Nothing to remove on a host that cannot add limits.
-			s.bw.known, s.bw.applied, s.bw.lastErr = true, 0, ""
+			s.bw.known, s.bw.applied, s.bw.lastErr = true, bandwidth.Rates{}, ""
 		} else {
 			s.bw.lastErr = err.Error()
 		}
 		s.bw.mu.Unlock()
-		if desired != 0 {
+		if !desired.None() {
 			s.Log().WithField("error", err).Warn("bandwidth: cannot apply speed limit")
 		}
 		return
@@ -193,14 +197,14 @@ func (s *Server) EnforceBandwidth(force bool) {
 	defer s.bw.mu.Unlock()
 	if err != nil {
 		if s.bw.lastErr != err.Error() {
-			s.Log().WithFields(log.Fields{"error": err, "rate_mbit": desired}).Warn("bandwidth: failed to apply speed limit")
+			s.Log().WithFields(log.Fields{"error": err, "rate_in_mbit": desired.In, "rate_out_mbit": desired.Out}).Warn("bandwidth: failed to apply speed limit")
 		}
 		s.bw.lastErr = err.Error()
 		s.bw.known = false
 		return
 	}
-	if desired > 0 || (s.bw.known && s.bw.applied > 0) {
-		s.Log().WithField("rate_mbit", desired).Info("bandwidth: applied speed limit to server")
+	if !desired.None() || (s.bw.known && !s.bw.applied.None()) {
+		s.Log().WithFields(log.Fields{"rate_in_mbit": desired.In, "rate_out_mbit": desired.Out}).Info("bandwidth: applied speed limit to server")
 	}
 	s.bw.known, s.bw.applied, s.bw.lastErr = true, desired, ""
 }
@@ -239,16 +243,18 @@ func (s *Server) BandwidthStatus() (BandwidthStatus, error) {
 		},
 		RateLimit: BandwidthRateStatus{
 			ConfiguredMbit: cfg.RateLimitMbit,
+			Configured:     cfg.ConfiguredRates(),
 			ThrottleMbit:   cfg.ThrottleMbit,
 			Supported:      bandwidthShaper.Supported() == nil,
 		},
 	}
 	s.bw.mu.Lock()
 	if s.bw.known {
-		st.RateLimit.ActiveMbit = s.bw.applied
+		st.RateLimit.Active = s.bw.applied
 	}
 	st.RateLimit.Error = s.bw.lastErr
 	s.bw.mu.Unlock()
-	st.RateLimit.Throttled = exceeded && cfg.QuotaAction == bandwidth.ActionThrottle && st.RateLimit.ActiveMbit > 0 && st.RateLimit.ActiveMbit != cfg.RateLimitMbit
+	st.RateLimit.ActiveMbit = max(st.RateLimit.Active.In, st.RateLimit.Active.Out)
+	st.RateLimit.Throttled = exceeded && cfg.QuotaAction == bandwidth.ActionThrottle && !st.RateLimit.Active.None() && st.RateLimit.Active != st.RateLimit.Configured
 	return st, nil
 }

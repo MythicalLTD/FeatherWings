@@ -23,6 +23,12 @@ const (
 type Config struct {
 	// RateLimitMbit caps the server's network speed in both directions, in Mbit/s.
 	RateLimitMbit int `json:"rate_limit_mbit"`
+	// RateLimitInMbit caps the traffic the server receives (its download), in
+	// Mbit/s. When set it replaces RateLimitMbit for that direction.
+	RateLimitInMbit int `json:"rate_limit_in_mbit"`
+	// RateLimitOutMbit caps the traffic the server sends (its upload), in
+	// Mbit/s. When set it replaces RateLimitMbit for that direction.
+	RateLimitOutMbit int `json:"rate_limit_out_mbit"`
 	// QuotaBytes is the traffic allowed per period. 0 means unlimited.
 	QuotaBytes int64 `json:"quota_bytes"`
 	// QuotaPeriod is "day" or "month" (calendar, UTC). Defaults to month.
@@ -55,6 +61,12 @@ func (c Config) Normalized() Config {
 	if c.RateLimitMbit < 0 {
 		c.RateLimitMbit = 0
 	}
+	if c.RateLimitInMbit < 0 {
+		c.RateLimitInMbit = 0
+	}
+	if c.RateLimitOutMbit < 0 {
+		c.RateLimitOutMbit = 0
+	}
 	if c.ThrottleMbit < 0 {
 		c.ThrottleMbit = 0
 	}
@@ -66,7 +78,33 @@ func (c Config) Normalized() Config {
 
 // HasLimits reports whether the config asks for any speed limit or quota.
 func (c Config) HasLimits() bool {
-	return c.RateLimitMbit > 0 || c.QuotaBytes > 0
+	return c.RateLimitMbit > 0 || c.RateLimitInMbit > 0 || c.RateLimitOutMbit > 0 || c.QuotaBytes > 0
+}
+
+// Rates is a speed limit per direction in Mbit/s; 0 means no limit.
+type Rates struct {
+	// In is the traffic the server receives.
+	In int `json:"in_mbit"`
+	// Out is the traffic the server sends.
+	Out int `json:"out_mbit"`
+}
+
+// None reports whether neither direction is limited.
+func (r Rates) None() bool {
+	return r.In == 0 && r.Out == 0
+}
+
+// ConfiguredRates returns the speed limit per direction without the throttle.
+func (c Config) ConfiguredRates() Rates {
+	c = c.Normalized()
+	r := Rates{In: c.RateLimitMbit, Out: c.RateLimitMbit}
+	if c.RateLimitInMbit > 0 {
+		r.In = c.RateLimitInMbit
+	}
+	if c.RateLimitOutMbit > 0 {
+		r.Out = c.RateLimitOutMbit
+	}
+	return r
 }
 
 // PeriodStart returns the first day of the quota period that t falls in.
@@ -103,14 +141,22 @@ func (c Config) Exceeded(u Counters) bool {
 	return c.QuotaBytes > 0 && c.Counted(u) >= uint64(c.QuotaBytes)
 }
 
-// DesiredRate returns the speed limit in Mbit/s that should be in place, 0 for none.
-func (c Config) DesiredRate(exceeded bool) int {
+// DesiredRates returns the speed limit per direction that should be in place.
+// The throttle applies to both directions and only ever lowers a limit.
+func (c Config) DesiredRates(exceeded bool) Rates {
 	c = c.Normalized()
-	rate := c.RateLimitMbit
+	r := c.ConfiguredRates()
 	if exceeded && c.QuotaAction == ActionThrottle && c.ThrottleMbit > 0 {
-		if rate == 0 || c.ThrottleMbit < rate {
-			rate = c.ThrottleMbit
-		}
+		r.In = lowerRate(r.In, c.ThrottleMbit)
+		r.Out = lowerRate(r.Out, c.ThrottleMbit)
+	}
+	return r
+}
+
+// lowerRate returns the lower of two limits, where 0 means no limit.
+func lowerRate(rate, limit int) int {
+	if rate == 0 || limit < rate {
+		return limit
 	}
 	return rate
 }

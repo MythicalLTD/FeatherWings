@@ -29,6 +29,8 @@ send it get counting only, with no quota and no speed limit.
 ```json
 "bandwidth": {
   "rate_limit_mbit": 100,
+  "rate_limit_in_mbit": 0,
+  "rate_limit_out_mbit": 50,
   "quota_bytes": 1099511627776,
   "quota_period": "month",
   "quota_count": "both",
@@ -40,11 +42,13 @@ send it get counting only, with no quota and no speed limit.
 | Field | Meaning |
 |---|---|
 | `rate_limit_mbit` | Permanent speed limit in Mbit/s, in each direction. `0` for none. |
+| `rate_limit_in_mbit` | Limit for traffic the server receives (its download). When above `0` it replaces `rate_limit_mbit` for that direction. |
+| `rate_limit_out_mbit` | Limit for traffic the server sends (its upload). When above `0` it replaces `rate_limit_mbit` for that direction. |
 | `quota_bytes` | Traffic allowed per period. `0` for none. |
 | `quota_period` | `month` (calendar month, UTC) or `day` (UTC day). |
 | `quota_count` | `both`, `in` (received by the server) or `out` (sent by the server). |
 | `quota_action` | `notify` (the Panel tells the owner), `throttle` (limit to `throttle_mbit` until the period ends) or `stop` (stop the server; it cannot start again until the period ends). |
-| `throttle_mbit` | Speed for the `throttle` action. |
+| `throttle_mbit` | Speed for the `throttle` action, in both directions. It only lowers a limit, never raises one. |
 
 ## Speed limits
 
@@ -61,7 +65,8 @@ on the host. The node needs:
 
 When this is missing, traffic is still counted and the `stop` action still
 works; `GET /api/servers/{server}/bandwidth` reports `rate_limit.supported:
-false` and the error.
+false` and the error. `rate_limit.configured` and `rate_limit.active` give the
+limit per direction as `in_mbit` and `out_mbit`.
 
 A quota is a total per period; a speed limit is a ceiling at every moment. A
 quota keeps the monthly bill predictable but lets a server use the full link

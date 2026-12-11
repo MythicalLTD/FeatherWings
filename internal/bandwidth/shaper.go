@@ -50,9 +50,9 @@ func (s *Shaper) Supported() error {
 	return nil
 }
 
-// Apply sets the speed limit in Mbit/s for every interface in the network
-// namespace at nsPath. A limit of 0 removes any limit.
-func (s *Shaper) Apply(ctx context.Context, nsPath string, mbit int) error {
+// Apply sets the speed limit per direction in Mbit/s for every interface in the
+// network namespace at nsPath. A direction with 0 has its limit removed.
+func (s *Shaper) Apply(ctx context.Context, nsPath string, rates Rates) error {
 	if err := s.Supported(); err != nil {
 		return err
 	}
@@ -68,11 +68,7 @@ func (s *Shaper) Apply(ctx context.Context, nsPath string, mbit int) error {
 		return nil
 	}
 	for _, iface := range ifaces {
-		cmds := clearCommands(iface)
-		if mbit > 0 {
-			cmds = shapeCommands(iface, mbit)
-		}
-		for _, c := range cmds {
+		for _, c := range shapeCommands(iface, rates) {
 			out, err := s.run(ctx, "nsenter", append([]string{"--net=" + nsPath, "tc"}, c.args...)...)
 			if err != nil && !c.mayFail {
 				return errors.Wrapf(err, "bandwidth: tc %s failed: %s", strings.Join(c.args, " "), strings.TrimSpace(string(out)))
@@ -121,23 +117,29 @@ func burstBytes(mbit int) int {
 	return b
 }
 
-func shapeCommands(iface string, mbit int) []tcCommand {
-	rate := fmt.Sprintf("%dmbit", mbit)
-	burst := fmt.Sprintf("%d", burstBytes(mbit))
-	return []tcCommand{
+// shapeCommands returns the tc commands that set the limit of each direction on
+// iface, or remove it where the rate is 0.
+func shapeCommands(iface string, rates Rates) []tcCommand {
+	var cmds []tcCommand
+	if rates.Out > 0 {
 		// Traffic the server sends.
-		{args: []string{"qdisc", "replace", "dev", iface, "root", "tbf", "rate", rate, "burst", burst, "latency", "50ms"}},
+		cmds = append(cmds, tcCommand{args: []string{"qdisc", "replace", "dev", iface, "root", "tbf",
+			"rate", fmt.Sprintf("%dmbit", rates.Out), "burst", fmt.Sprintf("%d", burstBytes(rates.Out)), "latency", "50ms"}})
+	} else {
+		cmds = append(cmds, tcCommand{args: []string{"qdisc", "del", "dev", iface, "root"}, mayFail: true})
+	}
+	if rates.In > 0 {
 		// Traffic the server receives: drop what goes over the rate.
-		{args: []string{"qdisc", "replace", "dev", iface, "handle", "ffff:", "ingress"}},
-		{args: []string{"filter", "del", "dev", iface, "parent", "ffff:"}, mayFail: true},
-		{args: []string{"filter", "add", "dev", iface, "parent", "ffff:", "protocol", "all", "prio", "1", "u32",
-			"match", "u32", "0", "0", "police", "rate", rate, "burst", burst, "drop", "flowid", ":1"}},
+		rate := fmt.Sprintf("%dmbit", rates.In)
+		burst := fmt.Sprintf("%d", burstBytes(rates.In))
+		cmds = append(cmds,
+			tcCommand{args: []string{"qdisc", "replace", "dev", iface, "handle", "ffff:", "ingress"}},
+			tcCommand{args: []string{"filter", "del", "dev", iface, "parent", "ffff:"}, mayFail: true},
+			tcCommand{args: []string{"filter", "add", "dev", iface, "parent", "ffff:", "protocol", "all", "prio", "1", "u32",
+				"match", "u32", "0", "0", "police", "rate", rate, "burst", burst, "drop", "flowid", ":1"}},
+		)
+	} else {
+		cmds = append(cmds, tcCommand{args: []string{"qdisc", "del", "dev", iface, "ingress"}, mayFail: true})
 	}
-}
-
-func clearCommands(iface string) []tcCommand {
-	return []tcCommand{
-		{args: []string{"qdisc", "del", "dev", iface, "root"}, mayFail: true},
-		{args: []string{"qdisc", "del", "dev", iface, "ingress"}, mayFail: true},
-	}
+	return cmds
 }

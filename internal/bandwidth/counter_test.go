@@ -57,8 +57,8 @@ func TestPolicy(t *testing.T) {
 	assert.Equal(t, uint64(700), c.Counted(Counters{Rx: 300, Tx: 700}))
 	assert.False(t, c.Exceeded(Counters{Rx: 5000, Tx: 999}))
 	assert.True(t, c.Exceeded(Counters{Tx: 1000}))
-	assert.Equal(t, 100, c.DesiredRate(false))
-	assert.Equal(t, 5, c.DesiredRate(true))
+	assert.Equal(t, Rates{In: 100, Out: 100}, c.DesiredRates(false))
+	assert.Equal(t, Rates{In: 5, Out: 5}, c.DesiredRates(true))
 
 	m := Config{QuotaPeriod: "weird", QuotaCount: "", QuotaAction: "explode"}.Normalized()
 	assert.Equal(t, PeriodMonth, m.QuotaPeriod)
@@ -69,5 +69,19 @@ func TestPolicy(t *testing.T) {
 	assert.False(t, m.Exceeded(Counters{Rx: 1 << 50}), "no quota is never exceeded")
 
 	n := Config{QuotaBytes: 10, QuotaAction: ActionNotify, ThrottleMbit: 1}
-	assert.Equal(t, 0, n.DesiredRate(true), "notify never slows the server")
+	assert.True(t, n.DesiredRates(true).None(), "notify never slows the server")
+}
+
+func TestPolicySeparateDirections(t *testing.T) {
+	c := Config{RateLimitMbit: 100, RateLimitInMbit: 200, RateLimitOutMbit: -4}.Normalized()
+	assert.Equal(t, 0, c.RateLimitOutMbit)
+	assert.Equal(t, Rates{In: 200, Out: 100}, c.ConfiguredRates(), "a direction without its own limit uses the shared one")
+
+	only := Config{RateLimitOutMbit: 30}
+	assert.True(t, only.HasLimits())
+	assert.Equal(t, Rates{In: 0, Out: 30}, only.DesiredRates(false))
+
+	th := Config{RateLimitInMbit: 3, RateLimitOutMbit: 50, QuotaBytes: 1, QuotaAction: ActionThrottle, ThrottleMbit: 10}
+	assert.Equal(t, Rates{In: 3, Out: 10}, th.DesiredRates(true), "the throttle never raises a lower limit")
+	assert.Equal(t, Rates{In: 3, Out: 50}, th.DesiredRates(false))
 }
