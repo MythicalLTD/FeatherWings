@@ -30,6 +30,7 @@ import (
 	"github.com/mythicalltd/featherwings/server/filesystem"
 	"github.com/mythicalltd/featherwings/server/filesystem/quotas"
 	"github.com/mythicalltd/featherwings/server/operations"
+	"github.com/mythicalltd/featherwings/server/schedules"
 	"github.com/mythicalltd/featherwings/system"
 )
 
@@ -113,6 +114,10 @@ type Server struct {
 
 	// Cancel functions for backups and installations that can be aborted.
 	aborts abortRegistry
+
+	// Daemon side schedules of this server.
+	schedulesOnce sync.Once
+	schedules     *schedules.Manager
 }
 
 // New returns a new server instance with a context and all of the default
@@ -146,6 +151,7 @@ func New(client remote.Client) (*Server, error) {
 // using the context on the server struct. This will cancel any running install
 // processes for the server as well.
 func (s *Server) CleanupForDestroy() {
+	s.stopSchedules()
 	s.CtxCancel()
 	s.Events().Destroy()
 	s.DestroyAllSinks()
@@ -495,6 +501,23 @@ func (s *Server) RemoveAllServerBackups() error {
 	if config.Get().System.Backups.PBS.Enabled {
 		if err := backup.ForgetServerSnapshots(s.Context(), s.ID()); err != nil {
 			s.Log().WithField("error", err).Warn("failed to forget PBS snapshots while removing server backups")
+			if localErr == nil {
+				localErr = err
+			}
+		}
+	}
+	// Forget restic and kopia snapshots of this server when those adapters are enabled.
+	if config.Get().System.Backups.Restic.Enabled {
+		if err := backup.ForgetResticServerSnapshots(s.Context(), s.ID()); err != nil {
+			s.Log().WithField("error", err).Warn("failed to forget restic snapshots while removing server backups")
+			if localErr == nil {
+				localErr = err
+			}
+		}
+	}
+	if config.Get().System.Backups.Kopia.Enabled {
+		if err := backup.ForgetKopiaServerSnapshots(s.Context(), s.ID()); err != nil {
+			s.Log().WithField("error", err).Warn("failed to forget kopia snapshots while removing server backups")
 			if localErr == nil {
 				localErr = err
 			}

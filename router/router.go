@@ -282,6 +282,16 @@ func Configure(m *wserver.Manager, client remote.Client) *gin.Engine {
 			backup.DELETE("/:backup/abort", postServerBackupAbort)
 		}
 
+		schedulesGroup := server.Group("/schedules")
+		{
+			schedulesGroup.GET("", getServerSchedules)
+			schedulesGroup.PUT("", putServerSchedules)
+			schedulesGroup.POST("/sync", postServerSchedulesSync)
+			schedulesGroup.POST("/:schedule/trigger", postServerScheduleTrigger)
+			schedulesGroup.POST("/:schedule/abort", postServerScheduleAbort)
+			schedulesGroup.DELETE("/:schedule", deleteServerSchedule)
+		}
+
 		firewallGroup := server.Group("/firewall")
 		{
 			firewallGroup.GET("", getFirewallRules)

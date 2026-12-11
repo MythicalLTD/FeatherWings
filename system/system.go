@@ -7,6 +7,7 @@ import (
 	"net"
 	"runtime"
 	"strings"
+	"sync"
 
 	"golang.org/x/sys/unix"
 
@@ -73,6 +74,37 @@ var Features = map[string]bool{
 	// The server configuration accepts a crash_policy, and state reports
 	// carry the exit code and OOM flag of a crashed process.
 	"crash_policy": true,
+	// GET/PUT /api/servers/:server/schedules with trigger and abort routes run
+	// synced schedules inside the daemon.
+	"daemon_schedules": true,
+}
+
+var (
+	dynamicFeaturesMu sync.RWMutex
+	dynamicFeatures   = map[string]func() bool{}
+)
+
+// RegisterFeature adds a capability whose value is computed each time the
+// features are reported, for example because it depends on the configuration.
+func RegisterFeature(name string, fn func() bool) {
+	dynamicFeaturesMu.Lock()
+	dynamicFeatures[name] = fn
+	dynamicFeaturesMu.Unlock()
+}
+
+// CurrentFeatures returns the static capabilities together with the current
+// value of every registered dynamic capability.
+func CurrentFeatures() map[string]bool {
+	out := make(map[string]bool, len(Features)+len(dynamicFeatures))
+	for k, v := range Features {
+		out[k] = v
+	}
+	dynamicFeaturesMu.RLock()
+	defer dynamicFeaturesMu.RUnlock()
+	for k, fn := range dynamicFeatures {
+		out[k] = fn()
+	}
+	return out
 }
 
 type Information struct {
@@ -193,7 +225,7 @@ func GetSystemInformation() (*Information, error) {
 
 	return &Information{
 		Version:  Version,
-		Features: Features,
+		Features: CurrentFeatures(),
 		Docker: DockerInformation{
 			Version: version.Version,
 			Cgroups: DockerCgroups{

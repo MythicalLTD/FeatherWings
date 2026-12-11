@@ -208,6 +208,18 @@ func (s *Server) RestoreBackup(b backup.BackupInterface, reader io.ReadCloser, t
 		}
 	}
 
+	// Snapshot adapters (restic, kopia) skip entries on the egg denylist while
+	// restoring, so a backup never overwrites a protected path.
+	if rf, ok := b.(backup.RestoreFilterer); ok {
+		fsys := s.Filesystem()
+		rf.SetRestoreFilter(func(p string, dir bool) bool {
+			if fsys.IsIgnored("/"+p) != nil {
+				return false
+			}
+			return !dir || fsys.IsIgnored("/"+p+"/") == nil
+		})
+	}
+
 	// PBS (and similar) adapters can restore an entire archive directly into the
 	// server data directory without a local tar stream.
 	if dr, ok := b.(backup.DirectRestorer); ok {

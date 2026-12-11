@@ -262,7 +262,7 @@ type ServerDenyTokenRequest struct {
 
 // ServerBackupRestoreRequest configures restore operations.
 type ServerBackupRestoreRequest struct {
-	Adapter           backup.AdapterType `json:"adapter" binding:"required,oneof=wings s3 pbs resumable"`
+	Adapter           backup.AdapterType `json:"adapter" binding:"required,oneof=wings s3 pbs resumable restic kopia"`
 	TruncateDirectory bool               `json:"truncate_directory"`
 	DownloadURL       string             `json:"download_url"`
 	// Headers are optional request headers (e.g. a short-lived bearer token)
@@ -291,7 +291,7 @@ type ServerBackupListResponse struct {
 
 // ServerBackupCreateRequest defines the payload for creating a backup.
 type ServerBackupCreateRequest struct {
-	Adapter backup.AdapterType `json:"adapter" binding:"required,oneof=wings s3 pbs resumable"`
+	Adapter backup.AdapterType `json:"adapter" binding:"required,oneof=wings s3 pbs resumable restic kopia"`
 	UUID    string             `json:"uuid" binding:"required"`
 	Ignore  string             `json:"ignore"`
 }

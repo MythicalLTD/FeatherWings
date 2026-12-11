@@ -458,6 +458,121 @@ type Backups struct {
 	// the panel may request adapter "pbs" so server files are streamed with
 	// proxmox-backup-client (pxar) instead of writing local tar.gz archives.
 	PBS PBSBackups `yaml:"pbs"`
+
+	// Restic configures the optional "restic" adapter, which stores
+	// deduplicated, incremental snapshots of server files in a restic
+	// repository instead of writing local tar.gz archives.
+	Restic ResticBackups `yaml:"restic"`
+
+	// Kopia configures the optional "kopia" adapter, which stores deduplicated,
+	// incremental snapshots of server files in a kopia repository.
+	Kopia KopiaBackups `yaml:"kopia"`
+}
+
+// BackupRetention is an optional keep policy applied by the restic and kopia
+// adapters after each snapshot of a server. When every value is zero nothing
+// is expired by the daemon and the panel stays in charge of deleting backups.
+type BackupRetention struct {
+	KeepLast    int `json:"keep_last" yaml:"keep_last"`
+	KeepHourly  int `json:"keep_hourly" yaml:"keep_hourly"`
+	KeepDaily   int `json:"keep_daily" yaml:"keep_daily"`
+	KeepWeekly  int `json:"keep_weekly" yaml:"keep_weekly"`
+	KeepMonthly int `json:"keep_monthly" yaml:"keep_monthly"`
+	KeepYearly  int `json:"keep_yearly" yaml:"keep_yearly"`
+}
+
+// Enabled reports whether any keep value is set.
+func (r BackupRetention) Enabled() bool {
+	return r.KeepLast > 0 || r.KeepHourly > 0 || r.KeepDaily > 0 || r.KeepWeekly > 0 || r.KeepMonthly > 0 || r.KeepYearly > 0
+}
+
+// ResticBackups holds the settings used by the "restic" backup adapter.
+type ResticBackups struct {
+	// Enabled marks this node as able to use restic as a backup destination.
+	Enabled bool `default:"false" json:"enabled" yaml:"enabled"`
+
+	// Binary is the restic executable path or name.
+	Binary string `default:"restic" json:"binary" yaml:"binary"`
+
+	// Repository is the restic repository, for example "/var/lib/featherpanel/restic",
+	// "s3:s3.amazonaws.com/bucket/path", "b2:bucket:path", "sftp:user@host:/path"
+	// or "rclone:remote:path". It is passed as RESTIC_REPOSITORY.
+	Repository string `json:"repository" yaml:"repository"`
+
+	// Password is the repository password (RESTIC_PASSWORD). PasswordFile
+	// (RESTIC_PASSWORD_FILE) or PasswordEnv, the name of an environment variable
+	// of the daemon holding the password, may be used instead.
+	Password     string `json:"password" yaml:"password"`
+	PasswordFile string `json:"password_file" yaml:"password_file"`
+	PasswordEnv  string `json:"password_env" yaml:"password_env"`
+
+	// Env holds extra environment variables for restic, such as
+	// AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, B2_ACCOUNT_ID or B2_ACCOUNT_KEY.
+	Env map[string]string `json:"env" yaml:"env"`
+
+	// Host is the host name stored with each snapshot (--host).
+	Host string `default:"featherwings" json:"host" yaml:"host"`
+
+	// AutoInit initializes the repository when it does not exist yet.
+	AutoInit bool `default:"true" json:"auto_init" yaml:"auto_init"`
+
+	// Compression is passed as --compression (auto, off or max).
+	Compression string `default:"auto" json:"compression" yaml:"compression"`
+
+	// ReadConcurrency is passed as --read-concurrency when greater than zero.
+	ReadConcurrency int `json:"read_concurrency" yaml:"read_concurrency"`
+
+	// PackSize is passed as --pack-size (MiB) when greater than zero.
+	PackSize int `json:"pack_size" yaml:"pack_size"`
+
+	// Prune removes unreferenced data when snapshots are forgotten.
+	Prune bool `default:"false" json:"prune" yaml:"prune"`
+
+	// Retention is an optional keep policy applied per server after each backup.
+	Retention BackupRetention `json:"retention" yaml:"retention"`
+}
+
+// KopiaBackups holds the settings used by the "kopia" backup adapter.
+type KopiaBackups struct {
+	// Enabled marks this node as able to use kopia as a backup destination.
+	Enabled bool `default:"false" json:"enabled" yaml:"enabled"`
+
+	// Binary is the kopia executable path or name.
+	Binary string `default:"kopia" json:"binary" yaml:"binary"`
+
+	// ConfigFile is the kopia repository connection file used by the daemon.
+	// When empty, "kopia/repository.config" in the root directory is used.
+	ConfigFile string `json:"config_file" yaml:"config_file"`
+
+	// RepositoryType and RepositoryFlags describe the repository to connect to
+	// when ConfigFile does not exist yet, e.g. "filesystem" with
+	// ["--path=/var/lib/featherpanel/kopia"], or "s3" with
+	// ["--bucket=backups", "--endpoint=s3.example.com"]. Every flag must start
+	// with "--". Credentials belong in Env (AWS_SECRET_ACCESS_KEY, B2_KEY, ...).
+	RepositoryType  string   `json:"repository_type" yaml:"repository_type"`
+	RepositoryFlags []string `json:"repository_flags" yaml:"repository_flags"`
+
+	// Password is the repository password (KOPIA_PASSWORD). PasswordEnv, the
+	// name of an environment variable of the daemon holding it, may be used instead.
+	Password    string `json:"password" yaml:"password"`
+	PasswordEnv string `json:"password_env" yaml:"password_env"`
+
+	// Env holds extra environment variables for kopia.
+	Env map[string]string `json:"env" yaml:"env"`
+
+	// AutoCreate creates the repository when connecting to it fails.
+	AutoCreate bool `default:"true" json:"auto_create" yaml:"auto_create"`
+
+	// Compression is the compression algorithm set in the policy of every
+	// server directory, e.g. "zstd" or "s2-default". Empty keeps kopia's default.
+	Compression string `json:"compression" yaml:"compression"`
+
+	// Parallel is passed as --parallel to snapshot create when greater than zero.
+	Parallel int `json:"parallel" yaml:"parallel"`
+
+	// Retention is an optional keep policy set on every server directory. When
+	// it is not set, snapshots are pinned so kopia never expires them itself.
+	Retention BackupRetention `json:"retention" yaml:"retention"`
 }
 
 // PBSBackups holds Proxmox Backup Client settings used by the "pbs" backup adapter.

@@ -41,6 +41,7 @@ const (
 	PermissionReceiveTransfer  = "admin.websocket.transfer"
 	PermissionReceiveBackups   = "backup.read"
 	PermissionFileArchive      = "file.archive"
+	PermissionReceiveSchedules = "schedule.read"
 )
 
 // writeTimeout is how long a single write to a websocket may take before the
@@ -222,6 +223,13 @@ func (h *Handler) SendJson(v Message) error {
 	// them over the socket.
 	if strings.HasPrefix(string(v.Event), server.BackupCompletedEvent) {
 		if !j.HasPermission(PermissionReceiveBackups) {
+			return nil
+		}
+	}
+
+	// Daemon schedule runs are only shown to users who can see schedules.
+	if strings.HasPrefix(string(v.Event), "daemon schedule") {
+		if !j.HasPermission(PermissionReceiveSchedules) {
 			return nil
 		}
 	}

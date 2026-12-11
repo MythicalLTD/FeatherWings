@@ -77,6 +77,15 @@ func getDownloadBackup(c *gin.Context) {
 	b, st, err := backup.LocateLocal(client, token.BackupUuid, token.ServerUuid)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
+			// Backups stored with the restic or kopia adapter are exported
+			// from their repository while they are downloaded.
+			if sb, serr := findSnapshotBackup(c.Request.Context(), client, token.BackupUuid, token.ServerUuid); serr != nil {
+				middleware.CaptureAndAbort(c, serr)
+				return
+			} else if sb != nil {
+				serveSnapshotDownload(c, sb)
+				return
+			}
 			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{
 				"error": "The requested backup was not found on this server.",
 			})

@@ -269,6 +269,13 @@ func (m *Manager) InitServer(uuid string, data remote.ServerConfigurationRespons
 		s.Filesystem().HasSpaceAvailable(true)
 	}
 
+	// Start the schedule engine right away when the server has saved schedules.
+	if p := s.schedulesPath(); p != "" {
+		if _, err := os.Stat(p); err == nil {
+			s.Schedules()
+		}
+	}
+
 	return s, nil
 }
 

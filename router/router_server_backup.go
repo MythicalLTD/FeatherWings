@@ -72,6 +72,10 @@ func postServerBackup(c *gin.Context) {
 		adapter = backup.NewPBS(client, backupUuid, s.ID(), data.Ignore)
 	case backup.ResumableBackupAdapter:
 		adapter = backup.NewResumable(client, backupUuid, s.ID(), data.Ignore)
+	case backup.ResticAdapter:
+		adapter = backup.NewRestic(client, backupUuid, s.ID(), data.Ignore)
+	case backup.KopiaAdapter:
+		adapter = backup.NewKopia(client, backupUuid, s.ID(), data.Ignore)
 	default:
 		middleware.CaptureAndAbort(c, errors.New("router/backups: provided adapter is not valid: "+string(data.Adapter)))
 		return
@@ -199,6 +203,31 @@ func postServerRestoreBackup(c *gin.Context) {
 			s.Events().Publish(server.DaemonMessageEvent, "Completed server restoration from Proxmox Backup Server.")
 			s.Events().Publish(server.BackupRestoreCompletedEvent, "")
 			logger.Info("completed server restoration from PBS backup")
+			s.SetRestoring(false)
+		}(s, b, logger)
+		hasError = false
+		c.Status(http.StatusAccepted)
+		return
+	}
+
+	if isSnapshotAdapter(data.Adapter) {
+		b, err := locateSnapshotBackup(c.Request.Context(), data.Adapter, client, backupUuid, sourceID)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": "The requested backup was not found in the " + string(data.Adapter) + " repository."})
+				return
+			}
+			middleware.CaptureAndAbort(c, err)
+			return
+		}
+		go func(s *server.Server, b backup.BackupInterface, logger *log.Entry) {
+			logger.Info("starting restoration process for server backup using " + string(data.Adapter) + " driver")
+			if err := s.RestoreBackup(b, nil, data.TruncateDirectory); err != nil {
+				logger.WithField("error", err).Error("failed to restore " + string(data.Adapter) + " backup to server")
+			}
+			s.Events().Publish(server.DaemonMessageEvent, "Completed server restoration from "+string(data.Adapter)+" snapshot.")
+			s.Events().Publish(server.BackupRestoreCompletedEvent, "")
+			logger.Info("completed server restoration from " + string(data.Adapter) + " snapshot")
 			s.SetRestoring(false)
 		}(s, b, logger)
 		hasError = false
@@ -338,6 +367,14 @@ func deleteServerBackup(c *gin.Context) {
 			middleware.CaptureAndAbort(c, perr)
 			return
 		}
+	}
+
+	if found, err := removeSnapshotBackup(c.Request.Context(), client, backupUUID, serverID); err != nil {
+		middleware.CaptureAndAbort(c, err)
+		return
+	} else if found {
+		c.Status(http.StatusNoContent)
+		return
 	}
 
 	c.AbortWithStatusJSON(http.StatusNotFound, gin.H{
@@ -581,6 +618,14 @@ func deleteKeptBackup(c *gin.Context) {
 			middleware.CaptureAndAbort(c, perr)
 			return
 		}
+	}
+
+	if found, err := removeSnapshotBackup(c.Request.Context(), client, backupUUID, serverID); err != nil {
+		middleware.CaptureAndAbort(c, err)
+		return
+	} else if found {
+		c.Status(http.StatusNoContent)
+		return
 	}
 
 	c.AbortWithStatusJSON(http.StatusNotFound, gin.H{
