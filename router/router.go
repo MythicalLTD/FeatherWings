@@ -116,6 +116,7 @@ func Configure(m *wserver.Manager, client remote.Client) *gin.Engine {
 	router.GET("/download/backup", getDownloadBackup)
 	router.HEAD("/download/backup", getDownloadBackup)
 	router.GET("/download/file", getDownloadFile)
+	router.GET("/download/directory", getDownloadDirectory)
 	router.HEAD("/download/file", getDownloadFile)
 	router.POST("/upload/file", postServerUploadFiles)
 	router.GET("/upload/chunk", getServerChunkedUpload)
@@ -155,6 +156,11 @@ func Configure(m *wserver.Manager, client remote.Client) *gin.Engine {
 	protected.GET("/api/system/ips", getSystemIps)
 	protected.GET("/api/system/utilization", getSystemUtilization)
 	protected.GET("/api/system/bandwidth", getSystemBandwidth)
+	protected.GET("/api/system/stats/ws", getSystemStatsWS)
+	protected.GET("/api/system/logs", getSystemLogs)
+	protected.GET("/api/system/logs/:file/ws", getSystemLogWS)
+	protected.GET("/api/servers/utilization/ws", getServersUtilizationWS)
+	protected.POST("/api/permissions/invalidate", postPermissionsInvalidate)
 	protected.POST("/api/system/terminal/exec", postSystemHostCommand)
 
 	// Configuration management routes (new, preserves comments)
@@ -197,10 +203,12 @@ func Configure(m *wserver.Manager, client remote.Client) *gin.Engine {
 		server.POST("/completion", postServerCompletion)
 		server.POST("/exec", postServerContainerExec)
 		server.POST("/install", postServerInstall)
+		server.POST("/install/abort", postServerInstallAbort)
 		server.POST("/reinstall", postServerReinstall)
 		server.POST("/sync", postServerSync)
 		server.POST("/reconcile", postServerReconcile)
 		server.POST("/ws/deny", postServerDenyWSTokens)
+		server.POST("/ws/permissions", postServerWSPermissions)
 
 		// This archive request causes the archive to start being created
 		// this should only be triggered by the panel.
@@ -245,6 +253,15 @@ func Configure(m *wserver.Manager, client remote.Client) *gin.Engine {
 			files.DELETE("/operations/:operation", deleteServerFileOperation)
 			files.POST("/chmod", postServerChmodFile)
 			files.GET("/search", getFilesBySearch)
+			files.GET("/lines", getServerFileLines)
+			files.POST("/stat", postServerFilesStat)
+			files.GET("/largest-directories", getServerLargestDirectories)
+			files.GET("/largest_directories", getServerLargestDirectories)
+			files.POST("/create-symlink", postServerCreateSymlink)
+			files.POST("/create_symlink", postServerCreateSymlink)
+			files.POST("/patch", postServerFilesPatch)
+			files.POST("/sqlite-query", postServerFilesSqliteQuery)
+			files.POST("/sqlite_query", postServerFilesSqliteQuery)
 
 			files.GET("/pull", middleware.RemoteDownloadEnabled(), getServerPullingFiles)
 			files.POST("/pull", middleware.RemoteDownloadEnabled(), postServerPullRemoteFile)
@@ -261,6 +278,8 @@ func Configure(m *wserver.Manager, client remote.Client) *gin.Engine {
 			backup.POST("", postServerBackup)
 			backup.POST("/:backup/restore", postServerRestoreBackup)
 			backup.DELETE("/:backup", deleteServerBackup)
+			backup.POST("/:backup/abort", postServerBackupAbort)
+			backup.DELETE("/:backup/abort", postServerBackupAbort)
 		}
 
 		firewallGroup := server.Group("/firewall")

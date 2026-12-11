@@ -110,6 +110,9 @@ type Server struct {
 
 	// Runs state reports one at a time, in the order they were queued.
 	stateReports stateReporter
+
+	// Cancel functions for backups and installations that can be aborted.
+	aborts abortRegistry
 }
 
 // New returns a new server instance with a context and all of the default

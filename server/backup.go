@@ -108,8 +108,21 @@ func (s *Server) Backup(b backup.BackupInterface) (err error) {
 		}
 	}
 
-	ad, err := b.Generate(s.Context(), s.Filesystem(), ignored)
+	ctx, abort := s.aborts.startBackup(s.Context(), b.Identifier())
+	ad, err := b.Generate(ctx, s.Filesystem(), ignored)
+	aborted := s.aborts.finishBackup(b.Identifier(), abort)
+	if err == nil && aborted {
+		// The abort arrived after the archive was finished; drop it so that
+		// the result matches what the caller was told.
+		_ = b.Remove()
+		err = ErrBackupAborted
+	}
 	if err != nil {
+		if aborted {
+			_ = b.Remove()
+			err = errors.Append(ErrBackupAborted, err)
+			s.Log().WithField("backup", b.Identifier()).Info("backup was aborted")
+		}
 		if err := s.notifyPanelOfBackup(b.Identifier(), &backup.ArchiveDetails{}, false); err != nil {
 			s.Log().WithFields(log.Fields{
 				"backup": b.Identifier(),
@@ -122,6 +135,7 @@ func (s *Server) Backup(b backup.BackupInterface) (err error) {
 		s.Events().Publish(BackupCompletedEvent+":"+b.Identifier(), map[string]interface{}{
 			"uuid":          b.Identifier(),
 			"is_successful": false,
+			"is_aborted":    aborted,
 			"checksum":      "",
 			"checksum_type": "sha1",
 			"file_size":     0,

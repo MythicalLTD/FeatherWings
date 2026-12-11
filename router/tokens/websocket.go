@@ -126,11 +126,25 @@ func (p *WebsocketPayload) HasPermission(permission string) bool {
 	p.RLock()
 	defer p.RUnlock()
 
-	for _, k := range p.Permissions {
-		if k == permission || (!strings.HasPrefix(permission, "admin") && k == "*") {
-			return !p.denylistedLocked()
-		}
+	if !PermissionsAllow(p.effectivePermissionsLocked(), permission) {
+		return false
 	}
+	return !p.denylistedLocked()
+}
 
-	return false
+// effectivePermissionsLocked returns the permissions pushed by the Panel for
+// the token's user and server when they are newer than the token, otherwise
+// the permissions in the token.
+func (p *WebsocketPayload) effectivePermissionsLocked() []string {
+	if p.ServerUUID == "" || p.UserUUID == "" {
+		return p.Permissions
+	}
+	o, ok := GetPushedPermissions(p.ServerUUID, p.UserUUID)
+	if !ok {
+		return p.Permissions
+	}
+	if p.IssuedAt != nil && p.IssuedAt.Time.After(o.SetAt) {
+		return p.Permissions
+	}
+	return o.Permissions
 }

@@ -36,6 +36,34 @@ var Features = map[string]bool{
 	"keep_backups_on_delete":     true,
 	// system.allocation_firewall and GET/POST /api/firewall/allocations.
 	"allocation_firewall": true,
+	// Filesystem operations report progress over the websocket and can be
+	// canceled with DELETE /api/servers/:server/files/operations/:operation.
+	"file_op_progress": true,
+	// File revisions (GET /files/revisions) and collaborative editing.
+	"file_history":       true,
+	"file_collaboration": true,
+	// Deleted files are moved to a per-server trash that can be restored.
+	"trash": true,
+	// POST /api/servers/:server/backup/:backup/abort and
+	// POST /api/servers/:server/install/abort.
+	"backup_abort":  true,
+	"install_abort": true,
+	// GET /download/directory streams a directory as tar.gz, tar or zip.
+	"directory_download": true,
+	// Extra file endpoints under /api/servers/:server/files.
+	"files_patch":         true,
+	"sqlite_query":        true,
+	"largest_directories": true,
+	"file_lines":          true,
+	"file_stat":           true,
+	"create_symlink":      true,
+	// /api/servers/utilization/ws, /api/system/stats/ws and
+	// /api/system/logs/:file/ws.
+	"aggregate_ws": true,
+	"system_logs":  true,
+	// POST /api/servers/:server/ws/permissions and
+	// POST /api/permissions/invalidate.
+	"ws_live_permissions": true,
 }
 
 type Information struct {

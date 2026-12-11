@@ -153,6 +153,17 @@ type InstallationProcess struct {
 	Server *Server
 	Script *remote.InstallationScript
 	client *client.Client
+	// ctx is canceled when the installation is aborted through the API.
+	ctx context.Context
+}
+
+// context returns the context for the installation, which is canceled when
+// the server is deleted or the installation is aborted.
+func (ip *InstallationProcess) context() context.Context {
+	if ip.ctx != nil {
+		return ip.ctx
+	}
+	return ip.Server.Context()
 }
 
 // NewInstallationProcess returns a new installation process struct that will be
@@ -274,11 +285,26 @@ func (ip *InstallationProcess) Run() error {
 		ip.Server.installing.Store(false)
 	}()
 
+	ctx, abort := ip.Server.aborts.startInstall(ip.Server.Context())
+	ip.ctx = ctx
+	aborted := func() bool { return ip.Server.aborts.installAborted(abort) }
+	defer ip.Server.aborts.finishInstall(abort)
+
 	if err := ip.BeforeExecute(); err != nil {
+		if aborted() {
+			_ = ip.RemoveContainer()
+			ip.Server.Events().Publish(DaemonMessageEvent, "Installation process aborted.")
+			return ErrInstallAborted
+		}
 		return err
 	}
 
 	cID, executeErr := ip.Execute()
+	if aborted() {
+		// Stop and remove the installer container right away; the files it
+		// already wrote are left in place.
+		executeErr = ErrInstallAborted
+	}
 	if cID == "" {
 		_ = ip.RemoveContainer()
 		return executeErr
@@ -347,7 +373,7 @@ func (ip *InstallationProcess) pullInstallationImage() error {
 	// fails. The image is looked up by reference, so equivalent forms such as
 	// "alpine:latest" and "docker.io/library/alpine:latest" both match.
 	fallbackToLocal := func(pullErr error) error {
-		if _, ierr := ip.client.ImageInspect(ip.Server.Context(), ip.Script.ContainerImage); ierr != nil {
+		if _, ierr := ip.client.ImageInspect(ip.context(), ip.Script.ContainerImage); ierr != nil {
 			if !client.IsErrNotFound(ierr) {
 				return ierr
 			}
@@ -361,7 +387,7 @@ func (ip *InstallationProcess) pullInstallationImage() error {
 		return nil
 	}
 
-	r, err := ip.client.ImagePull(ip.Server.Context(), ip.Script.ContainerImage, imagePullOptions)
+	r, err := ip.client.ImagePull(ip.context(), ip.Script.ContainerImage, imagePullOptions)
 	if err != nil {
 		return fallbackToLocal(err)
 	}
@@ -499,7 +525,7 @@ func (ip *InstallationProcess) Execute() (string, error) {
 	// Create a child context that is canceled once this function is done running. This
 	// will also be canceled if the parent context (from the Server struct) is canceled
 	// which occurs if the server is deleted.
-	ctx, cancel := context.WithCancel(ip.Server.Context())
+	ctx, cancel := context.WithCancel(ip.context())
 	defer cancel()
 
 	conf := &container.Config{
@@ -634,6 +660,10 @@ func (ip *InstallationProcess) Execute() (string, error) {
 func (ip *InstallationProcess) waitForInstallationContainer(sChan <-chan container.WaitResponse, eChan <-chan error) error {
 	select {
 	case err := <-eChan:
+		if ip.ctx != nil && ip.ctx.Err() != nil && ip.Server.Context().Err() == nil {
+			ip.Server.Events().Publish(DaemonMessageEvent, "Installation process aborted.")
+			return ErrInstallAborted
+		}
 		ip.Server.Events().Publish(DaemonMessageEvent, "Installation process failed: "+err.Error())
 		return err
 	case response := <-sChan:
