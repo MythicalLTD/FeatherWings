@@ -2,6 +2,12 @@
 
 ### Added
 
+- Private networks through FeatherProxy by @nayskutzu, off by default (`featherproxy.enabled`):
+  - When a server container is created (on install and on every start), Wings asks the local FeatherProxy agent for the server's private networks. It adds the agent's `FEATHERPROXY_*` variables (`FEATHERPROXY_IP`, `FEATHERPROXY_HOSTNAME`, `FEATHERPROXY_NETWORK`, `FEATHERPROXY_DNS` and one `FEATHERPROXY_IP_<NETWORK>` per network) and puts the internal resolver first in the container's DNS, then has the agent attach the container with its fixed address before it starts. Servers without networks are created as before.
+  - Deleting a server asks the agent to detach its container.
+  - `/api/featherproxy/*` lets the Panel reach the agent through Wings with the node token: `GET system`, `topology`, `peers`, `networks`, `proxies` and `servers/:uuid`, `PUT topology`, `POST servers/:uuid/attach` and `DELETE servers/:uuid`. Anything else answers 404; a disabled integration answers 503 and an agent that does not answer 502.
+  - The agent's token is read from its configuration (`featherproxy.config_file`, default `/etc/featherproxy/config.yml`) unless `featherproxy.token` is set. When the agent cannot be reached the server starts without its private networks, or fails to start with `featherproxy.required: true`.
+  - `/api/system` lists `private_networks` while the integration is on and the agent answers (checked at most every 30 seconds).
 - Per-server crash policy (`crash_policy`: auto restart, maximum restarts, window and cooldown) with exit code and out of memory flag in crash state reports, per-user hidden file patterns (`ignored_files` in tokens, SFTP and `ws/permissions`) applied to listings, reads, writes and archives, and host device passthrough (`devices`) mapped to Docker devices; `/api/system` lists `crash_policy`, `user_ignored_files` and `device_passthrough`. by @nayskutzu
 - `restic` and `kopia` backup adapters (`system.backups.restic`, `system.backups.kopia`) with incremental snapshots, ignore and denylist handling, restore, delete and download, reported as `backup_restic`/`backup_kopia` in `/api/system`; and a daemon schedule engine (`/api/servers/:server/schedules`, `daemon_schedules`) with cron, conditions, branching, console and state waits and file steps by @nayskutzu.
 - Daemon capabilities matching Calagopus Wings by @nayskutzu:

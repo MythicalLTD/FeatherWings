@@ -22,6 +22,7 @@ import (
 
 	"github.com/mythicalltd/featherwings/config"
 	"github.com/mythicalltd/featherwings/environment"
+	"github.com/mythicalltd/featherwings/internal/featherproxy"
 	"github.com/mythicalltd/featherwings/system"
 )
 
@@ -467,6 +468,18 @@ func (e *Environment) Create() error {
 		dns = cfg.Docker.Network.Dns
 	}
 
+	// Private networks from the FeatherProxy agent: their FEATHERPROXY_*
+	// variables and the internal resolver are set here, and the container is
+	// attached to the networks once it exists.
+	privateNetworks, err := e.privateNetworks(ctx)
+	if err != nil {
+		return err
+	}
+	if privateNetworks != nil {
+		conf.Env = featherproxy.MergeEnv(conf.Env, privateNetworks.Env)
+		dns = featherproxy.MergeDNS(privateNetworks.DNS, dns)
+	}
+
 	hostConf := &container.HostConfig{
 		PortBindings: a.DockerBindings(),
 
@@ -527,6 +540,56 @@ func (e *Environment) Create() error {
 		return errors.Wrap(err, "environment/docker: failed to create container")
 	}
 
+	if privateNetworks != nil {
+		if err := e.attachPrivateNetworks(ctx); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// privateNetworks asks the FeatherProxy agent which private networks the
+// server belongs to. It returns nil when the integration is off, the server
+// has none, or the agent cannot be reached and is not required.
+func (e *Environment) privateNetworks(ctx context.Context) (*featherproxy.ServerInfo, error) {
+	cfg := config.Get().FeatherProxy
+	if !cfg.Enabled {
+		return nil, nil
+	}
+	client, err := featherproxy.FromConfig(cfg)
+	if err == nil {
+		var info *featherproxy.ServerInfo
+		info, err = client.Server(ctx, e.Id)
+		if err == nil {
+			if len(info.Networks) == 0 {
+				return nil, nil
+			}
+			return info, nil
+		}
+	}
+	if cfg.Required {
+		return nil, errors.WrapIf(err, "environment/docker: could not get private networks from FeatherProxy")
+	}
+	e.log().WithField("error", err).Warn("environment/docker: FeatherProxy unavailable, starting without private networks")
+	return nil, nil
+}
+
+// attachPrivateNetworks has the agent connect the new container to its
+// private networks before it starts.
+func (e *Environment) attachPrivateNetworks(ctx context.Context) error {
+	cfg := config.Get().FeatherProxy
+	client, err := featherproxy.FromConfig(cfg)
+	if err == nil {
+		err = client.Attach(ctx, e.Id)
+	}
+	if err == nil {
+		return nil
+	}
+	if cfg.Required {
+		return errors.WrapIf(err, "environment/docker: could not attach private networks")
+	}
+	e.log().WithField("error", err).Warn("environment/docker: could not attach private networks, the agent will retry")
 	return nil
 }
 

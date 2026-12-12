@@ -558,6 +558,10 @@ func deleteServer(c *gin.Context) {
 		}
 	}
 
+	// Disconnect the container from its FeatherProxy private networks. The
+	// agent also notices the container going away, so failures only get logged.
+	detachPrivateNetworks(c.Request.Context(), ID)
+
 	// Clean up proxy configurations and certificates for this server
 	serverIP := s.Config().Allocations.DefaultMapping.Ip
 	if serverIP != "" {

@@ -801,6 +801,34 @@ type Configuration struct {
 
 	// Health controls the thresholds used by the readiness check.
 	Health HealthConfiguration `json:"-" yaml:"health"`
+
+	// FeatherProxy connects server containers to private networks managed by
+	// the FeatherProxy agent running on this node.
+	FeatherProxy FeatherProxyConfiguration `json:"featherproxy" yaml:"featherproxy"`
+}
+
+// FeatherProxyConfiguration points Wings at the local FeatherProxy agent.
+type FeatherProxyConfiguration struct {
+	// Enabled turns on the integration. Servers then get their private network
+	// addresses, FEATHERPROXY_* variables and internal DNS when created.
+	Enabled bool `default:"false" json:"enabled" yaml:"enabled"`
+
+	// Url is the base URL of the agent's API.
+	Url string `default:"http://127.0.0.1:8443" json:"url" yaml:"url"`
+
+	// Token is the agent's API token. When empty it is read from ConfigFile.
+	Token string `json:"-" yaml:"token"`
+
+	// ConfigFile is the agent's configuration, read for its API token when
+	// Token is empty.
+	ConfigFile string `default:"/etc/featherproxy/config.yml" json:"config_file" yaml:"config_file"`
+
+	// Timeout, in seconds, of a request to the agent.
+	Timeout int `default:"5" json:"timeout" yaml:"timeout"`
+
+	// Required makes a server fail to start when the agent cannot be reached.
+	// Otherwise the server starts without its private networks.
+	Required bool `default:"false" json:"required" yaml:"required"`
 }
 
 // MetricsConfiguration controls the Prometheus /metrics endpoint. It is off by
