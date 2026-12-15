@@ -175,6 +175,8 @@ func Configure(m *wserver.Manager, client remote.Client) *gin.Engine {
 
 	protected.GET("/api/firewall/allocations", getAllocationFirewall)
 	protected.POST("/api/firewall/allocations/reconcile", postAllocationFirewallReconcile)
+	protected.GET("/api/network/manager/status", getNetworkManagerStatus)
+	protected.POST("/api/network/manager/reconcile", postNetworkManagerReconcile)
 
 	protected.GET("/api/servers", getAllServers)
 	protected.POST("/api/servers", postCreateServer)

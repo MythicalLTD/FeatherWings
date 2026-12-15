@@ -18,6 +18,7 @@ import (
 	"github.com/mythicalltd/featherwings/firewall/allocfw"
 	"github.com/mythicalltd/featherwings/internal/diagnostics"
 	"github.com/mythicalltd/featherwings/internal/selfupdate"
+	"github.com/mythicalltd/featherwings/networkmanager"
 	"github.com/mythicalltd/featherwings/router/middleware"
 	"github.com/mythicalltd/featherwings/router/tokens"
 	"github.com/mythicalltd/featherwings/server"
@@ -308,6 +309,20 @@ func postCreateServer(c *gin.Context) {
 		return
 	}
 
+	// Reject new server allocations that would claim a reserved FeatherWings infrastructure listener.
+	// Existing servers are not retroactively blocked; this preflight only runs for a new registration.
+	if network := networkmanager.Default(); network != nil {
+		bindings := networkmanager.BindingsFromAllocations(install.Server().ID(), install.Server().Config().AllocationsSnapshot())
+		if conflicts := network.CheckAllocationBindings(bindings); len(conflicts) > 0 {
+			install.Server().CleanupForDestroy()
+			c.AbortWithStatusJSON(http.StatusConflict, gin.H{
+				"error": "The requested server allocations conflict with protected FeatherWings infrastructure ports.",
+				"conflicts": conflicts,
+			})
+			return
+		}
+	}
+
 	// Plop that server instance onto the request so that it can be referenced in
 	// requests from here-on out.
 	if !manager.AddIfMissing(install.Server()) {
@@ -317,6 +332,7 @@ func postCreateServer(c *gin.Context) {
 		})
 		return
 	}
+
 
 	// Begin the installation process in the background to not block the request
 	// cycle. If there are any errors they will be logged and communicated back

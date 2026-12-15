@@ -23,6 +23,7 @@ import (
 	"github.com/mythicalltd/featherwings/config"
 	"github.com/mythicalltd/featherwings/environment"
 	"github.com/mythicalltd/featherwings/events"
+	"github.com/mythicalltd/featherwings/networkmanager"
 	"github.com/mythicalltd/featherwings/remote"
 	"github.com/mythicalltd/featherwings/server/backup"
 	"github.com/mythicalltd/featherwings/server/collab"
@@ -292,6 +293,20 @@ func (s *Server) Sync() error {
 		return errors.WithStackIf(err)
 	}
 
+	// Check proposed host bindings before replacing the current server configuration.
+	// This permits unrelated updates to servers that already have a legacy conflict.
+	if network := networkmanager.Default(); network != nil {
+		var incoming configurationData
+		if err := json.Unmarshal(cfg.Settings, &incoming); err != nil {
+			return errors.WithStackIf(err)
+		}
+		currentAllocations := s.Config().AllocationsSnapshot()
+		current := networkmanager.BindingsFromAllocations(s.ID(), currentAllocations)
+		proposed := networkmanager.BindingsFromAllocations(s.ID(), incoming.Allocations)
+		if conflicts := network.CheckAllocationChanges(current, proposed); len(conflicts) > 0 {
+			return &networkmanager.AllocationConflictError{Conflicts: conflicts}
+		}
+	}
 	if err := s.SyncWithConfiguration(cfg); err != nil {
 		return errors.WithStackIf(err)
 	}

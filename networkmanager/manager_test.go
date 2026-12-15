@@ -1,0 +1,103 @@
+package networkmanager
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+)
+
+type fakeInspector struct {
+	snapshot HostSnapshot
+	err error
+}
+
+func (f fakeInspector) Inspect(context.Context) (HostSnapshot, error) {
+	return f.snapshot, f.err
+}
+
+func TestValidateContractRejectsProtectedPortCollision(t *testing.T) {
+	contract := Contract{
+		Reservations: []Reservation{{Name: "wings-sftp", Address: "0.0.0.0", Port: 2022, Protocol: ProtocolTCP}},
+		Endpoints: []Endpoint{{ID: "game-1", Public: EndpointIdentity{Address: "203.0.113.10", Port: 2022, Protocol: ProtocolTCP}, TargetAddress: "172.18.0.2", TargetPort: 25565}},
+	}
+	if err := ValidateContract(contract); err == nil {
+		t.Fatal("expected a protected-port collision")
+	}
+}
+
+func TestValidateContractAllowsDifferentProtocols(t *testing.T) {
+	contract := Contract{
+		Reservations: []Reservation{{Name: "wings-api", Address: "0.0.0.0", Port: 8080, Protocol: ProtocolTCP}},
+		Endpoints: []Endpoint{{ID: "game-udp", Public: EndpointIdentity{Address: "203.0.113.10", Port: 8080, Protocol: ProtocolUDP}, TargetAddress: "172.18.0.2", TargetPort: 19132}},
+	}
+	if err := ValidateContract(contract); err != nil {
+		t.Fatalf("unexpected validation error: %v", err)
+	}
+}
+
+func TestValidateTransitionAllowsInternalTargetChange(t *testing.T) {
+	previous := Contract{Endpoints: []Endpoint{{ID: "public-game", Public: EndpointIdentity{Address: "play.example.net", Port: 25565, Protocol: ProtocolTCP}, TargetAddress: "172.18.0.2", TargetPort: 25565}}}
+	desired := Contract{Endpoints: []Endpoint{{ID: "public-game", Public: EndpointIdentity{Address: "PLAY.EXAMPLE.NET.", Port: 25565, Protocol: ProtocolTCP}, TargetAddress: "10.0.0.12", TargetPort: 25566}}}
+	if err := ValidateTransition(previous, desired, nil); err != nil {
+		t.Fatalf("internal route change should be allowed: %v", err)
+	}
+}
+
+func TestValidateTransitionRejectsPublicIdentityChange(t *testing.T) {
+	previous := Contract{Endpoints: []Endpoint{{ID: "public-game", Public: EndpointIdentity{Address: "play.example.net", Port: 25565, Protocol: ProtocolTCP}, TargetAddress: "172.18.0.2", TargetPort: 25565}}}
+	desired := Contract{Endpoints: []Endpoint{{ID: "public-game", Public: EndpointIdentity{Address: "new.example.net", Port: 25565, Protocol: ProtocolTCP}, TargetAddress: "10.0.0.12", TargetPort: 25565}}}
+	if err := ValidateTransition(previous, desired, nil); err == nil {
+		t.Fatal("expected an immutable public identity error")
+	}
+}
+
+func TestValidateTransitionRequiresExplicitEndpointRemoval(t *testing.T) {
+	previous := Contract{Endpoints: []Endpoint{{ID: "public-game", Public: EndpointIdentity{Address: "play.example.net", Port: 25565, Protocol: ProtocolTCP}, TargetAddress: "172.18.0.2", TargetPort: 25565}}}
+	if err := ValidateTransition(previous, Contract{}, nil); err == nil {
+		t.Fatal("expected an explicit-removal error")
+	}
+	if err := ValidateTransition(previous, Contract{}, []string{"public-game"}); err != nil {
+		t.Fatalf("approved removal should be allowed: %v", err)
+	}
+}
+
+func TestValidateTransitionCannotReassignProtectedPort(t *testing.T) {
+	previous := Contract{Reservations: []Reservation{{Name: "wings-api", Address: "0.0.0.0", Port: 8080, Protocol: ProtocolTCP}}}
+	desired := Contract{Reservations: []Reservation{{Name: "wings-api", Address: "0.0.0.0", Port: 8081, Protocol: ProtocolTCP}}}
+	if err := ValidateTransition(previous, desired, nil); err == nil {
+		t.Fatal("expected protected port reassignment to be rejected")
+	}
+}
+
+func TestManagerStatusIsReadOnly(t *testing.T) {
+	captured := time.Now().UTC()
+	manager, err := New(Options{
+		Inspector: fakeInspector{snapshot: HostSnapshot{OS: "linux", Arch: "amd64", CapturedAt: captured}},
+		ProtectedPorts: []Reservation{{Name: "wings-api", Address: "0.0.0.0", Port: 8080, Protocol: ProtocolTCP}},
+	})
+	if err != nil {
+		t.Fatalf("create manager: %v", err)
+	}
+	status, err := manager.Status(context.Background())
+	if err != nil {
+		t.Fatalf("get status: %v", err)
+	}
+	if !status.Ready || !status.DiscoveryReadOnly {
+		t.Fatalf("expected ready read-only discovery, got %+v", status)
+	}
+	if len(status.ProtectedPorts) != 1 || status.ProtectedPorts[0].Name != "wings-api" {
+		t.Fatalf("protected ports not returned: %+v", status.ProtectedPorts)
+	}
+}
+
+func TestManagerStatusPropagatesInspectorError(t *testing.T) {
+	expected := errors.New("inspection unavailable")
+	manager, err := New(Options{Inspector: fakeInspector{err: expected}})
+	if err != nil {
+		t.Fatalf("create manager: %v", err)
+	}
+	if _, err := manager.Status(context.Background()); !errors.Is(err, expected) {
+		t.Fatalf("expected inspector error %v, got %v", expected, err)
+	}
+}

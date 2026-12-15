@@ -1,0 +1,236 @@
+package networkmanager
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/mythicalltd/featherwings/firewall/allocfw"
+)
+
+type FeatherProxyTopologyValidationError struct { Err error }
+func (e *FeatherProxyTopologyValidationError) Error() string { return fmt.Sprintf("invalid FeatherProxy topology: %v", e.Err) }
+func (e *FeatherProxyTopologyValidationError) Unwrap() error { return e.Err }
+
+type FeatherProxyAgentError struct { Err error }
+func (e *FeatherProxyAgentError) Error() string { return fmt.Sprintf("FeatherProxy agent request failed: %v", e.Err) }
+func (e *FeatherProxyAgentError) Unwrap() error { return e.Err }
+
+type FeatherProxyTopologyConflictError struct { Err error }
+func (e *FeatherProxyTopologyConflictError) Error() string { return fmt.Sprintf("FeatherProxy topology conflict: %v", e.Err) }
+func (e *FeatherProxyTopologyConflictError) Unwrap() error { return e.Err }
+
+type FeatherProxyTopologyStaleError struct { Current, Desired uint64 }
+func (e *FeatherProxyTopologyStaleError) Error() string { return fmt.Sprintf("FeatherProxy already has revision %d, newer than requested revision %d", e.Current, e.Desired) }
+
+type FeatherProxyTopologyApplyError struct { Err error }
+func (e *FeatherProxyTopologyApplyError) Error() string { return fmt.Sprintf("FeatherProxy topology transaction failed: %v", e.Err) }
+func (e *FeatherProxyTopologyApplyError) Unwrap() error { return e.Err }
+
+type Options struct {
+	Inspector Inspector
+	ProtectedPorts []Reservation
+	AllocationFirewall *allocfw.Reconciler
+	Allocations func() []AllocationBinding
+	Store ContractStore
+	Drivers []Driver
+}
+
+// Manager coordinates host discovery, protected listener reservations and endpoint contracts.
+// Host mutation is only possible through a fully transactional driver coordinator.
+type Manager struct {
+	inspector Inspector
+	protected []Reservation
+	allocationFirewall *allocfw.Reconciler
+	allocations func() []AllocationBinding
+	store ContractStore
+	mu sync.RWMutex
+	contract Contract
+	coordinator *Coordinator
+}
+
+func New(options Options) (*Manager, error) {
+	inspector:=options.Inspector;if inspector==nil{inspector=NewCachedInspector(HostInspector(),defaultHostSnapshotCacheTTL)}
+	protected:=append([]Reservation(nil),options.ProtectedPorts...)
+	if err:=ValidateContract(Contract{Reservations:protected});err!=nil{return nil,fmt.Errorf("invalid protected port configuration: %w",err)}
+	current:=Contract{Reservations:protected}
+	var coordinator *Coordinator
+	if len(options.Drivers)>0 {
+		configuredCoordinator,err:=NewCoordinator(options.Drivers...)
+		if err!=nil{return nil,fmt.Errorf("initialize network drivers: %w",err)}
+		coordinator=configuredCoordinator
+	}
+	if options.Store!=nil {
+		stored,err:=options.Store.Load(context.Background());if err!=nil{return nil,fmt.Errorf("load network contract: %w",err)}
+		merged,err:=mergeProtectedReservations(stored.Reservations,protected);if err!=nil{return nil,err}
+		current=Contract{Reservations:merged,Endpoints:append([]Endpoint(nil),stored.Endpoints...),FeatherProxyTopology:append([]byte(nil),stored.FeatherProxyTopology...)}
+		if err:=ValidateContract(current);err!=nil{return nil,fmt.Errorf("stored network contract conflicts with current configuration: %w",err)}
+		if err:=ValidateTransition(stored,current,nil);err!=nil{return nil,fmt.Errorf("network contract migration is required: %w",err)}
+		if len(merged)>len(stored.Reservations) { if err:=options.Store.Save(context.Background(),current);err!=nil{return nil,fmt.Errorf("persist protected network listeners: %w",err)} }
+	}
+	effective,err:=EffectiveReservations(current);if err!=nil{return nil,fmt.Errorf("derive protected network listeners: %w",err)}
+	return &Manager{inspector:inspector,protected:effective,allocationFirewall:options.AllocationFirewall,allocations:options.Allocations,store:options.Store,contract:cloneContract(current),coordinator:coordinator},nil
+}
+
+func (m *Manager) Status(ctx context.Context)(Status,error){
+	if m==nil||m.inspector==nil{return Status{},fmt.Errorf("network manager is not initialized")}
+	host,err:=m.inspector.Inspect(ctx);if err!=nil{return Status{},err}
+	m.mu.RLock();contract:=cloneContract(m.contract);protected:=append([]Reservation(nil),m.protected...);m.mu.RUnlock()
+	status:=Status{Ready:true,DiscoveryReadOnly:true,ProtectedPorts:protected,Host:host,Contract:contract,Warnings:[]string{}}
+	status.Warnings = append(status.Warnings, host.Warnings...)
+	if len(host.Interfaces)==0{status.Warnings=append(status.Warnings,"no network interfaces were discovered")}
+	status.AllocationConflicts=m.CheckAllocationConflicts()
+	if len(status.AllocationConflicts)>0{status.Warnings=append(status.Warnings,fmt.Sprintf("%d server allocation(s) conflict with protected infrastructure ports",len(status.AllocationConflicts)))}
+	if m.allocationFirewall!=nil{firewallStatus:=m.allocationFirewall.Status(ctx);status.AllocationFirewall=&firewallStatus}
+	if status.Host.FeatherProxy != nil && status.Host.FeatherProxy.Enabled && status.Host.FeatherProxy.Available {
+		if len(contract.FeatherProxyTopology) == 0 {
+			if status.Host.FeatherProxy.Revision > 0 { status.Warnings = append(status.Warnings, "FeatherProxy has a live topology but no persisted Network Manager baseline; the first managed update will validate against the live agent") }
+		} else if stored, decodeErr := decodeFeatherProxyTopology(contract.FeatherProxyTopology); decodeErr != nil {
+			status.Warnings = append(status.Warnings, "persisted FeatherProxy topology is invalid")
+		} else if live, liveErr := decodeFeatherProxyTopology(status.Host.FeatherProxy.Topology); liveErr != nil {
+			status.Warnings = append(status.Warnings, "live FeatherProxy topology could not be validated")
+		} else if !sameFeatherProxyTopology(stored, live) {
+			status.Warnings = append(status.Warnings, fmt.Sprintf("FeatherProxy topology drift detected: stored revision %d, live revision %d", stored.Revision, live.Revision))
+		}
+	}
+	if err:=ctx.Err();err!=nil{return Status{},err}
+	return status,nil
+}
+
+func (m *Manager) CurrentContract() Contract {
+	if m==nil{return Contract{}}
+	m.mu.RLock();defer m.mu.RUnlock();return cloneContract(m.contract)
+}
+
+// CheckAllocationBindings checks one proposed server configuration before it is registered.
+func (m *Manager) CheckAllocationBindings(bindings []AllocationBinding) []PortConflict {
+	if m == nil { return []PortConflict{} }
+	m.mu.RLock()
+	protected := append([]Reservation(nil), m.protected...)
+	m.mu.RUnlock()
+	return FindAllocationConflicts(protected, bindings)
+}
+
+// CheckAllocationChanges blocks only conflicts newly introduced by an allocation update.
+func (m *Manager) CheckAllocationChanges(current, proposed []AllocationBinding) []PortConflict {
+	if m == nil { return []PortConflict{} }
+	m.mu.RLock()
+	protected := append([]Reservation(nil), m.protected...)
+	m.mu.RUnlock()
+	return FindNewAllocationConflicts(protected, current, proposed)
+}
+
+func (m *Manager) CheckAllocationConflicts()[]PortConflict{
+	if m==nil||m.allocations==nil{return []PortConflict{}}
+	m.mu.RLock();protected:=append([]Reservation(nil),m.protected...);m.mu.RUnlock()
+	return FindAllocationConflicts(protected,m.allocations())
+}
+
+// ApplyContract requires transactional drivers; contract persistence happens only after every driver passes health checks.
+func (m *Manager) ApplyContract(ctx context.Context,coordinator *Coordinator,desired Contract,allowedRemovals []string)(TransactionResult,error){
+	if m==nil{return TransactionResult{},fmt.Errorf("network manager is not initialized")}
+	if coordinator==nil { coordinator=m.coordinator }
+	if coordinator==nil||len(coordinator.drivers)==0{return TransactionResult{},fmt.Errorf("a configured transactional network driver is required")}
+	m.mu.Lock();defer m.mu.Unlock()
+	previous:=cloneContract(m.contract)
+	transaction,err:=coordinator.Prepare(ctx,previous,desired,allowedRemovals);if err!=nil{return TransactionResult{},err}
+	effective,err:=EffectiveReservations(desired);if err!=nil{return TransactionResult{},err}
+	previousEffective,previousErr:=EffectiveReservations(previous);if previousErr!=nil{return TransactionResult{},previousErr}
+	previousNames:=make(map[string]struct{},len(previousEffective));for _,reservation:=range previousEffective{previousNames[reservation.Name]=struct{}{}}
+	newReservations:=make([]Reservation,0)
+	newProxyListeners:=make([]Reservation,0)
+	for _,reservation:=range effective{if _,exists:=previousNames[reservation.Name];!exists&&(reservation.Owner=="featherproxy"||reservation.Owner=="network-manager"){newReservations=append(newReservations,reservation);if reservation.Owner=="featherproxy"{newProxyListeners=append(newProxyListeners,reservation)}}}
+	if m.allocations!=nil { if conflicts:=FindAllocationConflicts(newReservations,m.allocations());len(conflicts)>0{return TransactionResult{},fmt.Errorf("new public listeners conflict with existing server allocations: %v",conflicts)} }
+	if len(newProxyListeners)>0 && m.inspector!=nil {
+		host,inspectErr:=m.inspector.Inspect(ctx);if inspectErr!=nil{return TransactionResult{},fmt.Errorf("inspect host listeners before FeatherProxy update: %w",inspectErr)}
+		ssAvailable:=false;for _,tool:=range host.Tools{if tool.Name=="ss"&&tool.Path!=""{ssAvailable=true;break}}
+		if ssAvailable {
+			knownProxyReservations,knownErr:=FeatherProxyReservations(previous.FeatherProxyTopology);if knownErr!=nil{return TransactionResult{},knownErr}
+			if len(previous.FeatherProxyTopology)==0&&host.FeatherProxy!=nil&&len(host.FeatherProxy.Topology)>0 { knownProxyReservations,knownErr=FeatherProxyReservations(host.FeatherProxy.Topology);if knownErr!=nil{return TransactionResult{},fmt.Errorf("read existing FeatherProxy listeners: %w",knownErr)} }
+			if conflicts:=FindListenerConflicts(newProxyListeners,host.Listeners,knownProxyReservations);len(conflicts)>0{return TransactionResult{},fmt.Errorf("new FeatherProxy listeners are already bound by unmanaged host services: %v",conflicts)}
+		}
+	}
+	result,err:=coordinator.ExecuteAndCommit(ctx,transaction,func(commitCtx context.Context)error{
+		if m.store!=nil{if err:=m.store.Save(commitCtx,desired);err!=nil{return fmt.Errorf("persist committed network contract: %w",err)}}
+		m.contract=cloneContract(desired);m.protected=append([]Reservation(nil),effective...);return nil
+	})
+	if err != nil && len(result.RollbackErrors) == 0 && len(result.AppliedDrivers) > 0 {
+		recovered := cloneContract(previous)
+		recoveryOK := true
+		for _, driver := range coordinator.drivers {
+			if recovery, ok := driver.(ContractRecovery); ok {
+				var recoveryErr error
+				recovered, recoveryErr = recovery.RecoverContract(context.WithoutCancel(ctx), recovered, transaction.DriverPlans)
+				if recoveryErr != nil { err = fmt.Errorf("%w; reconcile persisted state after rollback: %v", err, recoveryErr); recoveryOK = false; break }
+			}
+		}
+		if recoveryOK {
+			if m.store != nil { if saveErr := m.store.Save(context.WithoutCancel(ctx), recovered); saveErr != nil { err = fmt.Errorf("%w; persist restored contract: %v", err, saveErr); recoveryOK = false } }
+		}
+		if recoveryOK {
+			if effectiveRecovered, effectiveErr := EffectiveReservations(recovered); effectiveErr != nil {
+				err = fmt.Errorf("%w; restored contract has invalid protected listeners: %v", err, effectiveErr)
+			} else {
+				m.contract = cloneContract(recovered)
+				m.protected = effectiveRecovered
+			}
+		}
+	}
+	return result,err
+}
+
+// ApplyFeatherProxyTopology applies the topology document produced by the Panel through the configured transactional driver.
+func (m *Manager) ApplyFeatherProxyTopology(ctx context.Context, topology []byte) (TransactionResult, error) {
+	if m == nil { return TransactionResult{}, fmt.Errorf("network manager is not initialized") }
+	if _, err := decodeFeatherProxyTopology(topology); err != nil { return TransactionResult{}, &FeatherProxyTopologyValidationError{Err: err} }
+	desired := m.CurrentContract()
+	desired.FeatherProxyTopology = append([]byte(nil), topology...)
+	result, err := m.ApplyContract(ctx, nil, desired, nil)
+	var agentErr *FeatherProxyAgentError
+	var staleErr *FeatherProxyTopologyStaleError
+	if err != nil && (len(result.AppliedDrivers) > 0 || errors.As(err, &agentErr)) { return result, &FeatherProxyTopologyApplyError{Err: err} }
+	if err != nil && !errors.As(err, &staleErr) { return result, &FeatherProxyTopologyConflictError{Err: err} }
+	return result, err
+}
+
+// Monitor periodically inspects host and agent state, reporting only material changes.
+// It is read-only and never reconciles host routes, tunnels or firewall policy.
+func (m *Manager) Monitor(ctx context.Context, interval time.Duration, onChange func(Status, error)) {
+	if interval <= 0 { interval = 30 * time.Second }
+	var previous string
+	inspect := func() {
+		inspectCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		status, err := m.Status(inspectCtx)
+		cancel()
+		if err != nil {
+			signature := "error:" + err.Error()
+			if signature != previous { if onChange != nil { onChange(Status{}, err) }; previous = signature }
+			return
+		}
+		status.Host.CapturedAt = time.Time{}
+		if status.AllocationFirewall != nil { status.AllocationFirewall.LastReconcileAt = nil; status.AllocationFirewall.LastChangeAt = nil }
+		encoded, marshalErr := json.Marshal(status)
+		if marshalErr != nil { return }
+		digest := sha256.Sum256(encoded)
+		signature := hex.EncodeToString(digest[:])
+		if signature != previous { if onChange != nil { onChange(status, nil) }; previous = signature }
+	}
+	inspect()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for { select { case <-ctx.Done(): return; case <-ticker.C: inspect() } }
+}
+func (m *Manager) ReconcileAllocationFirewall(ctx context.Context,dryRun bool)(allocfw.Plan,error){
+	if m==nil||m.allocationFirewall==nil{return allocfw.Plan{},fmt.Errorf("allocation firewall is not initialized")}
+	return m.allocationFirewall.Reconcile(ctx,dryRun)
+}
+
+var defaultManager atomic.Pointer[Manager]
+func SetDefault(manager *Manager){defaultManager.Store(manager)}
+func Default()*Manager{return defaultManager.Load()}

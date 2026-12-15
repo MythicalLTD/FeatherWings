@@ -4,17 +4,24 @@ on:
   push:
     branches:
       - main
+      - 'feat/**'
   pull_request:
     branches:
       - main
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: wings-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-and-test:
     name: Build and Test
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -47,6 +54,7 @@ jobs:
           CGO_ENABLED: 0
           SRC_PATH: github.com/mythicalltd/featherwings
         run: |
+          mkdir -p dist
           go build -v -trimpath -ldflags="-s -w -X ${SRC_PATH}/system.Version=dev-${GITHUB_SHA:0:7}" -o dist/wings ${SRC_PATH}
           go build -v -trimpath -ldflags="-X ${SRC_PATH}/system.Version=dev-${GITHUB_SHA:0:7}" -o dist/wings_debug ${SRC_PATH}
           chmod 755 dist/*
@@ -109,6 +117,7 @@ jobs:
           CGO_ENABLED: 0
           SRC_PATH: github.com/mythicalltd/featherwings
         run: |
+          mkdir -p dist
           go build -v -trimpath -ldflags="-s -w -X ${SRC_PATH}/system.Version=dev-${GITHUB_SHA:0:7}" -o dist/wings ${SRC_PATH}
 
       - name: go test -race
