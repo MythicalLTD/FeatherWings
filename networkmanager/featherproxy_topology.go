@@ -292,6 +292,16 @@ func featherProxyReservationsFromTopology(topology featherProxyTopology, nodeID 
 	return reservations, nil
 }
 
+
+func featherProxyReservationsForContract(contract Contract, localNodeID ...string) ([]Reservation, error) {
+	if len(contract.FeatherProxyTopology) == 0 { return []Reservation{}, nil }
+	topology, err := topologyForContract(contract)
+	if err != nil { return nil, err }
+	nodeID := ""
+	if len(localNodeID) > 0 { nodeID = strings.TrimSpace(localNodeID[0]) }
+	return featherProxyReservationsFromTopology(topology, nodeID)
+}
+
 func EffectiveReservations(contract Contract, localNodeID ...string) ([]Reservation, error) {
 	reservations := append([]Reservation(nil), contract.Reservations...)
 	for _, endpoint := range contract.Endpoints {
@@ -299,7 +309,7 @@ func EffectiveReservations(contract Contract, localNodeID ...string) ([]Reservat
 		for _, existing := range reservations { if existing.Name == name { return nil, fmt.Errorf("public endpoint name %q is already reserved", name) }; if portsOverlap(existing.Address, existing.Port, existing.Protocol, endpoint.Public.Address, endpoint.Public.Port, endpoint.Public.Protocol) { return nil, fmt.Errorf("public endpoint %q conflicts with protected port %q", endpoint.ID, existing.Name) } }
 		reservations = append(reservations, Reservation{Name:name, Address:endpoint.Public.Address, Port:endpoint.Public.Port, Protocol:endpoint.Public.Protocol, Owner:"network-manager"})
 	}
-	proxies, err := FeatherProxyReservations(contract.FeatherProxyTopology, localNodeID...)
+	proxies, err := featherProxyReservationsForContract(contract, localNodeID...)
 	if err != nil { return nil, err }
 	for _, proxy := range proxies {
 		for _, existing := range reservations {
@@ -322,28 +332,20 @@ func validateFeatherProxyTopologyTransition(previous, desired featherProxyTopolo
 		}
 	}
 	isApproved := func(key string) bool { _, ok := approved[key]; return ok }
-	previousPeers := make(map[string]featherProxyPeer, len(previous.Peers))
-	for _, peer := range previous.Peers { previousPeers[peer.ID] = peer }
-	desiredPeerIDs := make(map[string]struct{}, len(desired.Peers))
-	for _, peer := range desired.Peers { desiredPeerIDs[peer.ID] = struct{}{} }
 	for _, old := range previous.Peers {
-		if _, exists := desiredPeerIDs[old.ID]; !exists && !isApproved("featherproxy:peer:"+old.ID) {
+		if _, exists := desired.peersByID[old.ID]; !exists && !isApproved("featherproxy:peer:"+old.ID) {
 			return fmt.Errorf("FeatherProxy peer %q cannot be removed without explicit approval", old.ID)
 		}
 	}
 	for _, peer := range desired.Peers {
-		if old, exists := previousPeers[peer.ID]; exists {
+		if old, exists := previous.peersByID[peer.ID]; exists {
 			// MeshIP, relay selection, and keepalive are internal overlay/routing details.
 			// Public key and endpoint identify the externally reachable peer.
 			if old.PublicKey != peer.PublicKey || normalizeEndpoint(old.Endpoint) != normalizeEndpoint(peer.Endpoint) { return fmt.Errorf("public identity for FeatherProxy peer %q is immutable", peer.ID) }
 		}
 	}
-	previousNetworks := make(map[string]featherProxyNetwork, len(previous.Networks))
-	for _, network := range previous.Networks { previousNetworks[network.ID] = network }
-	desiredNetworkIDs := make(map[string]struct{}, len(desired.Networks))
-	for _, network := range desired.Networks { desiredNetworkIDs[network.ID] = struct{}{} }
 	for _, old := range previous.Networks {
-		if _, exists := desiredNetworkIDs[old.ID]; !exists {
+		if _, exists := desired.networksByID[old.ID]; !exists {
 			if !isApproved("featherproxy:network:"+old.ID) {
 				return fmt.Errorf("FeatherProxy network %q cannot be removed without explicit approval", old.ID)
 			}
@@ -360,7 +362,7 @@ func validateFeatherProxyTopologyTransition(previous, desired featherProxyTopolo
 		}
 	}
 	for _, network := range desired.Networks {
-		if old, exists := previousNetworks[network.ID]; exists {
+		if old, exists := previous.networksByID[network.ID]; exists {
 			if old.Subnet != network.Subnet { return fmt.Errorf("subnet for FeatherProxy network %q is immutable", network.ID) }
 			oldMembers := make(map[string]string, len(old.Members))
 			for _, member := range old.Members { oldMembers[member.ServerUUID] = member.IP }

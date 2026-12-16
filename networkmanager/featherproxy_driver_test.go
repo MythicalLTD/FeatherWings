@@ -365,3 +365,42 @@ func TestFeatherProxyDriverReturnsStaleErrorBeforeRemovalValidation(t *testing.T
 		t.Fatalf("expected stale topology error before removal validation, got %v", err)
 	}
 }
+
+func TestContractTopologyCacheIsDigestBoundAndReusesIndexes(t *testing.T) {
+	raw := topologyFixture(1, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565")
+	contract := Contract{FeatherProxyTopology: append([]byte(nil), raw...)}
+	if err := cacheContractTopology(&contract); err != nil { t.Fatalf("cache validated topology: %v", err) }
+	cached := contract.validatedTopology
+	if cached == nil || cached.listenersByProxyID["proxy-a"].port != 25565 {
+		t.Fatalf("expected parsed listener index to be retained: %+v", cached)
+	}
+	if _, err := topologyForContract(contract); err != nil { t.Fatalf("reuse cached topology: %v", err) }
+	if contract.validatedTopology != cached { t.Fatal("unchanged contract should reuse the same immutable validation snapshot") }
+
+	contract.FeatherProxyTopology = []byte(strings.Replace(string(raw), "10.20.0.10", "10.20.0.99", 1))
+	if _, err := topologyForContract(contract); err == nil {
+		t.Fatal("mutated topology bytes must invalidate the cache and be fully revalidated")
+	}
+}
+
+func TestValidatedTopologyIndexesAreNodeProtocolPortScoped(t *testing.T) {
+	raw := []byte(`{
+		"revision":1,
+		"mesh":{"subnet":"100.96.0.0/16"},
+		"peers":[
+			{"id":"node-a","public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","mesh_ip":"100.96.0.1"},
+			{"id":"node-b","public_key":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=","mesh_ip":"100.96.0.2"}
+		],
+		"networks":[{"id":"private-a","name":"Private A","subnet":"10.20.0.0/24","slices":{"node-a":"10.20.0.0/25","node-b":"10.20.0.128/25"},"policy":"allow","members":[{"server_uuid":"server-a","node_id":"node-a","ip":"10.20.0.10"},{"server_uuid":"server-b","node_id":"node-b","ip":"10.20.0.130"}]}],
+		"proxies":[
+			{"id":"proxy-a","node_id":"node-a","protocol":"tcp","listen":"0.0.0.0:25565","target":"10.20.0.10:25565"},
+			{"id":"proxy-b","node_id":"node-b","protocol":"tcp","listen":"0.0.0.0:25565","target":"10.20.0.130:25565"}
+		]
+	}`)
+	topology, err := decodeFeatherProxyTopology(raw)
+	if err != nil { t.Fatal(err) }
+	if len(topology.listenersByNodeProtocolPort[featherProxyListenerKey{nodeID:"node-a",protocol:"tcp",port:25565}]) != 1 ||
+		len(topology.listenersByNodeProtocolPort[featherProxyListenerKey{nodeID:"node-b",protocol:"tcp",port:25565}]) != 1 {
+		t.Fatalf("expected separate node-scoped listener index entries: %+v", topology.listenersByNodeProtocolPort)
+	}
+}

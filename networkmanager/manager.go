@@ -246,7 +246,8 @@ func (m *Manager) ApplyContract(ctx context.Context,coordinator *Coordinator,des
 		previousTopology := previous.FeatherProxyTopology
 		if len(previousTopology) == 0 { previousTopology = liveTopology }
 		if len(previousTopology) > 0 {
-			previousProxyReservations, previousProxyErr := FeatherProxyReservations(previousTopology, localNodeID)
+			previousProxyReservations, previousProxyErr := featherProxyReservationsForContract(previous, localNodeID)
+			if len(previous.FeatherProxyTopology) == 0 { previousProxyReservations, previousProxyErr = FeatherProxyReservations(previousTopology, localNodeID) }
 			if previousProxyErr != nil && localNodeID != "" {
 				previousProxyReservations, previousProxyErr = FeatherProxyReservations(previousTopology)
 			}
