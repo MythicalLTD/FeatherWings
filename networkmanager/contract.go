@@ -257,7 +257,7 @@ func isWildcard(address string) bool {
 }
 
 // mergeProtectedReservations preserves previously protected listeners and appends new configured ones.
-// Removing or changing an existing reservation is rejected rather than silently unprotecting a port.
+// Custom reservations cannot be removed or changed implicitly. Built-in Wings listeners may move; their old identities remain protected.
 func mergeProtectedReservations(previous, configured []Reservation) ([]Reservation, error) {
 	merged := append([]Reservation(nil), previous...)
 	byName := make(map[string]Reservation, len(previous))

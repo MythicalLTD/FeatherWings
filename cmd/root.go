@@ -301,7 +301,7 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 	autoTLS, _ := cmd.Flags().GetBool("auto-tls")
 	if autoTLS {
 		tlsHostname, _ := cmd.Flags().GetString("tls-hostname")
-		if strings.TrimSpace(tlsHostname) == "" { autoTLS = false }
+		if tlsHostname == "" { autoTLS = false }
 	}
 	if autoTLS {
 		protectedPorts = append(protectedPorts, networkmanager.Reservation{
