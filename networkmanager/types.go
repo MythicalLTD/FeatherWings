@@ -58,6 +58,7 @@ type Interface struct {
 
 type Listener struct {
 	Address string `json:"address"`
+	Interface string `json:"interface,omitempty"`
 	Port int `json:"port"`
 	Protocol Protocol `json:"protocol"`
 	State string `json:"state,omitempty"`

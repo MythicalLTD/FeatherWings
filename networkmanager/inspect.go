@@ -206,25 +206,32 @@ func ruleSelector(address string, prefixLength *int) string {
 	return address
 }
 
-func splitSSHostPort(value string) (string, string, error) {
+func splitSSHostPort(value string) (string, string, string, error) {
 	// Some iproute2 versions print the interface scope after the closing
 	// bracket (for example: [fe80::1]%eth0:53), rather than inside it.
+	interfaceName := ""
 	if suffix := strings.Index(value, "]%"); suffix >= 0 {
 		portSeparator := strings.LastIndex(value, ":")
-		if portSeparator <= suffix {
-			return "", "", fmt.Errorf("invalid scoped socket address %q", value)
+		if portSeparator <= suffix+1 {
+			return "", "", "", fmt.Errorf("invalid scoped socket address %q", value)
 		}
+		interfaceName = value[suffix+2 : portSeparator]
 		value = value[:suffix+1] + value[portSeparator:]
 	}
 	host, port, err := net.SplitHostPort(value)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
-	// Interface scopes are useful to ss but not to address-overlap checks.
+	// Keep the interface for diagnostics, but strip it from the host used by
+	// address-overlap checks. iproute2 can also place the scope inside brackets
+	// or append it to an IPv4 address.
 	if scope := strings.LastIndex(host, "%"); scope >= 0 {
+		if interfaceName == "" {
+			interfaceName = host[scope+1:]
+		}
 		host = host[:scope]
 	}
-	return host, port, nil
+	return host, port, interfaceName, nil
 }
 
 func parseSSListeners(output []byte, protocol Protocol) []Listener {
@@ -234,11 +241,11 @@ func parseSSListeners(output []byte, protocol Protocol) []Listener {
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
 		if len(fields) < 5 { continue }
-		address, portText, err := splitSSHostPort(fields[3])
+		address, portText, interfaceName, err := splitSSHostPort(fields[3])
 		if err != nil { continue }
 		port, err := strconv.Atoi(portText)
 		if err != nil || port < 1 || port > 65535 { continue }
-		listeners = append(listeners, Listener{Address: address, Port: port, Protocol: protocol, State: strings.ToLower(fields[0])})
+		listeners = append(listeners, Listener{Address: address, Interface: interfaceName, Port: port, Protocol: protocol, State: strings.ToLower(fields[0])})
 	}
 	return listeners
 }
