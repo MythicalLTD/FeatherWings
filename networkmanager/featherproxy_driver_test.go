@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -287,4 +288,49 @@ func TestManagerRequiresApprovalWhenFirstBaselineOmitsLiveProxy(t *testing.T) {
 		t.Fatalf("approved removal should apply: %v", err)
 	}
 	if agent.puts != 1 { t.Fatalf("expected one approved topology update, got %d", agent.puts) }
+}
+
+
+func TestFeatherProxyTopologyRejectsUnapprovedNodeReassignment(t *testing.T) {
+	raw := []byte(`{
+		"revision":1,
+		"mesh":{"subnet":"100.96.0.0/16"},
+		"peers":[
+			{"id":"node-a","public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","mesh_ip":"100.96.0.1","endpoint":"198.51.100.10:51820"},
+			{"id":"node-b","public_key":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=","mesh_ip":"100.96.0.2","endpoint":"198.51.100.11:51820"}
+		],
+		"networks":[{
+			"id":"private-a","name":"Private A","subnet":"10.20.0.0/24",
+			"slices":{"node-a":"10.20.0.0/25","node-b":"10.20.0.128/25"},
+			"policy":"allow",
+			"members":[
+				{"server_uuid":"server-a","node_id":"node-a","ip":"10.20.0.10"},
+				{"server_uuid":"server-b","node_id":"node-b","ip":"10.20.0.130"}
+			]
+		}],
+		"proxies":[{"id":"proxy-a","node_id":"node-a","protocol":"tcp","listen":"203.0.113.10:25565","target":"10.20.0.10:25565"}]
+	}`)
+	previous, err := decodeFeatherProxyTopology(raw)
+	if err != nil { t.Fatal(err) }
+	desiredRaw := []byte(strings.Replace(string(raw), `"node_id":"node-a","protocol":"tcp"`, `"node_id":"node-b","protocol":"tcp"`, 1))
+	desired, err := decodeFeatherProxyTopology(desiredRaw)
+	if err != nil { t.Fatal(err) }
+	if err := validateFeatherProxyTopologyTransition(previous, desired); err == nil {
+		t.Fatal("proxy ownership migration must require explicit approval")
+	}
+	if err := validateFeatherProxyTopologyTransition(previous, desired, []string{"featherproxy:proxy:proxy-a"}); err != nil {
+		t.Fatalf("approved proxy ownership migration should be allowed: %v", err)
+	}
+}
+
+func TestFeatherProxyDriverReturnsStaleErrorBeforeRemovalValidation(t *testing.T) {
+	current := topologyFixture(2, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565")
+	desired := []byte(strings.Replace(string(topologyFixture(1, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565")), `"proxies":[{"id":"proxy-a","node_id":"node-a","protocol":"tcp","listen":"203.0.113.10:25565","target":"10.20.0.10:25565"}]`, `"proxies":[]`, 1))
+	agent := &fakeTopologyAgent{raw: current}
+	driver := NewFeatherProxyTopologyDriver(agent)
+	_, err := driver.Plan(context.Background(), Contract{}, Contract{FeatherProxyTopology: desired})
+	var stale *FeatherProxyTopologyStaleError
+	if !errors.As(err, &stale) {
+		t.Fatalf("expected stale topology error before removal validation, got %v", err)
+	}
 }
