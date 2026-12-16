@@ -46,3 +46,24 @@ func TestHostInspectorCapturesRoutesRulesAndDockerNetworks(t *testing.T) {
 }
 
 func TestHostInspectorReturnsCancellation(t *testing.T){ctx,cancel:=context.WithCancel(context.Background());cancel();_,err:=NewHostInspector(&fakeCommandRunner{}).Inspect(ctx);if err==nil{t.Fatal("expected context cancellation")}}
+
+
+func TestRuleSelectorPreservesAbsentPrefixAndAll(t *testing.T) {
+	if got := ruleSelector("192.0.2.1", nil); got != "192.0.2.1/32" {
+		t.Fatalf("IPv4 host selector = %q", got)
+	}
+	if got := ruleSelector("2001:db8::1", nil); got != "2001:db8::1/128" {
+		t.Fatalf("IPv6 host selector = %q", got)
+	}
+	zero := 0
+	if got := ruleSelector("192.0.2.1", &zero); got != "192.0.2.1/0" {
+		t.Fatalf("explicit zero prefix = %q", got)
+	}
+	twentyFour := 24
+	if got := ruleSelector("192.0.2.0", &twentyFour); got != "192.0.2.0/24" {
+		t.Fatalf("explicit prefix = %q", got)
+	}
+	if got := ruleSelector("all", nil); got != "all" {
+		t.Fatalf("all selector = %q", got)
+	}
+}

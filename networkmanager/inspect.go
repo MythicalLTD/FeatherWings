@@ -85,9 +85,9 @@ type ipRouteRecord struct {
 type ipRuleRecord struct {
 	Priority json.RawMessage `json:"priority"`
 	Src string `json:"src"`
-	SrcLen int `json:"srclen"`
+	SrcLen *int `json:"srclen"`
 	Dst string `json:"dst"`
-	DstLen int `json:"dstlen"`
+	DstLen *int `json:"dstlen"`
 	Table json.RawMessage `json:"table"`
 	FwMark json.RawMessage `json:"fwmark"`
 	IIF string `json:"iif"`
@@ -188,14 +188,21 @@ func (h hostInspector) inspectListeners(ctx context.Context, snapshot *HostSnaps
 }
 
 
-func ruleSelector(address string, prefixLength int) string {
-	if address == "" {
-		return ""
+func ruleSelector(address string, prefixLength *int) string {
+	if address == "" || address == "all" {
+		return address
 	}
 	if strings.Contains(address, "/") {
 		return address
 	}
-	return fmt.Sprintf("%s/%d", address, prefixLength)
+	if prefixLength != nil {
+		return fmt.Sprintf("%s/%d", address, *prefixLength)
+	}
+	if parsed, err := netip.ParseAddr(address); err == nil {
+		if parsed.Is4() { return address + "/32" }
+		return address + "/128"
+	}
+	return address
 }
 
 func splitSSHostPort(value string) (string, string, error) {

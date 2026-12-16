@@ -349,6 +349,9 @@ func validateFeatherProxyTopologyTransition(previous, desired featherProxyTopolo
 	}
 	for _, proxy := range desired.Proxies {
 		if old, exists := previousProxies[proxy.ID]; exists {
+			if old.NodeID != proxy.NodeID && !isApproved("featherproxy:proxy:"+proxy.ID) {
+				return fmt.Errorf("FeatherProxy proxy %q cannot change owning node without explicit migration approval", proxy.ID)
+			}
 			if normalizeEndpoint(old.Listen) != normalizeEndpoint(proxy.Listen) || strings.ToLower(old.Protocol) != strings.ToLower(proxy.Protocol) || old.ProxyProtocol != proxy.ProxyProtocol { return fmt.Errorf("public listener for FeatherProxy proxy %q is immutable", proxy.ID) }
 		}
 	}
