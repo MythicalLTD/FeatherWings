@@ -47,17 +47,7 @@ func ValidateContract(contract Contract) error {
 	}
 	if len(contract.FeatherProxyTopology) > 0 {
 		if _, err := decodeFeatherProxyTopology(contract.FeatherProxyTopology); err != nil { return fmt.Errorf("invalid FeatherProxy topology: %w", err) }
-		proxyReservations, err := FeatherProxyReservations(contract.FeatherProxyTopology)
-		if err != nil { return err }
-		for _, proxy := range proxyReservations {
-			for _, reservation := range contract.Reservations {
-				if proxy.Name == reservation.Name { return fmt.Errorf("FeatherProxy listener name %q duplicates a protected port", proxy.Name) }
-				if portsOverlap(proxy.Address, proxy.Port, proxy.Protocol, reservation.Address, reservation.Port, reservation.Protocol) { return fmt.Errorf("FeatherProxy listener %q conflicts with protected port %q", proxy.Name, reservation.Name) }
-			}
-			for _, endpoint := range contract.Endpoints {
-				if portsOverlap(proxy.Address, proxy.Port, proxy.Protocol, endpoint.Public.Address, endpoint.Public.Port, endpoint.Public.Protocol) { return fmt.Errorf("FeatherProxy listener %q conflicts with public endpoint %q", proxy.Name, endpoint.ID) }
-			}
-		}
+		// Proxy listeners are node-scoped. Their conflicts with host reservations are checked by EffectiveReservations with the local node identity.
 	}
 	return nil
 }

@@ -67,7 +67,6 @@ func (d *featherProxyTopologyDriver) Plan(ctx context.Context, previous, desired
 		}
 		return DriverPlan{},fmt.Errorf("FeatherProxy topology content conflicts at existing revision %d",currentTopology.Revision)
 	}
-	if err:=validateFeatherProxyTopologyTransition(currentTopology,desiredTopology);err!=nil{return DriverPlan{},err}
 	change:=Change{Resource:"FeatherProxy topology",Action:"replace",Before:fmt.Sprintf("revision %d",currentTopology.Revision),After:fmt.Sprintf("revision %d",desiredTopology.Revision),Risk:"updates private mesh peers, networks, and L4 proxy state; public listener identities are validated as immutable"}
 	plan.Changes=append(plan.Changes,change)
 	plan.Opaque,err=json.Marshal(featherProxyDriverPlan{Before:currentRaw,After:append([]byte(nil),desired.FeatherProxyTopology...),BeforeRevision:currentTopology.Revision,AfterRevision:desiredTopology.Revision})
