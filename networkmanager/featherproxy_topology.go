@@ -204,7 +204,7 @@ func decodeFeatherProxyTopology(raw []byte) (featherProxyTopology, error) {
 	// same node. Index parsed listeners once instead of reparsing every prior
 	// listener for every proxy in the topology.
 	listenersByNodeProtocolPort := make(map[featherProxyListenerKey]map[string]parsedFeatherProxyListener, len(topology.Proxies))
-	wildcardListeners := make(map[featherProxyListenerKey]bool)
+	wildcardListeners := make(map[featherProxyListenerKey]parsedFeatherProxyListener)
 	listenersByProxyID := make(map[string]parsedFeatherProxyListener, len(topology.Proxies))
 	for _, proxy := range topology.Proxies {
 		if strings.TrimSpace(proxy.ID) == "" || strings.TrimSpace(proxy.NodeID) == "" { return featherProxyTopology{}, fmt.Errorf("FeatherProxy proxy requires id and node_id") }
@@ -226,17 +226,21 @@ func decodeFeatherProxyTopology(raw []byte) (featherProxyTopology, error) {
 		// Keep an address index so even adversarial same-port topologies stay O(n).
 		host = normalizeAddress(host)
 		existingHosts := listenersByNodeProtocolPort[key]
-		if _, exists := existingHosts[host]; exists || wildcardListeners[key] || (host == "0.0.0.0" && len(existingHosts) > 0) {
+		if existing, exists := existingHosts[host]; exists {
+			return featherProxyTopology{}, fmt.Errorf("FeatherProxy proxies %q and %q have overlapping listeners", existing.proxy.ID, proxy.ID)
+		}
+		if wildcard, exists := wildcardListeners[key]; exists {
+			return featherProxyTopology{}, fmt.Errorf("FeatherProxy proxies %q and %q have overlapping listeners", wildcard.proxy.ID, proxy.ID)
+		}
+		if host == "0.0.0.0" && len(existingHosts) > 0 {
 			for _, existing := range existingHosts {
-				if portsOverlap(existing.host, existing.port, Protocol(strings.ToLower(existing.proxy.Protocol)), host, port, Protocol(protocol)) {
-					return featherProxyTopology{}, fmt.Errorf("FeatherProxy proxies %q and %q have overlapping listeners", existing.proxy.ID, proxy.ID)
-				}
+				return featherProxyTopology{}, fmt.Errorf("FeatherProxy proxies %q and %q have overlapping listeners", existing.proxy.ID, proxy.ID)
 			}
 		}
 		if existingHosts == nil { existingHosts = make(map[string]parsedFeatherProxyListener) }
 		existingHosts[host] = parsed
 		listenersByNodeProtocolPort[key] = existingHosts
-		if host == "0.0.0.0" { wildcardListeners[key] = true }
+		if host == "0.0.0.0" { wildcardListeners[key] = parsed }
 		listenersByProxyID[proxy.ID] = parsed
 	}
 	topology.rawDigest = sha256.Sum256(raw)
