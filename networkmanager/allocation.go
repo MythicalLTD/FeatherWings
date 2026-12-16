@@ -56,21 +56,29 @@ func FindAllocationConflicts(reservations []Reservation, allocations []Allocatio
 // BindingsFromAllocations converts Wings allocation configuration into host-published TCP and UDP bindings.
 func BindingsFromAllocations(serverID string, allocations environment.Allocations) []AllocationBinding {
 	out := make([]AllocationBinding, 0)
-	seen := make(map[string]struct{})
-	add := func(address string, port int) {
-		if address == "" { address = "0.0.0.0" }
-		if port < 1 || port > 65535 { return }
-		for _, protocol := range []Protocol{ProtocolTCP, ProtocolUDP} {
-			key := serverID + "|" + normalizeAddress(address) + "|" + strconv.Itoa(port) + "|" + string(protocol)
-			if _, exists := seen[key]; exists { continue }
-			seen[key] = struct{}{}
-			out = append(out, AllocationBinding{ServerID:serverID, Address:address, Port:port, Protocol:protocol})
+	for port, bindings := range (&allocations).DockerBindings() {
+		portNumber := port.Int()
+		protocol := Protocol(port.Proto())
+		if portNumber < 1 || portNumber > 65535 || (protocol != ProtocolTCP && protocol != ProtocolUDP) {
+			continue
+		}
+		for _, binding := range bindings {
+			address := binding.HostIP
+			if address == "" {
+				address = "0.0.0.0"
+			}
+			hostPort, err := strconv.Atoi(binding.HostPort)
+			if err != nil || hostPort < 1 || hostPort > 65535 {
+				continue
+			}
+			out = append(out, AllocationBinding{ServerID: serverID, Address: address, Port: hostPort, Protocol: protocol})
 		}
 	}
-	for address, ports := range allocations.Mappings {
-		for _, port := range ports { add(address, port) }
-	}
-	if allocations.DefaultMapping != nil { add(allocations.DefaultMapping.Ip, allocations.DefaultMapping.Port) }
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Port != out[j].Port { return out[i].Port < out[j].Port }
+		if out[i].Protocol != out[j].Protocol { return out[i].Protocol < out[j].Protocol }
+		return out[i].Address < out[j].Address
+	})
 	return out
 }
 

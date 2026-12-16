@@ -292,6 +292,24 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 			Name: "wings-fastdl", Address: "0.0.0.0", Port: config.Get().System.FastDL.Port, Protocol: networkmanager.ProtocolTCP, Owner: "featherwings",
 		})
 	}
+	metrics := config.Get().Metrics
+	if metrics.Enabled && metrics.Port > 0 {
+		protectedPorts = append(protectedPorts, networkmanager.Reservation{
+			Name: "wings-metrics", Address: metrics.Host, Port: metrics.Port, Protocol: networkmanager.ProtocolTCP, Owner: "featherwings",
+		})
+	}
+	if autoTLS, _ := cmd.Flags().GetBool("auto-tls"); autoTLS {
+		protectedPorts = append(protectedPorts, networkmanager.Reservation{
+			Name: "wings-auto-tls-http-challenge", Address: "::", Port: 80, Protocol: networkmanager.ProtocolTCP, Owner: "featherwings",
+		})
+	}
+	if profile, _ := cmd.Flags().GetBool("pprof"); profile {
+		if profilePort, err := cmd.Flags().GetInt("pprof-port"); err == nil && profilePort > 0 && profilePort <= 65535 {
+			protectedPorts = append(protectedPorts, networkmanager.Reservation{
+				Name: "wings-pprof", Address: "localhost", Port: profilePort, Protocol: networkmanager.ProtocolTCP, Owner: "featherwings",
+			})
+		}
+	}
 	for _, configured := range config.Get().System.NetworkManager.ProtectedPorts {
 		protocol := networkmanager.Protocol(strings.ToLower(strings.TrimSpace(configured.Protocol)))
 		if protocol == "" { protocol = networkmanager.ProtocolTCP }
@@ -315,19 +333,7 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 			out := make([]networkmanager.AllocationBinding, 0)
 			for _, serv := range servers {
 				allocation := serv.Config().AllocationsSnapshot()
-				seen := make(map[string]struct{})
-				add := func(address string, port int) {
-					for _, protocol := range []networkmanager.Protocol{networkmanager.ProtocolTCP, networkmanager.ProtocolUDP} {
-						key := address + "|" + strconv.Itoa(port) + "|" + string(protocol)
-						if _, exists := seen[key]; exists { continue }
-						seen[key] = struct{}{}
-						out = append(out, networkmanager.AllocationBinding{ServerID: serv.ID(), Address: address, Port: port, Protocol: protocol})
-					}
-				}
-				for address, ports := range allocation.Mappings {
-					for _, port := range ports { add(address, port) }
-				}
-				if allocation.DefaultMapping != nil { add(allocation.DefaultMapping.Ip, allocation.DefaultMapping.Port) }
+				out = append(out, networkmanager.BindingsFromAllocations(serv.ID(), allocation)...)
 			}
 			return out
 		},
@@ -348,10 +354,24 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 		}
 	})
 
+	allocationConflictChecks := make(chan struct{}, 1)
+	go func() {
+		for {
+			select {
+			case <-cmd.Context().Done():
+				return
+			case <-allocationConflictChecks:
+				for _, conflict := range networkManager.CheckAllocationConflicts() {
+					log.WithFields(log.Fields{"server": conflict.ServerID, "address": conflict.Address, "port": conflict.Port, "protocol": conflict.Protocol, "protected_port": conflict.ProtectedPort}).Error("server allocation conflicts with a protected FeatherWings port")
+				}
+			}
+		}
+	}()
 	server.OnAllocationsChanged(func() {
 		allocfw.Trigger()
-		for _, conflict := range networkManager.CheckAllocationConflicts() {
-			log.WithFields(log.Fields{"server": conflict.ServerID, "address": conflict.Address, "port": conflict.Port, "protocol": conflict.Protocol, "protected_port": conflict.ProtectedPort}).Error("server allocation conflicts with a protected FeatherWings port")
+		select {
+		case allocationConflictChecks <- struct{}{}:
+		default: // Coalesce bursts; the worker always reads the latest allocation snapshot.
 		}
 	})
 
