@@ -270,7 +270,6 @@ func postTransfers(c *gin.Context) {
 					keepClaim = true
 					trnsfr.Log().Error("could not remove the files of a rejected incoming transfer; new transfers of this server are refused until Wings is restarted")
 				}
-				}
 				unlockAllocations()
 				c.AbortWithStatusJSON(http.StatusConflict, gin.H{
 					"error": "The requested server allocations conflict with protected FeatherWings infrastructure ports.",
@@ -285,7 +284,6 @@ func postTransfers(c *gin.Context) {
 			if !cleanupRejectedIncomingTransfer(trnsfr, incomingTransferFiles{pooled: pooled}) {
 				keepClaim = true
 				trnsfr.Log().Error("could not remove the files of a rejected incoming transfer; new transfers of this server are refused until Wings is restarted")
-			}
 			}
 			unlockAllocations()
 			c.AbortWithStatusJSON(http.StatusConflict, gin.H{
