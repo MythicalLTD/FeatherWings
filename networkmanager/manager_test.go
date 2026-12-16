@@ -3,6 +3,8 @@ package networkmanager
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -114,4 +116,20 @@ func TestManagerProtectsLiveFeatherProxyListenersWithoutStoredBaseline(t *testin
 	}
 	conflicts := manager.CheckAllocationBindings([]AllocationBinding{{ServerID: "server-new", Address: "0.0.0.0", Port: 25565, Protocol: ProtocolTCP}})
 	if len(conflicts) != 1 { t.Fatalf("expected live proxy listener to block a conflicting allocation, got %+v", conflicts) }
+}
+
+func TestManagerStartsWithMultiNodeTopologyWhenAgentIdentityIsUnavailable(t *testing.T) {
+	raw := string(topologyFixture(1, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565"))
+	raw = strings.Replace(raw, `],"networks":[`, `,{"id":"node-b","public_key":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=","mesh_ip":"100.96.0.2","endpoint":"198.51.100.11:51820"}],"networks":[`, 1)
+	raw = strings.Replace(raw, `"proxies":[{"id":"proxy-a","node_id":"node-a","protocol":"tcp","listen":"203.0.113.10:25565","target":"10.20.0.10:25565"}]`,
+		`"proxies":[{"id":"proxy-a","node_id":"node-a","protocol":"tcp","listen":"203.0.113.10:25565","target":"10.20.0.10:25565"},{"id":"proxy-b","node_id":"node-b","protocol":"tcp","listen":"203.0.113.10:25565","target":"10.20.0.10:25565"}]`, 1)
+	store, err := NewFileContractStore(filepath.Join(t.TempDir(), "contract.json"))
+	if err != nil { t.Fatal(err) }
+	if err := store.Save(context.Background(), Contract{FeatherProxyTopology: []byte(raw)}); err != nil { t.Fatal(err) }
+
+	manager, err := New(Options{Inspector: fakeInspector{}, Store: store})
+	if err != nil { t.Fatalf("Wings startup must not depend on FeatherProxy identity discovery: %v", err) }
+	if len(manager.protected) != 2 {
+		t.Fatalf("without a confirmed local identity, startup should conservatively protect every proxy listener: %+v", manager.protected)
+	}
 }
