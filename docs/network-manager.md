@@ -26,7 +26,7 @@ system:
         owner: node-monitoring
 ```
 
-Previously persisted custom reservations are retained when removed from YAML, and changing or removing them is rejected until an explicit migration workflow exists. Built-in Wings listeners are handled separately: when an API, SFTP, FastDL, metrics, auto-TLS challenge, or pprof binding changes, the new binding is added while the previous binding remains reserved under a historical name. This lets Wings restart with the new listener configuration without making the old port silently available to game-server allocations.
+Previously persisted custom reservations are retained when removed from YAML, and changing or removing them is rejected until an explicit migration workflow exists. Built-in Wings listeners are handled separately: when an API, SFTP, FastDL, metrics, auto-TLS challenge, or pprof binding changes, the new binding is added under a stable config-specific name while the original reservation remains unchanged. This lets Wings restart with the new listener configuration without making the old port silently available to game-server allocations.
 
 ## Allocation conflicts
 

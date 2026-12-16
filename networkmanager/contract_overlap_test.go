@@ -22,3 +22,13 @@ func TestPortsOverlapTreatsLocalhostAsLoopback(t*testing.T) {
 	if !portsOverlap("localhost",8080,ProtocolTCP,"127.0.0.1",8080,ProtocolTCP) { t.Fatal("localhost must collide with IPv4 loopback") }
 	if !portsOverlap("localhost",8080,ProtocolTCP,"::1",8080,ProtocolTCP) { t.Fatal("localhost must collide with IPv6 loopback") }
 }
+
+func TestMergeProtectedReservationsAllowsBuiltInListenerRebind(t *testing.T) {
+	previous := []Reservation{{Name: "wings-api", Address: "0.0.0.0", Port: 8080, Protocol: ProtocolTCP, Owner: "featherwings"}}
+	configured := []Reservation{{Name: "wings-api", Address: "127.0.0.1", Port: 8080, Protocol: ProtocolTCP, Owner: "featherwings"}}
+	merged, err := mergeProtectedReservations(previous, configured)
+	if err != nil { t.Fatalf("expected built-in listener rebind to be retained, got %v", err) }
+	if len(merged) != 2 { t.Fatalf("expected old and new listener identities to remain protected, got %d", len(merged)) }
+	if merged[0].Name != "wings-api" || merged[1].Name == "wings-api" { t.Fatalf("expected original name and stable alias, got %#v", merged) }
+	if err := ValidateContract(Contract{Reservations: merged}); err != nil { t.Fatalf("historical and active identities for one built-in listener should validate: %v", err) }
+}

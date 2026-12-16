@@ -146,3 +146,18 @@ func TestProxyFeatherProxyTopologyReturns409OnlyForOlderRevision(t *testing.T) {
 	w := httptest.NewRecorder(); r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/featherproxy/topology", strings.NewReader(string(featherProxyTopology(1, "public-key-a")))))
 	if w.Code != http.StatusConflict { t.Fatalf("expected 409 for stale revision only, got %d: %s", w.Code, w.Body.String()) }
 }
+
+func TestProxyFeatherProxyTopologyRequiresRebaseForStaleDifferentContents(t *testing.T) {
+	previous := networkmanager.Default()
+	defer networkmanager.SetDefault(previous)
+	agent := &fakeFeatherProxyClient{topology: featherProxyTopology(2, "public-key-a")}
+	manager, err := networkmanager.New(networkmanager.Options{Drivers: []networkmanager.Driver{networkmanager.NewFeatherProxyTopologyDriver(agent)}})
+	if err != nil { t.Fatal(err) }
+	networkmanager.SetDefault(manager)
+	r := featherProxyTestRouter(t, config.FeatherProxyConfiguration{Enabled: true, Url: "http://127.0.0.1:1", Token: "token"})
+	requested := featherProxyTopology(1, "different-public-key")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/featherproxy/topology", strings.NewReader(string(requested))))
+	if w.Code != http.StatusPreconditionFailed { t.Fatalf("expected 412 when stale contents differ from live topology, got %d: %s", w.Code, w.Body.String()) }
+	if agent.puts != 0 { t.Fatalf("stale request requiring rebase must not reach agent, got %d writes", agent.puts) }
+}
