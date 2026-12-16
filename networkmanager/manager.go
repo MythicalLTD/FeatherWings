@@ -214,10 +214,12 @@ func (m *Manager) ApplyContract(ctx context.Context,coordinator *Coordinator,des
 	desired.allowedRemovals = append([]string(nil), allowedRemovals...)
 	localNodeID := m.localNodeID
 	identityConfirmed := localNodeID != ""
+	var liveTopology []byte
 	if len(desired.FeatherProxyTopology) > 0 && !identityConfirmed {
 		host, inspectErr := inspectFresh(m.inspector, ctx)
 		if inspectErr == nil && host.FeatherProxy != nil {
 			localNodeID = strings.TrimSpace(host.FeatherProxy.NodeID)
+			liveTopology = append([]byte(nil), host.FeatherProxy.Topology...)
 			identityConfirmed = localNodeID != ""
 		}
 		if localNodeID == "" { localNodeID = m.provisionalNodeID }
@@ -231,7 +233,25 @@ func (m *Manager) ApplyContract(ctx context.Context,coordinator *Coordinator,des
 	}
 	transaction,err:=coordinator.Prepare(ctx,previous,desired,allowedRemovals);if err!=nil{return TransactionResult{},err}
 	effective,err:=EffectiveReservations(desired, localNodeID);if err!=nil{return TransactionResult{},err}
-	previousNames:=make(map[string]struct{},len(m.protected));for _,reservation:=range m.protected{previousNames[reservation.Name]=struct{}{}}
+	previousNames:=make(map[string]struct{},len(m.protected))
+	proxyScopeKnownFromManager := m.localNodeID != "" || (m.provisionalNodeID != "" && !identityConfirmed)
+	for _,reservation:=range m.protected {
+		if reservation.Owner != "featherproxy" || proxyScopeKnownFromManager {
+			previousNames[reservation.Name]=struct{}{}
+		}
+	}
+	if !proxyScopeKnownFromManager {
+		previousTopology := previous.FeatherProxyTopology
+		if len(previousTopology) == 0 { previousTopology = liveTopology }
+		if len(previousTopology) > 0 {
+			previousProxyReservations, previousProxyErr := FeatherProxyReservations(previousTopology, localNodeID)
+			if previousProxyErr != nil && localNodeID != "" {
+				previousProxyReservations, previousProxyErr = FeatherProxyReservations(previousTopology)
+			}
+			if previousProxyErr != nil { return TransactionResult{}, previousProxyErr }
+			for _, reservation := range previousProxyReservations { previousNames[reservation.Name] = struct{}{} }
+		}
+	}
 	newReservations:=make([]Reservation,0)
 	newProxyListeners:=make([]Reservation,0)
 	for _,reservation:=range effective{if _,exists:=previousNames[reservation.Name];!exists&&(reservation.Owner=="featherproxy"||reservation.Owner=="network-manager"){newReservations=append(newReservations,reservation);if reservation.Owner=="featherproxy"{newProxyListeners=append(newProxyListeners,reservation)}}}
