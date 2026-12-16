@@ -181,12 +181,17 @@ func decodeFeatherProxyTopology(raw []byte) (featherProxyTopology, error) {
 	// Listener overlap is possible only for the same protocol and port on the
 	// same node. Index parsed listeners once instead of reparsing every prior
 	// listener for every proxy in the topology.
+	type listenerKey struct {
+		nodeID string
+		protocol string
+		port int
+	}
 	type parsedProxyListener struct {
 		proxy featherProxyProxy
 		host string
 		port int
 	}
-	listenersByNodeProtocolPort := make(map[string][]parsedProxyListener, len(topology.Proxies))
+	listenersByNodeProtocolPort := make(map[listenerKey][]parsedProxyListener, len(topology.Proxies))
 	for _, proxy := range topology.Proxies {
 		if strings.TrimSpace(proxy.ID) == "" || strings.TrimSpace(proxy.NodeID) == "" { return featherProxyTopology{}, fmt.Errorf("FeatherProxy proxy requires id and node_id") }
 		if _, exists := proxyIDs[proxy.ID]; exists { return featherProxyTopology{}, fmt.Errorf("duplicate FeatherProxy proxy id %q", proxy.ID) }
@@ -200,7 +205,7 @@ func decodeFeatherProxyTopology(raw []byte) (featherProxyTopology, error) {
 		if _, exists := memberAddresses[targetHost]; !exists { return featherProxyTopology{}, fmt.Errorf("proxy %q target must be an IP assigned to a private-network member", proxy.ID) }
 		host, portText, _ := net.SplitHostPort(proxy.Listen)
 		port, _ := strconv.Atoi(portText)
-		key := proxy.NodeID + "|" + protocol + "|" + strconv.Itoa(port)
+		key := listenerKey{nodeID: proxy.NodeID, protocol: protocol, port: port}
 		for _, existing := range listenersByNodeProtocolPort[key] {
 			if portsOverlap(existing.host, existing.port, Protocol(strings.ToLower(existing.proxy.Protocol)), host, port, Protocol(protocol)) {
 				return featherProxyTopology{}, fmt.Errorf("FeatherProxy proxies %q and %q have overlapping listeners", existing.proxy.ID, proxy.ID)

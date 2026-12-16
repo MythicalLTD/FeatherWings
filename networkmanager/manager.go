@@ -176,6 +176,7 @@ func (m *Manager) ApplyContract(ctx context.Context,coordinator *Coordinator,des
 		m.persistencePending = false
 	}
 	previous:=cloneContract(m.contract)
+	desired.allowedRemovals = append([]string(nil), allowedRemovals...)
 	if len(desired.FeatherProxyTopology) > 0 && m.localNodeID == "" {
 		host, inspectErr := inspectFresh(m.inspector, ctx)
 		if inspectErr == nil && host.FeatherProxy != nil { m.localNodeID = strings.TrimSpace(host.FeatherProxy.NodeID) }
