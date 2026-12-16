@@ -311,6 +311,10 @@ func featherProxyReservationsFromTopology(topology featherProxyTopology, nodeID 
 func featherProxyReservationsForKnownNode(raw []byte, nodeID string) ([]Reservation, error) {
 	topology, err := decodeFeatherProxyTopology(raw)
 	if err != nil { return nil, err }
+	return featherProxyReservationsForKnownTopology(topology, nodeID)
+}
+
+func featherProxyReservationsForKnownTopology(topology featherProxyTopology, nodeID string) ([]Reservation, error) {
 	nodeID = strings.TrimSpace(nodeID)
 	if nodeID == "" { return featherProxyReservationsFromTopology(topology, "") }
 	if _, exists := topology.peersByID[nodeID]; !exists { return []Reservation{}, nil }
