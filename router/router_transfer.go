@@ -266,14 +266,10 @@ func postTransfers(c *gin.Context) {
 			if conflicts := network.CheckAllocationBindings(bindings); len(conflicts) > 0 {
 				trnsfr.Server = i.Server()
 				trnsfr.Server.CleanupForDestroy()
-				if !cleanupFailedIncomingTransfer(trnsfr, incomingTransferFiles{pooled: pooled}) {
+				if !cleanupRejectedIncomingTransfer(trnsfr, incomingTransferFiles{pooled: pooled}) {
 					keepClaim = true
 					trnsfr.Log().Error("could not remove the files of a rejected incoming transfer; new transfers of this server are refused until Wings is restarted")
 				}
-				if pooled && cfg.System.Quotas.Enabled {
-					if quotaErr := quotas.DelQuota(i.Server().ID()); quotaErr != nil {
-						trnsfr.Log().WithField("server", i.Server().ID()).WithError(quotaErr).Error("failed to remove quota project after rejected incoming transfer")
-					}
 				}
 				unlockAllocations()
 				c.AbortWithStatusJSON(http.StatusConflict, gin.H{
@@ -286,14 +282,10 @@ func postTransfers(c *gin.Context) {
 		if !manager.AddIfMissing(i.Server()) {
 			trnsfr.Server = i.Server()
 			trnsfr.Server.CleanupForDestroy()
-			if !cleanupFailedIncomingTransfer(trnsfr, incomingTransferFiles{pooled: pooled}) {
+			if !cleanupRejectedIncomingTransfer(trnsfr, incomingTransferFiles{pooled: pooled}) {
 				keepClaim = true
 				trnsfr.Log().Error("could not remove the files of a rejected incoming transfer; new transfers of this server are refused until Wings is restarted")
 			}
-			if pooled && cfg.System.Quotas.Enabled {
-				if quotaErr := quotas.DelQuota(i.Server().ID()); quotaErr != nil {
-					trnsfr.Log().WithField("server", i.Server().ID()).WithError(quotaErr).Error("failed to remove quota project after rejected incoming transfer")
-				}
 			}
 			unlockAllocations()
 			c.AbortWithStatusJSON(http.StatusConflict, gin.H{
@@ -307,14 +299,10 @@ func postTransfers(c *gin.Context) {
 		if !transfer.Incoming().Add(trnsfr) {
 			manager.Remove(func(match *server.Server) bool { return match == i.Server() })
 			i.Server().CleanupForDestroy()
-			if !cleanupFailedIncomingTransfer(trnsfr, incomingTransferFiles{pooled: pooled}) {
+			if !cleanupRejectedIncomingTransfer(trnsfr, incomingTransferFiles{pooled: pooled}) {
 				keepClaim = true
 				trnsfr.Log().Error("could not remove the files of a rejected incoming transfer; new transfers of this server are refused until Wings is restarted")
 			}
-			if pooled && cfg.System.Quotas.Enabled {
-				if quotaErr := quotas.DelQuota(i.Server().ID()); quotaErr != nil {
-					trnsfr.Log().WithField("server", i.Server().ID()).WithError(quotaErr).Error("failed to remove quota project after rejected incoming transfer")
-				}
 			}
 			unlockAllocations()
 			c.AbortWithStatusJSON(http.StatusConflict, gin.H{
@@ -691,6 +679,20 @@ func completeIncomingTransfer(manager *server.Manager, trnsfr *transfer.Transfer
 	return cleanedUp
 }
 
+// cleanupRejectedIncomingTransfer handles rejection before CreateEnvironment.
+// It closes the filesystem and removes attempt-owned files and quota state, but
+// never touches Docker or pooled server data.
+func cleanupRejectedIncomingTransfer(trnsfr *transfer.Transfer, written incomingTransferFiles) bool {
+	s := trnsfr.Server
+	if s == nil { return true }
+	dataDir := ""
+	if fs := s.Filesystem(); fs != nil {
+		dataDir = fs.Path()
+		if ufs := fs.UnixFS(); ufs != nil { _ = ufs.Close() }
+	}
+	return removeFailedTransferFiles(trnsfr.Log(), s.ID(), dataDir, written)
+}
+
 // cleanupFailedIncomingTransfer removes everything a failed incoming transfer left
 // on this node: the server's container, its data directory and quota, the backups
 // and the install log received as part of the transfer, and its machine-id file.
@@ -742,10 +744,11 @@ func removeFailedTransferFiles(l *log.Entry, id, dataDir string, written incomin
 			l.WithError(err).Warn("failed to delete the server files of a failed transfer")
 			ok = false
 		}
-		if cfg.System.Quotas.Enabled {
-			if err := quotas.DelQuota(id); err != nil {
-				l.WithError(err).Warn("failed to remove the quota of a failed transfer")
-			}
+	}
+	if cfg.System.Quotas.Enabled {
+		if err := quotas.DelQuota(id); err != nil {
+			l.WithError(err).Warn("failed to remove the quota of a failed transfer")
+			ok = false
 		}
 	}
 

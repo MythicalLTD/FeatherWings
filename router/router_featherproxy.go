@@ -112,6 +112,7 @@ func proxyFeatherProxy(c *gin.Context) {
 			var validationErr *networkmanager.FeatherProxyTopologyValidationError
 			var applyErr *networkmanager.FeatherProxyTopologyApplyError
 			var staleErr *networkmanager.FeatherProxyTopologyStaleError
+			var rebaseErr *networkmanager.FeatherProxyTopologyRebaseError
 			var conflictErr *networkmanager.FeatherProxyTopologyConflictError
 			switch {
 			case errors.As(err, &validationErr):
@@ -119,7 +120,9 @@ func proxyFeatherProxy(c *gin.Context) {
 			case errors.As(err, &applyErr):
 				abortWithError(c, http.StatusBadGateway, applyErr.Error())
 			case errors.As(err, &staleErr):
-				abortWithError(c, http.StatusPreconditionFailed, staleErr.Error())
+				abortWithError(c, http.StatusConflict, staleErr.Error())
+			case errors.As(err, &rebaseErr):
+				abortWithError(c, http.StatusPreconditionFailed, rebaseErr.Error())
 			case errors.As(err, &conflictErr):
 				abortWithError(c, http.StatusUnprocessableEntity, conflictErr.Error())
 			default:

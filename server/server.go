@@ -310,7 +310,7 @@ func (s *Server) Sync() error {
 			if conflicts := network.CheckAllocationChanges(current, proposed); len(conflicts) > 0 {
 				// A rejected port change must not prevent the Panel from revoking
 				// access in the same configuration response.
-				if incoming.Suspended {
+				if incoming.Suspended && govalidator.IsUUID(incoming.Uuid) && (s.ID() == "" || s.ID() == incoming.Uuid) {
 					s.Config().SetSuspended(true)
 					s.Websockets().CancelAll()
 					s.Sftp().CancelAll()

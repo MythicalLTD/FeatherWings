@@ -299,6 +299,10 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 		})
 	}
 	if autoTLS, _ := cmd.Flags().GetBool("auto-tls"); autoTLS {
+		tlsHostname, _ := cmd.Flags().GetString("tls-hostname")
+		if strings.TrimSpace(tlsHostname) == "" { autoTLS = false }
+	}
+	if autoTLS {
 		protectedPorts = append(protectedPorts, networkmanager.Reservation{
 			Name: "wings-auto-tls-http-challenge", Address: "::", Port: 80, Protocol: networkmanager.ProtocolTCP, Owner: "featherwings",
 		})

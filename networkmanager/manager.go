@@ -29,6 +29,8 @@ func (e *FeatherProxyTopologyConflictError) Unwrap() error { return e.Err }
 
 type FeatherProxyTopologyStaleError struct { Current, Desired uint64 }
 func (e *FeatherProxyTopologyStaleError) Error() string { return fmt.Sprintf("FeatherProxy already has revision %d, newer than requested revision %d", e.Current, e.Desired) }
+type FeatherProxyTopologyRebaseError struct { Current, Desired uint64 }
+func (e *FeatherProxyTopologyRebaseError) Error() string { return fmt.Sprintf("FeatherProxy topology changed since the submitted revision; rebase required (live revision %d, requested revision %d)", e.Current, e.Desired) }
 
 type FeatherProxyTopologyApplyError struct { Err error }
 func (e *FeatherProxyTopologyApplyError) Error() string { return fmt.Sprintf("FeatherProxy topology transaction failed: %v", e.Err) }
@@ -237,11 +239,11 @@ func (m *Manager) ApplyContract(ctx context.Context,coordinator *Coordinator,des
 	}
 	transaction,err:=coordinator.Prepare(ctx,previous,desired,allowedRemovals);if err!=nil{return TransactionResult{},err}
 	effective,err:=EffectiveReservations(desired, localNodeID);if err!=nil{return TransactionResult{},err}
-	previousNames:=make(map[string]struct{},len(m.protected))
+	previousByName:=make(map[string][]Reservation,len(m.protected))
 	proxyScopeKnownFromManager := m.localNodeID != "" || (m.provisionalNodeID != "" && !identityConfirmed)
 	for _,reservation:=range m.protected {
 		if reservation.Owner != "featherproxy" || proxyScopeKnownFromManager {
-			previousNames[reservation.Name]=struct{}{}
+			previousByName[reservation.Name]=append(previousByName[reservation.Name],reservation)
 		}
 	}
 	if !proxyScopeKnownFromManager {
@@ -254,12 +256,19 @@ func (m *Manager) ApplyContract(ctx context.Context,coordinator *Coordinator,des
 				previousProxyReservations, previousProxyErr = FeatherProxyReservations(previousTopology)
 			}
 			if previousProxyErr != nil { return TransactionResult{}, previousProxyErr }
-			for _, reservation := range previousProxyReservations { previousNames[reservation.Name] = struct{}{} }
+			for _, reservation := range previousProxyReservations { previousByName[reservation.Name] = append(previousByName[reservation.Name], reservation) }
 		}
 	}
 	newReservations:=make([]Reservation,0)
 	newProxyListeners:=make([]Reservation,0)
-	for _,reservation:=range effective{if _,exists:=previousNames[reservation.Name];!exists&&(reservation.Owner=="featherproxy"||reservation.Owner=="network-manager"){newReservations=append(newReservations,reservation);if reservation.Owner=="featherproxy"{newProxyListeners=append(newProxyListeners,reservation)}}}
+	for _,reservation:=range effective{
+		alreadyProtected:=false
+		for _,previousReservation:=range previousByName[reservation.Name] { if sameReservation(previousReservation,reservation) { alreadyProtected=true; break } }
+		if !alreadyProtected&&(reservation.Owner=="featherproxy"||reservation.Owner=="network-manager"){
+			newReservations=append(newReservations,reservation)
+			if reservation.Owner=="featherproxy"{newProxyListeners=append(newProxyListeners,reservation)}
+		}
+	}
 	if m.allocations!=nil { if conflicts:=FindAllocationConflicts(newReservations,m.allocations());len(conflicts)>0{return TransactionResult{},fmt.Errorf("new public listeners conflict with existing server allocations: %v",conflicts)} }
 	if len(newProxyListeners)>0 && m.inspector!=nil {
 		host,inspectErr:=inspectFresh(m.inspector,ctx);if inspectErr!=nil{return TransactionResult{},fmt.Errorf("inspect host listeners before FeatherProxy update: %w",inspectErr)}
@@ -329,6 +338,7 @@ func (m *Manager) ApplyFeatherProxyTopology(ctx context.Context, topology []byte
 	if m == nil { return TransactionResult{}, fmt.Errorf("network manager is not initialized") }
 	desired := m.CurrentContract()
 	desired.FeatherProxyTopology = append([]byte(nil), topology...)
+	if len(desired.FeatherProxyTopology) == 0 { return TransactionResult{}, &FeatherProxyTopologyValidationError{Err: fmt.Errorf("FeatherProxy topology is empty")} }
 	if err := cacheContractTopology(&desired); err != nil { return TransactionResult{}, &FeatherProxyTopologyValidationError{Err: err} }
 	var approvals []string
 	if len(approvedRemovals) > 0 { approvals = approvedRemovals[0] }

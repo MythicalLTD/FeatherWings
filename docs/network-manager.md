@@ -26,7 +26,7 @@ system:
         owner: node-monitoring
 ```
 
-Previously persisted reservations are retained when removed from YAML. Attempts to change or remove them are currently rejected; a user-facing migration workflow is not implemented yet. This prevents a port from silently becoming available to game-server allocations.
+Previously persisted custom reservations are retained when removed from YAML, and changing or removing them is rejected until an explicit migration workflow exists. Built-in Wings listeners are handled separately: when an API, SFTP, FastDL, metrics, auto-TLS challenge, or pprof binding changes, the new binding is added while the previous binding remains reserved under a historical name. This lets Wings restart with the new listener configuration without making the old port silently available to game-server allocations.
 
 ## Allocation conflicts
 
@@ -54,7 +54,7 @@ The existing allocation firewall remains the active firewall reconciler and owns
 - `POST /api/network/manager/reconcile?dry_run=1` previews the existing allocation-firewall reconciliation.
 - `POST /api/network/manager/reconcile` applies that existing allocation-firewall reconciliation.
 - `PUT /api/featherproxy/topology` remains the Panel-facing topology endpoint, but is validated and applied transactionally by the Network Manager.
-  The endpoint returns 409 only when the submitted revision is older than the live agent revision (the Panel treats this as already up to date), 422 for topology/port conflicts, 400 for malformed topology, and 502 for agent or rollback failures.
+  The endpoint returns 409 when the submitted revision is older and the live topology already contains the same topology contents (the update is superseded and already applied). It returns 412 when the submitted revision is older but its contents differ from live state; the request must be rebased and is not treated as successful. It returns 422 for topology/port conflicts, 400 for malformed topology, and 502 for agent or rollback failures.
 
 All endpoints are protected by the Wings node authorization middleware.
 

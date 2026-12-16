@@ -267,13 +267,32 @@ func mergeProtectedReservations(previous, configured []Reservation) ([]Reservati
 	}
 	for _, reservation := range configured {
 		if existing, exists := byName[reservation.Name]; exists {
-			if !sameReservation(existing, reservation) { return nil, fmt.Errorf("protected port %q changed; an explicit migration is required", reservation.Name) }
-			continue
+			if sameReservation(existing, reservation) { continue }
+			if !isBuiltInWingsReservation(reservation) { return nil, fmt.Errorf("protected port %q changed; an explicit migration is required", reservation.Name) }
+		}
+		alreadyPresent := false
+		for _, existing := range merged { if sameReservation(existing, reservation) { alreadyPresent = true; break } }
+		if alreadyPresent { continue }
+		if _, nameTaken := byName[reservation.Name]; nameTaken {
+			digest := sha256.Sum256([]byte(normalizeAddress(reservation.Address) + "|" + fmt.Sprint(reservation.Port) + "|" + string(reservation.Protocol)))
+			reservation.Name += "-config-" + hex.EncodeToString(digest[:4])
+			if existing, exists := byName[reservation.Name]; exists {
+				if sameReservation(existing, reservation) { continue }
+				return nil, fmt.Errorf("cannot preserve changed built-in listener %q: generated reservation name is already in use", reservation.Name)
+			}
 		}
 		byName[reservation.Name] = reservation
 		merged = append(merged, reservation)
 	}
 	return merged, nil
+}
+
+func isBuiltInWingsReservation(r Reservation) bool {
+	if r.Owner != "featherwings" { return false }
+	switch r.Name {
+	case "wings-api", "wings-sftp", "wings-fastdl", "wings-metrics", "wings-auto-tls-http-challenge", "wings-pprof": return true
+	default: return false
+	}
 }
 
 func topologyForContract(contract Contract) (featherProxyTopology, error) {

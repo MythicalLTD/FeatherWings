@@ -57,7 +57,10 @@ func (d *featherProxyTopologyDriver) Plan(ctx context.Context, previous, desired
 	currentRaw,err:=readFeatherProxyTopology(ctx,client);if err!=nil{return DriverPlan{},&FeatherProxyAgentError{Err:err}}
 	currentTopology,err:=decodeFeatherProxyTopology(currentRaw);if err!=nil{return DriverPlan{},fmt.Errorf("current FeatherProxy topology is invalid: %w",err)}
 	if system.Revision!=currentTopology.Revision{return DriverPlan{},fmt.Errorf("FeatherProxy reports revision %d but topology endpoint reports %d",system.Revision,currentTopology.Revision)}
-	if desiredTopology.Revision < currentTopology.Revision { return DriverPlan{}, &FeatherProxyTopologyStaleError{Current:currentTopology.Revision, Desired:desiredTopology.Revision} }
+	if desiredTopology.Revision < currentTopology.Revision {
+		if sameFeatherProxyTopologyContent(desiredTopology, currentTopology) { return DriverPlan{}, &FeatherProxyTopologyStaleError{Current:currentTopology.Revision, Desired:desiredTopology.Revision} }
+		return DriverPlan{}, &FeatherProxyTopologyRebaseError{Current:currentTopology.Revision, Desired:desiredTopology.Revision}
+	}
 	if len(previous.FeatherProxyTopology)>0 {
 		storedTopology,decodeErr:=topologyForContract(previous);if decodeErr!=nil{return DriverPlan{},fmt.Errorf("stored FeatherProxy topology is invalid: %w",decodeErr)}
 		// A rollback can restore the exact stored topology content at a newer,
