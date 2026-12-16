@@ -63,6 +63,7 @@ type Manager struct {
 	contract Contract
 	coordinator *Coordinator
 	localNodeID string
+	provisionalNodeID string
 	persistencePending bool
 }
 
@@ -86,19 +87,22 @@ func New(options Options) (*Manager, error) {
 		if len(merged)>len(stored.Reservations) { if err:=options.Store.Save(context.Background(),current);err!=nil{return nil,fmt.Errorf("persist protected network listeners: %w",err)} }
 	}
 	localNodeID := ""
+	provisionalNodeID := ""
 	if len(current.FeatherProxyTopology) > 0 {
 		host, inspectErr := inspector.Inspect(context.Background())
 		if inspectErr == nil && host.FeatherProxy != nil { localNodeID = strings.TrimSpace(host.FeatherProxy.NodeID) }
 		if localNodeID == "" {
 			topology, decodeErr := decodeFeatherProxyTopology(current.FeatherProxyTopology)
 			if decodeErr != nil { return nil, fmt.Errorf("decode stored FeatherProxy topology: %w", decodeErr) }
-			if len(topology.Peers) == 1 { localNodeID = topology.Peers[0].ID } else {
+			if len(topology.Peers) == 1 { provisionalNodeID = topology.Peers[0].ID } else {
 				return nil, fmt.Errorf("cannot determine this node's FeatherProxy identity for a multi-node topology")
 			}
 		}
 	}
-	effective,err:=EffectiveReservations(current, localNodeID);if err!=nil{return nil,fmt.Errorf("derive protected network listeners: %w",err)}
-	return &Manager{inspector:inspector,protected:effective,allocationFirewall:options.AllocationFirewall,allocations:options.Allocations,store:options.Store,contract:cloneContract(current),coordinator:coordinator,localNodeID:localNodeID},nil
+	reservationNodeID := localNodeID
+	if reservationNodeID == "" { reservationNodeID = provisionalNodeID }
+	effective,err:=EffectiveReservations(current, reservationNodeID);if err!=nil{return nil,fmt.Errorf("derive protected network listeners: %w",err)}
+	return &Manager{inspector:inspector,protected:effective,allocationFirewall:options.AllocationFirewall,allocations:options.Allocations,store:options.Store,contract:cloneContract(current),coordinator:coordinator,localNodeID:localNodeID,provisionalNodeID:provisionalNodeID},nil
 }
 
 func inspectFresh(inspector Inspector, ctx context.Context) (HostSnapshot, error) {
@@ -177,20 +181,26 @@ func (m *Manager) ApplyContract(ctx context.Context,coordinator *Coordinator,des
 	}
 	previous:=cloneContract(m.contract)
 	desired.allowedRemovals = append([]string(nil), allowedRemovals...)
-	if len(desired.FeatherProxyTopology) > 0 && m.localNodeID == "" {
+	localNodeID := m.localNodeID
+	identityConfirmed := localNodeID != ""
+	if len(desired.FeatherProxyTopology) > 0 && !identityConfirmed {
 		host, inspectErr := inspectFresh(m.inspector, ctx)
-		if inspectErr == nil && host.FeatherProxy != nil { m.localNodeID = strings.TrimSpace(host.FeatherProxy.NodeID) }
-		if m.localNodeID == "" {
+		if inspectErr == nil && host.FeatherProxy != nil {
+			localNodeID = strings.TrimSpace(host.FeatherProxy.NodeID)
+			identityConfirmed = localNodeID != ""
+		}
+		if localNodeID == "" { localNodeID = m.provisionalNodeID }
+		if localNodeID == "" {
 			topology, decodeErr := decodeFeatherProxyTopology(desired.FeatherProxyTopology)
 			if decodeErr != nil { return TransactionResult{}, decodeErr }
-			if len(topology.Peers) == 1 { m.localNodeID = topology.Peers[0].ID } else {
+			if len(topology.Peers) == 1 { localNodeID = topology.Peers[0].ID } else {
 				return TransactionResult{}, fmt.Errorf("cannot determine this node's FeatherProxy identity for a multi-node topology")
 			}
 		}
 	}
 	transaction,err:=coordinator.Prepare(ctx,previous,desired,allowedRemovals);if err!=nil{return TransactionResult{},err}
-	effective,err:=EffectiveReservations(desired, m.localNodeID);if err!=nil{return TransactionResult{},err}
-	previousEffective,previousErr:=EffectiveReservations(previous, m.localNodeID);if previousErr!=nil{return TransactionResult{},previousErr}
+	effective,err:=EffectiveReservations(desired, localNodeID);if err!=nil{return TransactionResult{},err}
+	previousEffective,previousErr:=EffectiveReservations(previous, localNodeID);if previousErr!=nil{return TransactionResult{},previousErr}
 	previousNames:=make(map[string]struct{},len(previousEffective));for _,reservation:=range previousEffective{previousNames[reservation.Name]=struct{}{}}
 	newReservations:=make([]Reservation,0)
 	newProxyListeners:=make([]Reservation,0)
@@ -200,14 +210,14 @@ func (m *Manager) ApplyContract(ctx context.Context,coordinator *Coordinator,des
 		host,inspectErr:=inspectFresh(m.inspector,ctx);if inspectErr!=nil{return TransactionResult{},fmt.Errorf("inspect host listeners before FeatherProxy update: %w",inspectErr)}
 		ssAvailable:=false;for _,tool:=range host.Tools{if tool.Name=="ss"&&tool.Path!=""{ssAvailable=true;break}}
 		if ssAvailable {
-			knownProxyReservations,knownErr:=FeatherProxyReservations(previous.FeatherProxyTopology, m.localNodeID);if knownErr!=nil{return TransactionResult{},knownErr}
-			if len(previous.FeatherProxyTopology)==0&&host.FeatherProxy!=nil&&len(host.FeatherProxy.Topology)>0 { knownProxyReservations,knownErr=FeatherProxyReservations(host.FeatherProxy.Topology, m.localNodeID);if knownErr!=nil{return TransactionResult{},fmt.Errorf("read existing FeatherProxy listeners: %w",knownErr)} }
+			knownProxyReservations,knownErr:=FeatherProxyReservations(previous.FeatherProxyTopology, localNodeID);if knownErr!=nil{return TransactionResult{},knownErr}
+			if len(previous.FeatherProxyTopology)==0&&host.FeatherProxy!=nil&&len(host.FeatherProxy.Topology)>0 { knownProxyReservations,knownErr=FeatherProxyReservations(host.FeatherProxy.Topology, localNodeID);if knownErr!=nil{return TransactionResult{},fmt.Errorf("read existing FeatherProxy listeners: %w",knownErr)} }
 			if conflicts:=FindListenerConflicts(newProxyListeners,host.Listeners,knownProxyReservations);len(conflicts)>0{return TransactionResult{},fmt.Errorf("new FeatherProxy listeners are already bound by unmanaged host services: %v",conflicts)}
 		}
 	}
 	result,err:=coordinator.ExecuteAndCommit(ctx,transaction,func(commitCtx context.Context)error{
 		if m.store!=nil{if err:=m.store.Save(commitCtx,desired);err!=nil{return fmt.Errorf("persist committed network contract: %w",err)}}
-		m.contract=cloneContract(desired);m.protected=append([]Reservation(nil),effective...);return nil
+		m.contract=cloneContract(desired);m.protected=append([]Reservation(nil),effective...);if identityConfirmed { m.localNodeID=localNodeID; m.provisionalNodeID="" };return nil
 	})
 	if err != nil && len(result.RollbackErrors) == 0 && len(result.AppliedDrivers) > 0 {
 		recovered := cloneContract(previous)
@@ -220,7 +230,7 @@ func (m *Manager) ApplyContract(ctx context.Context,coordinator *Coordinator,des
 			}
 		}
 		if recoveryOK {
-			if effectiveRecovered, effectiveErr := EffectiveReservations(recovered, m.localNodeID); effectiveErr != nil {
+			if effectiveRecovered, effectiveErr := EffectiveReservations(recovered, localNodeID); effectiveErr != nil {
 				err = fmt.Errorf("%w; restored contract has invalid protected listeners: %v", err, effectiveErr)
 			} else {
 				// The driver has confirmed this baseline even if storage is temporarily unavailable.
