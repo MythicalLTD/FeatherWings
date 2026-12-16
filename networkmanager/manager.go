@@ -276,6 +276,25 @@ func (m *Manager) ApplyContract(ctx context.Context,coordinator *Coordinator,des
 			}
 		}
 	}
+	if err != nil && len(result.RollbackErrors) > 0 && len(desired.FeatherProxyTopology) > 0 {
+		// A failed rollback leaves the live listener set uncertain. Fail closed:
+		// protect both the requested topology and any topology still reported by
+		// the agent until a later successful transaction establishes a baseline.
+		uncertain := make([]Reservation, 0)
+		requested, requestedErr := FeatherProxyReservations(desired.FeatherProxyTopology, localNodeID)
+		if requestedErr != nil && localNodeID != "" {
+			requested, requestedErr = FeatherProxyReservations(desired.FeatherProxyTopology)
+		}
+		if requestedErr == nil { uncertain = append(uncertain, requested...) }
+		if m.inspector != nil {
+			if host, inspectErr := inspectFresh(m.inspector, context.WithoutCancel(ctx)); inspectErr == nil && host.FeatherProxy != nil && len(host.FeatherProxy.Topology) > 0 {
+				live, liveErr := FeatherProxyReservations(host.FeatherProxy.Topology, localNodeID)
+				if liveErr != nil && localNodeID != "" { live, liveErr = FeatherProxyReservations(host.FeatherProxy.Topology) }
+				if liveErr == nil { uncertain = append(uncertain, live...) }
+			}
+		}
+		m.protected = appendUniqueReservations(m.protected, uncertain)
+	}
 	return result,err
 }
 
@@ -330,3 +349,19 @@ func (m *Manager) ReconcileAllocationFirewall(ctx context.Context,dryRun bool)(a
 var defaultManager atomic.Pointer[Manager]
 func SetDefault(manager *Manager){defaultManager.Store(manager)}
 func Default()*Manager{return defaultManager.Load()}
+
+func appendUniqueReservations(existing, additions []Reservation) []Reservation {
+	out := append([]Reservation(nil), existing...)
+	seen := make(map[string]struct{}, len(out)+len(additions))
+	for _, reservation := range out {
+		key := fmt.Sprintf("%s|%s|%d|%s", reservation.Name, reservation.Address, reservation.Port, reservation.Protocol)
+		seen[key] = struct{}{}
+	}
+	for _, reservation := range additions {
+		key := fmt.Sprintf("%s|%s|%d|%s", reservation.Name, reservation.Address, reservation.Port, reservation.Protocol)
+		if _, ok := seen[key]; ok { continue }
+		seen[key] = struct{}{}
+		out = append(out, reservation)
+	}
+	return out
+}
