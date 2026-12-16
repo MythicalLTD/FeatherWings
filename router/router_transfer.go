@@ -22,6 +22,7 @@ import (
 
 	"github.com/mythicalltd/featherwings/config"
 	"github.com/mythicalltd/featherwings/firewall"
+	"github.com/mythicalltd/featherwings/networkmanager"
 	"github.com/mythicalltd/featherwings/router/middleware"
 	"github.com/mythicalltd/featherwings/router/tokens"
 	"github.com/mythicalltd/featherwings/server"
@@ -213,6 +214,17 @@ func postTransfers(c *gin.Context) {
 			}
 		}
 
+		// Serialize quota initialization and registration with server creation.
+		// The same lock protects allocation preflight and topology commits.
+		unlockAllocations := networkmanager.LockAllocationMutation()
+		if _, ok := manager.Get(id); ok {
+			unlockAllocations()
+			c.AbortWithStatusJSON(http.StatusConflict, gin.H{
+				"error": "A server with this identifier already exists on this instance.",
+			})
+			return
+		}
+
 		// TODO: should this use the request context?
 		trnsfr = transfer.New(c, nil)
 
@@ -243,6 +255,7 @@ func postTransfers(c *gin.Context) {
 				trnsfr.Log().WithError(err).Error("failed to initialize transfer; no server instance created")
 			}
 
+			unlockAllocations()
 			middleware.CaptureAndAbort(c, err)
 			return
 		}
@@ -250,6 +263,7 @@ func postTransfers(c *gin.Context) {
 		i.Server().SetTransferring(true)
 		if !manager.AddIfMissing(i.Server()) {
 			i.Server().CleanupForDestroy()
+			unlockAllocations()
 			c.AbortWithStatusJSON(http.StatusConflict, gin.H{
 				"error": "A server with this identifier already exists on this instance.",
 			})
@@ -261,11 +275,13 @@ func postTransfers(c *gin.Context) {
 		if !transfer.Incoming().Add(trnsfr) {
 			manager.Remove(func(match *server.Server) bool { return match == i.Server() })
 			i.Server().CleanupForDestroy()
+			unlockAllocations()
 			c.AbortWithStatusJSON(http.StatusConflict, gin.H{
 				"error": "A transfer is already in progress for this server.",
 			})
 			return
 		}
+		unlockAllocations()
 	}
 
 	// Any errors past this point (until the transfer is complete) will abort
