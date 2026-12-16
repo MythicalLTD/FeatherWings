@@ -438,3 +438,33 @@ func TestCoordinatorSharesValidatedTopologySnapshotsWithDriverPlans(t *testing.T
 		t.Fatal("driver Plan received validation snapshots for different topology documents")
 	}
 }
+
+func TestFeatherProxyReservationsIgnoreHistoricalRemoteOnlyTopology(t *testing.T) {
+	raw := []byte(`{
+		"revision":1,
+		"mesh":{"subnet":"100.96.0.0/16"},
+		"peers":[{"id":"node-b","public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","mesh_ip":"100.96.0.2"}],
+		"networks":[{"id":"private-b","name":"Private B","subnet":"10.20.0.0/24","slices":{"node-b":"10.20.0.0/24"},"policy":"allow","members":[{"server_uuid":"server-b","node_id":"node-b","ip":"10.20.0.10"}]}],
+		"proxies":[{"id":"proxy-b","node_id":"node-b","protocol":"tcp","listen":"0.0.0.0:25565","target":"10.20.0.10:25565"}]
+	}`)
+	reservations, err := featherProxyReservationsForKnownNode(raw, "node-a")
+	if err != nil { t.Fatal(err) }
+	if len(reservations) != 0 { t.Fatalf("historical topology without this node must not reserve remote listeners: %+v", reservations) }
+}
+
+func TestFeatherProxyListenerIndexHandlesDistinctHostsOnSamePort(t *testing.T) {
+	raw := []byte(`{
+		"revision":1,
+		"mesh":{"subnet":"100.96.0.0/16"},
+		"peers":[{"id":"node-a","public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","mesh_ip":"100.96.0.1"}],
+		"networks":[{"id":"private-a","name":"Private A","subnet":"10.20.0.0/24","slices":{"node-a":"10.20.0.0/24"},"policy":"allow","members":[{"server_uuid":"server-a","node_id":"node-a","ip":"10.20.0.10"},{"server_uuid":"server-b","node_id":"node-a","ip":"10.20.0.11"}]}],
+		"proxies":[
+			{"id":"proxy-a","node_id":"node-a","protocol":"tcp","listen":"192.0.2.1:25565","target":"10.20.0.10:25565"},
+			{"id":"proxy-b","node_id":"node-a","protocol":"tcp","listen":"192.0.2.2:25565","target":"10.20.0.11:25565"}
+		]
+	}`)
+	topology, err := decodeFeatherProxyTopology(raw)
+	if err != nil { t.Fatal(err) }
+	key := featherProxyListenerKey{nodeID:"node-a", protocol:"tcp", port:25565}
+	if len(topology.listenersByNodeProtocolPort[key]) != 2 { t.Fatalf("expected two distinct listener hosts in index, got %+v", topology.listenersByNodeProtocolPort[key]) }
+}

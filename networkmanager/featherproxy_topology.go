@@ -33,7 +33,7 @@ type featherProxyTopology struct {
 	peersByID map[string]featherProxyPeer
 	networksByID map[string]featherProxyNetwork
 	proxiesByID map[string]featherProxyProxy
-	listenersByNodeProtocolPort map[featherProxyListenerKey][]parsedFeatherProxyListener
+	listenersByNodeProtocolPort map[featherProxyListenerKey]map[string]parsedFeatherProxyListener
 	listenersByProxyID map[string]parsedFeatherProxyListener
 }
 
@@ -203,7 +203,8 @@ func decodeFeatherProxyTopology(raw []byte) (featherProxyTopology, error) {
 	// Listener overlap is possible only for the same protocol and port on the
 	// same node. Index parsed listeners once instead of reparsing every prior
 	// listener for every proxy in the topology.
-	listenersByNodeProtocolPort := make(map[featherProxyListenerKey][]parsedFeatherProxyListener, len(topology.Proxies))
+	listenersByNodeProtocolPort := make(map[featherProxyListenerKey]map[string]parsedFeatherProxyListener, len(topology.Proxies))
+	wildcardListeners := make(map[featherProxyListenerKey]bool)
 	listenersByProxyID := make(map[string]parsedFeatherProxyListener, len(topology.Proxies))
 	for _, proxy := range topology.Proxies {
 		if strings.TrimSpace(proxy.ID) == "" || strings.TrimSpace(proxy.NodeID) == "" { return featherProxyTopology{}, fmt.Errorf("FeatherProxy proxy requires id and node_id") }
@@ -220,12 +221,22 @@ func decodeFeatherProxyTopology(raw []byte) (featherProxyTopology, error) {
 		port, _ := strconv.Atoi(portText)
 		key := featherProxyListenerKey{nodeID: proxy.NodeID, protocol: protocol, port: port}
 		parsed := parsedFeatherProxyListener{proxy: proxy, host: host, port: port}
-		for _, existing := range listenersByNodeProtocolPort[key] {
-			if portsOverlap(existing.host, existing.port, Protocol(strings.ToLower(existing.proxy.Protocol)), parsed.host, parsed.port, Protocol(protocol)) {
-				return featherProxyTopology{}, fmt.Errorf("FeatherProxy proxies %q and %q have overlapping listeners", existing.proxy.ID, proxy.ID)
+		// FeatherProxy listen addresses are validated IPv4 literals. At a fixed
+		// node/protocol/port, only an identical address or 0.0.0.0 can overlap.
+		// Keep an address index so even adversarial same-port topologies stay O(n).
+		host = normalizeAddress(host)
+		existingHosts := listenersByNodeProtocolPort[key]
+		if _, exists := existingHosts[host]; exists || wildcardListeners[key] || (host == "0.0.0.0" && len(existingHosts) > 0) {
+			for _, existing := range existingHosts {
+				if portsOverlap(existing.host, existing.port, Protocol(strings.ToLower(existing.proxy.Protocol)), host, port, Protocol(protocol)) {
+					return featherProxyTopology{}, fmt.Errorf("FeatherProxy proxies %q and %q have overlapping listeners", existing.proxy.ID, proxy.ID)
+				}
 			}
 		}
-		listenersByNodeProtocolPort[key] = append(listenersByNodeProtocolPort[key], parsed)
+		if existingHosts == nil { existingHosts = make(map[string]parsedFeatherProxyListener) }
+		existingHosts[host] = parsed
+		listenersByNodeProtocolPort[key] = existingHosts
+		if host == "0.0.0.0" { wildcardListeners[key] = true }
 		listenersByProxyID[proxy.ID] = parsed
 	}
 	topology.rawDigest = sha256.Sum256(raw)
@@ -288,6 +299,19 @@ func featherProxyReservationsFromTopology(topology featherProxyTopology, nodeID 
 	return reservations, nil
 }
 
+
+
+// featherProxyReservationsForKnownNode handles historical mesh snapshots that
+// predate this node joining the mesh. Such a snapshot has no local listeners;
+// it must not turn remote listeners into host reservations.
+func featherProxyReservationsForKnownNode(raw []byte, nodeID string) ([]Reservation, error) {
+	topology, err := decodeFeatherProxyTopology(raw)
+	if err != nil { return nil, err }
+	nodeID = strings.TrimSpace(nodeID)
+	if nodeID == "" { return featherProxyReservationsFromTopology(topology, "") }
+	if _, exists := topology.peersByID[nodeID]; !exists { return []Reservation{}, nil }
+	return featherProxyReservationsFromTopology(topology, nodeID)
+}
 
 func featherProxyReservationsForContract(contract Contract, localNodeID ...string) ([]Reservation, error) {
 	if len(contract.FeatherProxyTopology) == 0 { return []Reservation{}, nil }

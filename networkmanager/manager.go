@@ -123,12 +123,7 @@ func New(options Options) (*Manager, error) {
 	seenProxyReservations := make(map[string]struct{})
 	for _, raw := range [][]byte{current.FeatherProxyTopology, liveTopology} {
 		if len(raw) == 0 { continue }
-		proxyReservations, reservationErr := FeatherProxyReservations(raw, reservationNodeID)
-		if reservationErr != nil && reservationNodeID != "" {
-			// An older stored topology may not yet contain the live node identity.
-			// Protecting all listeners is safer than silently omitting reservations.
-			proxyReservations, reservationErr = FeatherProxyReservations(raw)
-		}
+		proxyReservations, reservationErr := featherProxyReservationsForKnownNode(raw, reservationNodeID)
 		if reservationErr != nil { continue }
 		for _, reservation := range proxyReservations {
 			key := fmt.Sprintf("%s|%s|%d|%s", reservation.Name, reservation.Address, reservation.Port, reservation.Protocol)
@@ -250,11 +245,7 @@ func (m *Manager) ApplyContract(ctx context.Context,coordinator *Coordinator,des
 		previousTopology := previous.FeatherProxyTopology
 		if len(previousTopology) == 0 { previousTopology = liveTopology }
 		if len(previousTopology) > 0 {
-			previousProxyReservations, previousProxyErr := featherProxyReservationsForContract(previous, localNodeID)
-			if len(previous.FeatherProxyTopology) == 0 { previousProxyReservations, previousProxyErr = FeatherProxyReservations(previousTopology, localNodeID) }
-			if previousProxyErr != nil && localNodeID != "" {
-				previousProxyReservations, previousProxyErr = FeatherProxyReservations(previousTopology)
-			}
+			previousProxyReservations, previousProxyErr := featherProxyReservationsForKnownNode(previousTopology, localNodeID)
 			if previousProxyErr != nil { return TransactionResult{}, previousProxyErr }
 			for _, reservation := range previousProxyReservations { previousByName[reservation.Name] = append(previousByName[reservation.Name], reservation) }
 		}
@@ -275,7 +266,7 @@ func (m *Manager) ApplyContract(ctx context.Context,coordinator *Coordinator,des
 		ssAvailable:=false;for _,tool:=range host.Tools{if tool.Name=="ss"&&tool.Path!=""{ssAvailable=true;break}}
 		if ssAvailable {
 			knownProxyReservations,knownErr:=featherProxyReservationsForContract(previous, localNodeID)
-			if len(previous.FeatherProxyTopology)==0&&host.FeatherProxy!=nil&&len(host.FeatherProxy.Topology)>0 { knownProxyReservations,knownErr=FeatherProxyReservations(host.FeatherProxy.Topology, localNodeID);if knownErr!=nil{return TransactionResult{},fmt.Errorf("read existing FeatherProxy listeners: %w",knownErr)} }
+			if len(previous.FeatherProxyTopology)==0&&host.FeatherProxy!=nil&&len(host.FeatherProxy.Topology)>0 { knownProxyReservations,knownErr=featherProxyReservationsForKnownNode(host.FeatherProxy.Topology, localNodeID);if knownErr!=nil{return TransactionResult{},fmt.Errorf("read existing FeatherProxy listeners: %w",knownErr)} }
 			if knownErr!=nil{return TransactionResult{},knownErr}
 			if conflicts:=FindListenerConflicts(newProxyListeners,host.Listeners,knownProxyReservations);len(conflicts)>0{return TransactionResult{},fmt.Errorf("new FeatherProxy listeners are already bound by unmanaged host services: %v",conflicts)}
 		}

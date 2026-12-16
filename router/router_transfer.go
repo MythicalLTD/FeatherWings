@@ -601,7 +601,7 @@ out:
 	// stage, but we will just to be safe.
 
 	// Ensure the server environment gets configured.
-	written.machineIDWritten = cfg.System.MachineID.Enable
+	written.machineIDWritten = machineIDFileWillBeCreated(trnsfr.Server.ID())
 	if err := trnsfr.Server.CreateEnvironment(); err != nil {
 		middleware.CaptureAndAbort(c, err)
 		return
