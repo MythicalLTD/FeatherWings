@@ -55,11 +55,11 @@ func (d *featherProxyTopologyDriver) Plan(ctx context.Context, previous, desired
 	currentRaw,err:=readFeatherProxyTopology(ctx,client);if err!=nil{return DriverPlan{},&FeatherProxyAgentError{Err:err}}
 	currentTopology,err:=decodeFeatherProxyTopology(currentRaw);if err!=nil{return DriverPlan{},fmt.Errorf("current FeatherProxy topology is invalid: %w",err)}
 	if system.Revision!=currentTopology.Revision{return DriverPlan{},fmt.Errorf("FeatherProxy reports revision %d but topology endpoint reports %d",system.Revision,currentTopology.Revision)}
+	if desiredTopology.Revision < currentTopology.Revision { return DriverPlan{}, &FeatherProxyTopologyStaleError{Current:currentTopology.Revision, Desired:desiredTopology.Revision} }
 	if len(previous.FeatherProxyTopology)>0 {
 		storedTopology,decodeErr:=decodeFeatherProxyTopology(previous.FeatherProxyTopology);if decodeErr!=nil{return DriverPlan{},fmt.Errorf("stored FeatherProxy topology is invalid: %w",decodeErr)}
 		if storedTopology.Revision!=currentTopology.Revision || !sameFeatherProxyTopology(storedTopology,currentTopology) { return DriverPlan{},fmt.Errorf("FeatherProxy topology changed outside Wings (stored revision %d, live revision %d)",storedTopology.Revision,currentTopology.Revision) }
 	}
-	if desiredTopology.Revision < currentTopology.Revision { return DriverPlan{}, &FeatherProxyTopologyStaleError{Current:currentTopology.Revision, Desired:desiredTopology.Revision} }
 	if err := validateFeatherProxyTopologyTransition(currentTopology, desiredTopology, desired.allowedRemovals); err != nil { return DriverPlan{}, err }
 	if desiredTopology.Revision == currentTopology.Revision {
 		if equalJSON(currentRaw,desired.FeatherProxyTopology) {
