@@ -339,13 +339,38 @@ func EffectiveReservations(contract Contract, localNodeID ...string) ([]Reservat
 	}
 	proxies, err := featherProxyReservationsForContract(contract, localNodeID...)
 	if err != nil { return nil, err }
+	// The topology decoder has already checked proxy-to-proxy overlaps within
+	// each node. Compare each proxy only with reservations from other sources,
+	// then use a compact address index for the no-local-identity case where
+	// listeners from every node must be considered together.
+	explicitReservationCount := len(reservations)
+	proxyListeners := make(map[featherProxyListenerKey]map[string]Reservation, len(proxies))
+	wildcardListeners := make(map[featherProxyListenerKey]Reservation)
 	for _, proxy := range proxies {
-		for _, existing := range reservations {
+		for _, existing := range reservations[:explicitReservationCount] {
 			if existing.Name == proxy.Name { return nil, fmt.Errorf("FeatherProxy listener name %q is already reserved", proxy.Name) }
 			if portsOverlap(existing.Address, existing.Port, existing.Protocol, proxy.Address, proxy.Port, proxy.Protocol) {
 				return nil, fmt.Errorf("FeatherProxy listener %q conflicts with protected port %q", proxy.Name, existing.Name)
 			}
 		}
+		key := featherProxyListenerKey{protocol: strings.ToLower(string(proxy.Protocol)), port: proxy.Port}
+		host := normalizeAddress(proxy.Address)
+		hosts := proxyListeners[key]
+		if existing, found := hosts[host]; found {
+			return nil, fmt.Errorf("FeatherProxy listener %q conflicts with protected port %q", proxy.Name, existing.Name)
+		}
+		if existing, found := wildcardListeners[key]; found {
+			return nil, fmt.Errorf("FeatherProxy listener %q conflicts with protected port %q", proxy.Name, existing.Name)
+		}
+		if host == "0.0.0.0" && len(hosts) > 0 {
+			for _, existing := range hosts {
+				return nil, fmt.Errorf("FeatherProxy listener %q conflicts with protected port %q", proxy.Name, existing.Name)
+			}
+		}
+		if hosts == nil { hosts = make(map[string]Reservation) }
+		hosts[host] = proxy
+		proxyListeners[key] = hosts
+		if host == "0.0.0.0" { wildcardListeners[key] = proxy }
 		reservations = append(reservations, proxy)
 	}
 	return reservations, nil

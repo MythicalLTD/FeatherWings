@@ -136,11 +136,10 @@ func GetQuota(serverUUID string) (used int64, err error) {
 // DelQuota removes a server from the configured quotas
 func DelQuota(serverUUID string) (err error) {
 	if t := fsType.Load(); t == FSEXT4 || t == FSXFS {
-		fsProject, err := getProject(serverUUID)
-		if err != nil {
-			return err
-		}
-		return fsProject.removeProject()
+		// removeProject is idempotent: if initialization failed before the
+		// project was registered, cleanup should still succeed. File-write
+		// failures remain fatal and are returned to the caller.
+		return exfsProject{Name: serverUUID}.removeProject()
 	}
 	return
 }

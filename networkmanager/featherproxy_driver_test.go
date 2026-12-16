@@ -303,6 +303,10 @@ func TestFeatherProxyTopologyAllowsSameListenerOnDifferentNodes(t *testing.T) {
 	if len(remote) != 1 || remote[0].Name != "featherproxy:proxy-b" {
 		t.Fatalf("node-b should reserve only its own listener: %+v", remote)
 	}
+	all, err := EffectiveReservations(Contract{FeatherProxyTopology: raw})
+	if err == nil || len(all) != 0 {
+		t.Fatal("without a local node identity, overlapping listeners across nodes must be rejected")
+	}
 	_ = topology
 }
 
@@ -355,15 +359,26 @@ func TestFeatherProxyTopologyRejectsUnapprovedNodeReassignment(t *testing.T) {
 	}
 }
 
-func TestFeatherProxyDriverReturnsStaleErrorBeforeRemovalValidation(t *testing.T) {
+func TestFeatherProxyDriverReturnsRebaseErrorBeforeRemovalValidation(t *testing.T) {
 	current := topologyFixture(2, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565")
 	desired := []byte(strings.Replace(string(topologyFixture(1, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565")), `"proxies":[{"id":"proxy-a","node_id":"node-a","protocol":"tcp","listen":"203.0.113.10:25565","target":"10.20.0.10:25565"}]`, `"proxies":[]`, 1))
 	agent := &fakeTopologyAgent{raw: current}
 	driver := NewFeatherProxyTopologyDriver(agent)
 	_, err := driver.Plan(context.Background(), Contract{}, Contract{FeatherProxyTopology: desired})
+	var rebase *FeatherProxyTopologyRebaseError
+	if !errors.As(err, &rebase) {
+		t.Fatalf("expected rebase topology error before removal validation, got %v", err)
+	}
+}
+
+func TestFeatherProxyDriverReturnsStaleErrorForSameContentAtOlderRevision(t *testing.T) {
+	current := topologyFixture(2, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565")
+	desired := topologyFixture(1, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565")
+	driver := NewFeatherProxyTopologyDriver(&fakeTopologyAgent{raw: current})
+	_, err := driver.Plan(context.Background(), Contract{}, Contract{FeatherProxyTopology: desired})
 	var stale *FeatherProxyTopologyStaleError
 	if !errors.As(err, &stale) {
-		t.Fatalf("expected stale topology error before removal validation, got %v", err)
+		t.Fatalf("expected stale topology error for identical content, got %v", err)
 	}
 }
 

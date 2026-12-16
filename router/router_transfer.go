@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/apex/log"
 	"github.com/gin-gonic/gin"
@@ -768,7 +769,7 @@ func removeFailedTransferFiles(l *log.Entry, id, dataDir string, written incomin
 	}
 	// Only removed when empty, so backups this node already had are kept.
 	if cfg.System.BackupDirectory != "" && len(written.receivedBackups) > 0 {
-		if err := os.Remove(filepath.Join(cfg.System.BackupDirectory, id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := os.Remove(filepath.Join(cfg.System.BackupDirectory, id)); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTEMPTY) {
 			l.WithError(err).Warn("failed to remove the backup directory of a failed transfer")
 			ok = false
 		}
