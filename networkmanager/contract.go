@@ -114,7 +114,7 @@ func ValidateTransition(previous, desired Contract, allowedRemovals []string) er
 		if err != nil { return fmt.Errorf("previous FeatherProxy topology is invalid: %w", err) }
 		desiredTopology, err := decodeFeatherProxyTopology(desired.FeatherProxyTopology)
 		if err != nil { return fmt.Errorf("desired FeatherProxy topology is invalid: %w", err) }
-		if err := validateFeatherProxyTopologyTransition(previousTopology, desiredTopology); err != nil { return err }
+		if err := validateFeatherProxyTopologyTransition(previousTopology, desiredTopology, allowedRemovals); err != nil { return err }
 	}
 	return nil
 }

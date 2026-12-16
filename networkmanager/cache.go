@@ -28,6 +28,17 @@ func NewCachedHostInspector(runner CommandRunner, ttl time.Duration) Inspector {
 	return NewCachedInspector(NewHostInspector(runner), ttl)
 }
 
+// InspectFresh bypasses the status cache for mutation preflight and refreshes the cached snapshot.
+func (c *cachedInspector) InspectFresh(ctx context.Context) (HostSnapshot, error) {
+	snapshot, err := c.delegate.Inspect(ctx)
+	if err != nil { return HostSnapshot{}, err }
+	c.mu.Lock()
+	c.snapshot = cloneHostSnapshot(snapshot)
+	c.expires = time.Now().Add(c.ttl)
+	c.mu.Unlock()
+	return cloneHostSnapshot(snapshot), nil
+}
+
 func (c *cachedInspector) Inspect(ctx context.Context) (HostSnapshot,error) {
 	for {
 		if err:=ctx.Err();err!=nil{return HostSnapshot{},err}
