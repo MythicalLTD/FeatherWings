@@ -263,8 +263,9 @@ func (m *Manager) ApplyContract(ctx context.Context,coordinator *Coordinator,des
 		host,inspectErr:=inspectFresh(m.inspector,ctx);if inspectErr!=nil{return TransactionResult{},fmt.Errorf("inspect host listeners before FeatherProxy update: %w",inspectErr)}
 		ssAvailable:=false;for _,tool:=range host.Tools{if tool.Name=="ss"&&tool.Path!=""{ssAvailable=true;break}}
 		if ssAvailable {
-			knownProxyReservations,knownErr:=FeatherProxyReservations(previous.FeatherProxyTopology, localNodeID);if knownErr!=nil{return TransactionResult{},knownErr}
+			knownProxyReservations,knownErr:=featherProxyReservationsForContract(previous, localNodeID)
 			if len(previous.FeatherProxyTopology)==0&&host.FeatherProxy!=nil&&len(host.FeatherProxy.Topology)>0 { knownProxyReservations,knownErr=FeatherProxyReservations(host.FeatherProxy.Topology, localNodeID);if knownErr!=nil{return TransactionResult{},fmt.Errorf("read existing FeatherProxy listeners: %w",knownErr)} }
+			if knownErr!=nil{return TransactionResult{},knownErr}
 			if conflicts:=FindListenerConflicts(newProxyListeners,host.Listeners,knownProxyReservations);len(conflicts)>0{return TransactionResult{},fmt.Errorf("new FeatherProxy listeners are already bound by unmanaged host services: %v",conflicts)}
 		}
 	}

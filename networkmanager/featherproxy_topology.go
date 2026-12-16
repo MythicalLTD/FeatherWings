@@ -262,11 +262,6 @@ func FeatherProxyReservations(raw []byte, localNodeID ...string) ([]Reservation,
 	if err != nil { return nil, err }
 	nodeID := ""
 	if len(localNodeID) > 0 { nodeID = strings.TrimSpace(localNodeID[0]) }
-	if nodeID != "" {
-		found := false
-		for _, peer := range topology.Peers { if peer.ID == nodeID { found = true; break } }
-		if !found { return nil, fmt.Errorf("local FeatherProxy node %q is not present in the topology", nodeID) }
-	}
 	return featherProxyReservationsFromTopology(topology, nodeID)
 }
 

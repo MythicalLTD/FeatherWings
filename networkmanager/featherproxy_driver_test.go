@@ -1,6 +1,7 @@
 package networkmanager
 
 import (
+	"crypto/sha256"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -402,5 +403,38 @@ func TestValidatedTopologyIndexesAreNodeProtocolPortScoped(t *testing.T) {
 	if len(topology.listenersByNodeProtocolPort[featherProxyListenerKey{nodeID:"node-a",protocol:"tcp",port:25565}]) != 1 ||
 		len(topology.listenersByNodeProtocolPort[featherProxyListenerKey{nodeID:"node-b",protocol:"tcp",port:25565}]) != 1 {
 		t.Fatalf("expected separate node-scoped listener index entries: %+v", topology.listenersByNodeProtocolPort)
+	}
+}
+
+type topologySnapshotDriver struct {
+	seenPrevious *featherProxyTopology
+	seenDesired *featherProxyTopology
+}
+
+func (d *topologySnapshotDriver) Name() string { return "topology-snapshot-test" }
+func (d *topologySnapshotDriver) Plan(_ context.Context, previous, desired Contract) (DriverPlan, error) {
+	d.seenPrevious = previous.validatedTopology
+	d.seenDesired = desired.validatedTopology
+	return DriverPlan{Driver:d.Name()}, nil
+}
+func (d *topologySnapshotDriver) Preflight(context.Context, DriverPlan) error { return nil }
+func (d *topologySnapshotDriver) Apply(context.Context, DriverPlan) (RollbackToken, error) { return nil, nil }
+func (d *topologySnapshotDriver) HealthCheck(context.Context, Contract) error { return nil }
+func (d *topologySnapshotDriver) Rollback(context.Context, DriverPlan, RollbackToken) error { return nil }
+
+func TestCoordinatorSharesValidatedTopologySnapshotsWithDriverPlans(t *testing.T) {
+	previousRaw := topologyFixture(1, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565")
+	desiredRaw := topologyFixture(2, "100.96.0.2", "node-key", "203.0.113.10:25565", "10.20.0.11:25565")
+	previous := Contract{FeatherProxyTopology: previousRaw}
+	desired := Contract{FeatherProxyTopology: desiredRaw}
+	driver := &topologySnapshotDriver{}
+	coordinator, err := NewCoordinator(driver)
+	if err != nil { t.Fatal(err) }
+	if _, err := coordinator.Prepare(context.Background(), previous, desired, nil); err != nil { t.Fatal(err) }
+	if driver.seenPrevious == nil || driver.seenDesired == nil {
+		t.Fatal("driver Plan must receive validated topology snapshots")
+	}
+	if driver.seenPrevious.rawDigest != sha256.Sum256(previousRaw) || driver.seenDesired.rawDigest != sha256.Sum256(desiredRaw) {
+		t.Fatal("driver Plan received validation snapshots for different topology documents")
 	}
 }
