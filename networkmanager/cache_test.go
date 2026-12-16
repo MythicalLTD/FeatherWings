@@ -3,6 +3,7 @@ package networkmanager
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -40,4 +41,46 @@ func TestCachedInspectorDeepCopiesFeatherProxySnapshot(t *testing.T) {
 	first.FeatherProxy.Networks[0] = 'x'
 	if !second.FeatherProxy.Capabilities["private_networks"] { t.Fatal("cached capabilities were mutated by a caller") }
 	if string(second.FeatherProxy.Networks) != `[{"id":"mesh"}]` { t.Fatalf("cached topology was mutated by a caller: %s", second.FeatherProxy.Networks) }
+}
+
+type orderedInspector struct {
+	calls atomic.Int32
+	oldStarted chan struct{}
+	releaseOld chan struct{}
+}
+
+func (i *orderedInspector) Inspect(context.Context) (HostSnapshot, error) {
+	if i.calls.Add(1) == 1 {
+		close(i.oldStarted)
+		<-i.releaseOld
+		return HostSnapshot{OS: "old-scan"}, nil
+	}
+	return HostSnapshot{OS: "fresh-scan"}, nil
+}
+
+func TestInspectFreshCannotBeOverwrittenByOlderCachedScan(t *testing.T) {
+	delegate := &orderedInspector{oldStarted: make(chan struct{}), releaseOld: make(chan struct{})}
+	cached := NewCachedInspector(delegate, time.Minute)
+
+	oldDone := make(chan error, 1)
+	go func() {
+		_, err := cached.Inspect(context.Background())
+		oldDone <- err
+	}()
+	<-delegate.oldStarted
+
+	fresh, err := cached.(interface {
+		InspectFresh(context.Context) (HostSnapshot, error)
+	}).InspectFresh(context.Background())
+	if err != nil { t.Fatal(err) }
+	if fresh.OS != "fresh-scan" { t.Fatalf("expected fresh scan, got %q", fresh.OS) }
+
+	close(delegate.releaseOld)
+	if err := <-oldDone; err != nil { t.Fatal(err) }
+
+	cachedSnapshot, err := cached.Inspect(context.Background())
+	if err != nil { t.Fatal(err) }
+	if cachedSnapshot.OS != "fresh-scan" {
+		t.Fatalf("older cached scan overwrote fresh snapshot: got %q", cachedSnapshot.OS)
+	}
 }

@@ -264,8 +264,13 @@ func postTransfers(c *gin.Context) {
 		if network := networkmanager.Default(); network != nil {
 			bindings := networkmanager.BindingsFromAllocations(i.Server().ID(), i.Server().Config().AllocationsSnapshot())
 			if conflicts := network.CheckAllocationBindings(bindings); len(conflicts) > 0 {
-				i.Server().CleanupForDestroy()
-				if config.Get().System.Quotas.Enabled {
+				trnsfr.Server = i.Server()
+				trnsfr.Server.CleanupForDestroy()
+				if !cleanupFailedIncomingTransfer(trnsfr, incomingTransferFiles{pooled: pooled}) {
+					keepClaim = true
+					trnsfr.Log().Error("could not remove the files of a rejected incoming transfer; new transfers of this server are refused until Wings is restarted")
+				}
+				if pooled && cfg.System.Quotas.Enabled {
 					if quotaErr := quotas.DelQuota(i.Server().ID()); quotaErr != nil {
 						trnsfr.Log().WithField("server", i.Server().ID()).WithError(quotaErr).Error("failed to remove quota project after rejected incoming transfer")
 					}

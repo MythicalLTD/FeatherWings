@@ -101,3 +101,17 @@ func TestManagerStatusPropagatesInspectorError(t *testing.T) {
 		t.Fatalf("expected inspector error %v, got %v", expected, err)
 	}
 }
+
+func TestManagerProtectsLiveFeatherProxyListenersWithoutStoredBaseline(t *testing.T) {
+	live := topologyFixture(1, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565")
+	manager, err := New(Options{Inspector: fakeInspector{snapshot: HostSnapshot{
+		OS: "linux",
+		FeatherProxy: &FeatherProxySnapshot{Enabled: true, Available: true, NodeID: "node-a", Topology: live},
+	}}})
+	if err != nil { t.Fatalf("manager startup should succeed: %v", err) }
+	if len(manager.protected) != 1 || manager.protected[0].Name != "featherproxy:proxy-a" {
+		t.Fatalf("live FeatherProxy listener was not protected: %+v", manager.protected)
+	}
+	conflicts := manager.CheckAllocationBindings([]AllocationBinding{{ServerID: "server-new", Address: "0.0.0.0", Port: 25565, Protocol: ProtocolTCP}})
+	if len(conflicts) != 1 { t.Fatalf("expected live proxy listener to block a conflicting allocation, got %+v", conflicts) }
+}

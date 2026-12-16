@@ -308,6 +308,13 @@ func (s *Server) Sync() error {
 			current := networkmanager.BindingsFromAllocations(s.ID(), currentAllocations)
 			proposed := networkmanager.BindingsFromAllocations(s.ID(), incoming.Allocations)
 			if conflicts := network.CheckAllocationChanges(current, proposed); len(conflicts) > 0 {
+				// A rejected port change must not prevent the Panel from revoking
+				// access in the same configuration response.
+				if incoming.Suspended {
+					s.Config().SetSuspended(true)
+					s.Websockets().CancelAll()
+					s.Sftp().CancelAll()
+				}
 				return &networkmanager.AllocationConflictError{Conflicts: conflicts}
 			}
 		}

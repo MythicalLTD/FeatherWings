@@ -88,20 +88,51 @@ func New(options Options) (*Manager, error) {
 	}
 	localNodeID := ""
 	provisionalNodeID := ""
-	if len(current.FeatherProxyTopology) > 0 {
-		host, inspectErr := inspector.Inspect(context.Background())
-		if inspectErr == nil && host.FeatherProxy != nil { localNodeID = strings.TrimSpace(host.FeatherProxy.NodeID) }
-		if localNodeID == "" {
-			topology, decodeErr := decodeFeatherProxyTopology(current.FeatherProxyTopology)
-			if decodeErr != nil { return nil, fmt.Errorf("decode stored FeatherProxy topology: %w", decodeErr) }
-			if len(topology.Peers) == 1 { provisionalNodeID = topology.Peers[0].ID } else {
-				return nil, fmt.Errorf("cannot determine this node's FeatherProxy identity for a multi-node topology")
+	var liveTopology []byte
+	host, inspectErr := inspector.Inspect(context.Background())
+	if inspectErr == nil && host.FeatherProxy != nil {
+		localNodeID = strings.TrimSpace(host.FeatherProxy.NodeID)
+		liveTopology = append([]byte(nil), host.FeatherProxy.Topology...)
+	}
+	if localNodeID == "" {
+		for _, raw := range [][]byte{current.FeatherProxyTopology, liveTopology} {
+			if len(raw) == 0 { continue }
+			topology, decodeErr := decodeFeatherProxyTopology(raw)
+			if decodeErr == nil && len(topology.Peers) == 1 {
+				provisionalNodeID = topology.Peers[0].ID
+				break
 			}
 		}
 	}
 	reservationNodeID := localNodeID
 	if reservationNodeID == "" { reservationNodeID = provisionalNodeID }
-	effective,err:=EffectiveReservations(current, reservationNodeID);if err!=nil{return nil,fmt.Errorf("derive protected network listeners: %w",err)}
+
+	// Keep the contract's explicit reservations/endpoints and add listeners from
+	// both the persisted baseline and the live agent. The live topology is
+	// authoritative for admission when a baseline is missing or a commit was
+	// interrupted. If identity is unavailable, reserve all topology listeners
+	// conservatively instead of preventing Wings from starting.
+	baseContract := cloneContract(current)
+	baseContract.FeatherProxyTopology = nil
+	effective, err := EffectiveReservations(baseContract)
+	if err != nil { return nil, fmt.Errorf("derive protected network listeners: %w", err) }
+	seenProxyReservations := make(map[string]struct{})
+	for _, raw := range [][]byte{current.FeatherProxyTopology, liveTopology} {
+		if len(raw) == 0 { continue }
+		proxyReservations, reservationErr := FeatherProxyReservations(raw, reservationNodeID)
+		if reservationErr != nil && reservationNodeID != "" {
+			// An older stored topology may not yet contain the live node identity.
+			// Protecting all listeners is safer than silently omitting reservations.
+			proxyReservations, reservationErr = FeatherProxyReservations(raw)
+		}
+		if reservationErr != nil { continue }
+		for _, reservation := range proxyReservations {
+			key := fmt.Sprintf("%s|%s|%d|%s", reservation.Name, reservation.Address, reservation.Port, reservation.Protocol)
+			if _, exists := seenProxyReservations[key]; exists { continue }
+			seenProxyReservations[key] = struct{}{}
+			effective = append(effective, reservation)
+		}
+	}
 	return &Manager{inspector:inspector,protected:effective,allocationFirewall:options.AllocationFirewall,allocations:options.Allocations,store:options.Store,contract:cloneContract(current),coordinator:coordinator,localNodeID:localNodeID,provisionalNodeID:provisionalNodeID},nil
 }
 
@@ -200,8 +231,7 @@ func (m *Manager) ApplyContract(ctx context.Context,coordinator *Coordinator,des
 	}
 	transaction,err:=coordinator.Prepare(ctx,previous,desired,allowedRemovals);if err!=nil{return TransactionResult{},err}
 	effective,err:=EffectiveReservations(desired, localNodeID);if err!=nil{return TransactionResult{},err}
-	previousEffective,previousErr:=EffectiveReservations(previous, localNodeID);if previousErr!=nil{return TransactionResult{},previousErr}
-	previousNames:=make(map[string]struct{},len(previousEffective));for _,reservation:=range previousEffective{previousNames[reservation.Name]=struct{}{}}
+	previousNames:=make(map[string]struct{},len(m.protected));for _,reservation:=range m.protected{previousNames[reservation.Name]=struct{}{}}
 	newReservations:=make([]Reservation,0)
 	newProxyListeners:=make([]Reservation,0)
 	for _,reservation:=range effective{if _,exists:=previousNames[reservation.Name];!exists&&(reservation.Owner=="featherproxy"||reservation.Owner=="network-manager"){newReservations=append(newReservations,reservation);if reservation.Owner=="featherproxy"{newProxyListeners=append(newProxyListeners,reservation)}}}

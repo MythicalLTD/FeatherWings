@@ -56,6 +56,7 @@ func featherProxyAllowed(method, path string) bool {
 // @Failure 404 {object} ErrorResponse
 // @Failure 502 {object} ErrorResponse
 // @Failure 503 {object} ErrorResponse
+// @Failure 412 {object} ErrorResponse
 // @Security NodeToken
 // @Router /api/featherproxy/{path} [get]
 func proxyFeatherProxy(c *gin.Context) {
@@ -118,7 +119,7 @@ func proxyFeatherProxy(c *gin.Context) {
 			case errors.As(err, &applyErr):
 				abortWithError(c, http.StatusBadGateway, applyErr.Error())
 			case errors.As(err, &staleErr):
-				abortWithError(c, http.StatusConflict, staleErr.Error())
+				abortWithError(c, http.StatusPreconditionFailed, staleErr.Error())
 			case errors.As(err, &conflictErr):
 				abortWithError(c, http.StatusUnprocessableEntity, conflictErr.Error())
 			default:
