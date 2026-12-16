@@ -22,8 +22,8 @@ import (
 	"github.com/mythicalltd/featherwings/router/middleware"
 	"github.com/mythicalltd/featherwings/router/tokens"
 	"github.com/mythicalltd/featherwings/server"
-	"github.com/mythicalltd/featherwings/server/installer"
 	"github.com/mythicalltd/featherwings/server/filesystem/quotas"
+	"github.com/mythicalltd/featherwings/server/installer"
 	"github.com/mythicalltd/featherwings/system"
 )
 

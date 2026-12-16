@@ -231,3 +231,40 @@ func TestFeatherProxyReservationsAreScopedToLocalNode(t *testing.T) {
 		t.Fatalf("local proxy listener was not reserved: %+v", reservations)
 	}
 }
+
+func TestFeatherProxyTopologyAllowsSameListenerOnDifferentNodes(t *testing.T) {
+	raw := []byte(`{
+		"revision":1,
+		"mesh":{"subnet":"100.96.0.0/16"},
+		"peers":[
+			{"id":"node-a","public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","mesh_ip":"100.96.0.1","endpoint":"198.51.100.10:51820"},
+			{"id":"node-b","public_key":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=","mesh_ip":"100.96.0.2","endpoint":"198.51.100.11:51820"}
+		],
+		"networks":[{
+			"id":"private-a","name":"Private A","subnet":"10.20.0.0/24",
+			"slices":{"node-a":"10.20.0.0/25","node-b":"10.20.0.128/25"},
+			"policy":"allow",
+			"members":[
+				{"server_uuid":"server-a","node_id":"node-a","ip":"10.20.0.10"},
+				{"server_uuid":"server-b","node_id":"node-b","ip":"10.20.0.130"}
+			]
+		}],
+		"proxies":[
+			{"id":"proxy-a","node_id":"node-a","protocol":"tcp","listen":"0.0.0.0:25565","target":"10.20.0.10:25565"},
+			{"id":"proxy-b","node_id":"node-b","protocol":"tcp","listen":"0.0.0.0:25565","target":"10.20.0.130:25565"}
+		]
+	}`)
+	topology, err := decodeFeatherProxyTopology(raw)
+	if err != nil { t.Fatalf("same listener on different nodes should be valid: %v", err) }
+	local, err := FeatherProxyReservations(raw, "node-a")
+	if err != nil { t.Fatal(err) }
+	if len(local) != 1 || local[0].Name != "featherproxy:proxy-a" {
+		t.Fatalf("node-a should reserve only its own listener: %+v", local)
+	}
+	remote, err := FeatherProxyReservations(raw, "node-b")
+	if err != nil { t.Fatal(err) }
+	if len(remote) != 1 || remote[0].Name != "featherproxy:proxy-b" {
+		t.Fatalf("node-b should reserve only its own listener: %+v", remote)
+	}
+	_ = topology
+}

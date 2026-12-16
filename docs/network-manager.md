@@ -61,3 +61,11 @@ All endpoints are protected by the Wings node authorization middleware.
 ## Contract persistence
 
 The endpoint contract is stored in `system.root_directory/network-contract.json`, written through a temporary file and atomic rename with mode `0600`. The file is schema-versioned and rejects symlinks, unknown fields, oversized content, trailing data, and invalid contracts. Public endpoint identities (including DNS hostnames) are protected metadata; no DNS provider is configured or modified by Wings in this implementation. A dedicated endpoint/DNS driver is still required before those contracts can create or update DNS records.
+
+Topology removals require explicit approval through the `allowedRemovals` input. Use these stable approval keys:
+- `featherproxy:peer:<node-id>` to remove a peer.
+- `featherproxy:network:<network-id>` to remove a network and its members.
+- `featherproxy:member:<network-id>:<server-uuid>` to remove one member while retaining its network.
+- `featherproxy:proxy:<proxy-id>` to remove a public proxy listener.
+
+Omitting an entry from the desired topology never counts as approval. Approvals are evaluated independently for each removed identity.
