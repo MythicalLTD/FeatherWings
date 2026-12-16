@@ -217,7 +217,7 @@ func (m *Manager) ApplyContract(ctx context.Context,coordinator *Coordinator,des
 	}
 	result,err:=coordinator.ExecuteAndCommit(ctx,transaction,func(commitCtx context.Context)error{
 		if m.store!=nil{if err:=m.store.Save(commitCtx,desired);err!=nil{return fmt.Errorf("persist committed network contract: %w",err)}}
-		m.contract=cloneContract(desired);m.protected=append([]Reservation(nil),effective...);if identityConfirmed { m.localNodeID=localNodeID; m.provisionalNodeID="" };return nil
+		m.contract=cloneContract(desired);m.protected=append([]Reservation(nil),effective...);if identityConfirmed { m.localNodeID=localNodeID; m.provisionalNodeID="" } else if localNodeID != "" && m.provisionalNodeID == "" { m.provisionalNodeID=localNodeID };return nil
 	})
 	if err != nil && len(result.RollbackErrors) == 0 && len(result.AppliedDrivers) > 0 {
 		recovered := cloneContract(previous)

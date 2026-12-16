@@ -261,6 +261,23 @@ func postTransfers(c *gin.Context) {
 		}
 
 		i.Server().SetTransferring(true)
+		if network := networkmanager.Default(); network != nil {
+			bindings := networkmanager.BindingsFromAllocations(i.Server().ID(), i.Server().Config().AllocationsSnapshot())
+			if conflicts := network.CheckAllocationBindings(bindings); len(conflicts) > 0 {
+				i.Server().CleanupForDestroy()
+				if config.Get().System.Quotas.Enabled {
+					if quotaErr := quotas.DelQuota(i.Server().ID()); quotaErr != nil {
+						trnsfr.Log().WithField("server", i.Server().ID()).WithError(quotaErr).Error("failed to remove quota project after rejected incoming transfer")
+					}
+				}
+				unlockAllocations()
+				c.AbortWithStatusJSON(http.StatusConflict, gin.H{
+					"error": "The requested server allocations conflict with protected FeatherWings infrastructure ports.",
+					"conflicts": conflicts,
+				})
+				return
+			}
+		}
 		if !manager.AddIfMissing(i.Server()) {
 			i.Server().CleanupForDestroy()
 			unlockAllocations()

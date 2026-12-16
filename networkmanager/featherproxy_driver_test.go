@@ -89,6 +89,19 @@ func TestFeatherProxyDriverAcceptsRecoveredBaselineAtNewerRevision(t *testing.T)
 	}
 }
 
+func TestManagerRetainsInferredNodeIdentityOnlyAfterSuccessfulCommit(t *testing.T) {
+	initial := topologyFixture(1, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565")
+	agent := &fakeTopologyAgent{raw: initial}
+	manager, err := New(Options{Inspector: fakeInspector{}, Drivers: []Driver{NewFeatherProxyTopologyDriver(agent)}})
+	if err != nil { t.Fatal(err) }
+	if manager.provisionalNodeID != "" { t.Fatalf("identity should not be inferred before a topology transaction: %q", manager.provisionalNodeID) }
+	desired := topologyFixture(2, "100.96.0.2", "node-key", "203.0.113.10:25565", "10.20.0.11:25565")
+	if _, err := manager.ApplyFeatherProxyTopology(context.Background(), desired); err != nil { t.Fatal(err) }
+	if manager.localNodeID != "" || manager.provisionalNodeID != "node-a" {
+		t.Fatalf("successful singleton commit should retain only provisional identity, local=%q provisional=%q", manager.localNodeID, manager.provisionalNodeID)
+	}
+}
+
 func TestFeatherProxyTopologyDriverAppliesAndVerifiesRevision(t *testing.T) {
 	initial := topologyFixture(1, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565")
 	desiredRaw := topologyFixture(2, "100.96.0.2", "node-key", "203.0.113.10:25565", "10.20.0.11:25565")
