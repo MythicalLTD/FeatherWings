@@ -746,7 +746,7 @@ func removeFailedTransferFiles(l *log.Entry, id, dataDir string, written incomin
 			ok = false
 		}
 	}
-	if cfg.System.Quotas.Enabled {
+	if cfg.System.Quotas.Enabled && (written.pooled || dataDir != "") {
 		if err := quotas.DelQuota(id); err != nil {
 			l.WithError(err).Warn("failed to remove the quota of a failed transfer")
 			ok = false
