@@ -20,7 +20,7 @@ func ValidateContract(contract Contract) error {
 		}
 		reservationNames[name] = struct{}{}
 		for _, existing := range contract.Reservations[:i] {
-			if portsOverlap(existing.Address, existing.Port, existing.Protocol, reservation.Address, reservation.Port, reservation.Protocol) {
+			if portsOverlap(existing.Address, existing.Port, existing.Protocol, reservation.Address, reservation.Port, reservation.Protocol) && !sameBuiltInListenerFamily(existing, reservation) {
 				return fmt.Errorf("protected ports %q and %q overlap", existing.Name, reservation.Name)
 			}
 		}
@@ -289,10 +289,24 @@ func mergeProtectedReservations(previous, configured []Reservation) ([]Reservati
 
 func isBuiltInWingsReservation(r Reservation) bool {
 	if r.Owner != "featherwings" { return false }
-	switch r.Name {
+	return isBuiltInWingsName(r.Name)
+}
+
+func isBuiltInWingsName(name string) bool {
+	switch name {
 	case "wings-api", "wings-sftp", "wings-fastdl", "wings-metrics", "wings-auto-tls-http-challenge", "wings-pprof": return true
 	default: return false
 	}
+}
+
+func sameBuiltInListenerFamily(a, b Reservation) bool {
+	if a.Owner != "featherwings" || b.Owner != "featherwings" { return false }
+	base := func(name string) string {
+		if i := strings.Index(name, "-config-"); i >= 0 { return name[:i] }
+		return name
+	}
+	left, right := base(a.Name), base(b.Name)
+	return left == right && isBuiltInWingsName(left)
 }
 
 func topologyForContract(contract Contract) (featherProxyTopology, error) {

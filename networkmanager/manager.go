@@ -346,7 +346,8 @@ func (m *Manager) ApplyFeatherProxyTopology(ctx context.Context, topology []byte
 	var agentErr *FeatherProxyAgentError
 	var staleErr *FeatherProxyTopologyStaleError
 	if err != nil && (len(result.AppliedDrivers) > 0 || errors.As(err, &agentErr)) { return result, &FeatherProxyTopologyApplyError{Err: err} }
-	if err != nil && !errors.As(err, &staleErr) { return result, &FeatherProxyTopologyConflictError{Err: err} }
+	var rebaseErr *FeatherProxyTopologyRebaseError
+	if err != nil && !errors.As(err, &staleErr) && !errors.As(err, &rebaseErr) { return result, &FeatherProxyTopologyConflictError{Err: err} }
 	return result, err
 }
 

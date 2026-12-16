@@ -755,21 +755,27 @@ func removeFailedTransferFiles(l *log.Entry, id, dataDir string, written incomin
 	for _, p := range written.receivedBackups {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			l.WithField("backup", filepath.Base(p)).WithError(err).Warn("failed to delete a backup received by a failed transfer")
+			ok = false
 		}
 	}
 	// Only removed when empty, so backups this node already had are kept.
 	if cfg.System.BackupDirectory != "" && len(written.receivedBackups) > 0 {
-		_ = os.Remove(filepath.Join(cfg.System.BackupDirectory, id))
+		if err := os.Remove(filepath.Join(cfg.System.BackupDirectory, id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			l.WithError(err).Warn("failed to remove the backup directory of a failed transfer")
+			ok = false
+		}
 	}
 
 	if written.installLogPath != "" {
 		if err := os.Remove(written.installLogPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			l.WithError(err).Warn("failed to delete the install log of a failed transfer")
+			ok = false
 		}
 	}
 	if cfg.System.MachineID.Enable && cfg.System.MachineID.Directory != "" {
 		if err := os.Remove(filepath.Join(cfg.System.MachineID.Directory, id)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			l.WithError(err).Warn("failed to delete the machine-id file of a failed transfer")
+			ok = false
 		}
 	}
 
