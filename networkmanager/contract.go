@@ -56,6 +56,12 @@ func ValidateContract(contract Contract) error {
 // ValidateTransition allows internal target changes while preserving public identity.
 // Endpoint removal requires an explicit entry in allowedRemovals.
 func ValidateTransition(previous, desired Contract, allowedRemovals []string) error {
+	if err := cacheContractTopology(&previous); err != nil {
+		return fmt.Errorf("previous FeatherProxy topology is invalid: %w", err)
+	}
+	if err := cacheContractTopology(&desired); err != nil {
+		return fmt.Errorf("desired FeatherProxy topology is invalid: %w", err)
+	}
 	if err := ValidateContract(previous); err != nil {
 		return fmt.Errorf("previous contract is invalid: %w", err)
 	}

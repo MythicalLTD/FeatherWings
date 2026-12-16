@@ -20,6 +20,7 @@ const maxFeatherProxyMembersPerNetwork = 65536
 const maxFeatherProxyProxies = 16384
 const maxFeatherProxyRules = 100
 
+// featherProxyTopology is immutable after decode; its private indexes are derived from the exact raw document digest.
 type featherProxyTopology struct {
 	Revision uint64 `json:"revision"`
 	Mesh struct { Subnet string `json:"subnet"` } `json:"mesh"`
