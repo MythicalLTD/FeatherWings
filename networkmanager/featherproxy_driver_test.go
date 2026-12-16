@@ -220,10 +220,8 @@ func TestFeatherProxyTopologyTransitionRequiresExplicitProxyRemoval(t *testing.T
 
 func TestFeatherProxyReservationsAreScopedToLocalNode(t *testing.T) {
 	raw := topologyFixture(1, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565")
-	reservations, err := FeatherProxyReservations(raw, "node-b")
-	if err != nil { t.Fatal(err) }
-	if len(reservations) != 0 {
-		t.Fatalf("remote proxy listener must not be reserved on this node: %+v", reservations)
+	if _, err := FeatherProxyReservations(raw, "node-b"); err == nil {
+		t.Fatal("unknown local node identity must be rejected")
 	}
 	reservations, err = FeatherProxyReservations(raw, "node-a")
 	if err != nil { t.Fatal(err) }
