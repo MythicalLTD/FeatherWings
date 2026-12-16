@@ -253,14 +253,14 @@ func FeatherProxyReservations(raw []byte, localNodeID ...string) ([]Reservation,
 	return reservations, nil
 }
 
-func EffectiveReservations(contract Contract) ([]Reservation, error) {
+func EffectiveReservations(contract Contract, localNodeID ...string) ([]Reservation, error) {
 	reservations := append([]Reservation(nil), contract.Reservations...)
 	for _, endpoint := range contract.Endpoints {
 		name := "endpoint:" + endpoint.ID
 		for _, existing := range reservations { if existing.Name == name { return nil, fmt.Errorf("public endpoint name %q is already reserved", name) }; if portsOverlap(existing.Address, existing.Port, existing.Protocol, endpoint.Public.Address, endpoint.Public.Port, endpoint.Public.Protocol) { return nil, fmt.Errorf("public endpoint %q conflicts with protected port %q", endpoint.ID, existing.Name) } }
 		reservations = append(reservations, Reservation{Name:name, Address:endpoint.Public.Address, Port:endpoint.Public.Port, Protocol:endpoint.Public.Protocol, Owner:"network-manager"})
 	}
-	proxies, err := FeatherProxyReservations(contract.FeatherProxyTopology)
+	proxies, err := FeatherProxyReservations(contract.FeatherProxyTopology, localNodeID...)
 	if err != nil { return nil, err }
 	for _, proxy := range proxies {
 		for _, existing := range reservations {
