@@ -78,6 +78,8 @@ type incomingTransferFiles struct {
 	// pooled is set when the data directory lives on a storage pool shared with
 	// the source node. It is then the source's live data and is never deleted.
 	pooled bool
+	// machineIDWritten is set only after this attempt may have created its machine-id file.
+	machineIDWritten bool
 	// receivedBackups are the backup files this transfer created, temporary or
 	// final. Backups that were already on this node are not listed.
 	receivedBackups []string
@@ -330,6 +332,7 @@ func postTransfers(c *gin.Context) {
 	}()
 
 	if pooled {
+		written.machineIDWritten = cfg.System.MachineID.Enable
 		if err := trnsfr.Server.CreateEnvironment(); err != nil {
 			middleware.CaptureAndAbort(c, err)
 			return
@@ -598,6 +601,7 @@ out:
 	// stage, but we will just to be safe.
 
 	// Ensure the server environment gets configured.
+	written.machineIDWritten = cfg.System.MachineID.Enable
 	if err := trnsfr.Server.CreateEnvironment(); err != nil {
 		middleware.CaptureAndAbort(c, err)
 		return
@@ -769,7 +773,7 @@ func removeFailedTransferFiles(l *log.Entry, id, dataDir string, written incomin
 			ok = false
 		}
 	}
-	if cfg.System.MachineID.Enable && cfg.System.MachineID.Directory != "" {
+	if written.machineIDWritten && cfg.System.MachineID.Enable && cfg.System.MachineID.Directory != "" {
 		if err := os.Remove(filepath.Join(cfg.System.MachineID.Directory, id)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			l.WithError(err).Warn("failed to delete the machine-id file of a failed transfer")
 			ok = false
