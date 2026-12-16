@@ -114,6 +114,33 @@ func TestFeatherProxyTopologyDriverRollbackUsesNewRevisionAndRecoversContract(t 
 }
 
 
+func TestFeatherProxyTopologyRevisionOnlyRollbackAdvancesRecoveryRevision(t *testing.T) {
+	initial := topologyFixture(1, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565")
+	desired := topologyFixture(2, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565")
+	agent := &fakeTopologyAgent{raw: initial, failSystemCall: 3}
+	driver := NewFeatherProxyTopologyDriver(agent)
+	manager, err := New(Options{Drivers: []Driver{driver}})
+	if err != nil { t.Fatal(err) }
+	if _, err := manager.ApplyFeatherProxyTopology(context.Background(), desired); err == nil {
+		t.Fatal("expected injected post-apply health check failure")
+	}
+	current, err := decodeFeatherProxyTopology(agent.raw)
+	if err != nil { t.Fatal(err) }
+	if current.Revision != 3 {
+		t.Fatalf("revision-only rollback must advance the live revision to 3, got %d", current.Revision)
+	}
+	previous, err := decodeFeatherProxyTopology(initial)
+	if err != nil { t.Fatal(err) }
+	if !sameFeatherProxyTopologyContent(previous, current) {
+		t.Fatal("revision-only rollback did not preserve the previous topology content")
+	}
+	recovered, err := decodeFeatherProxyTopology(manager.CurrentContract().FeatherProxyTopology)
+	if err != nil { t.Fatal(err) }
+	if recovered.Revision != 3 {
+		t.Fatalf("manager recovery baseline must track revision 3, got %d", recovered.Revision)
+	}
+}
+
 func TestFeatherProxyListenersBecomeProtectedAllocationPorts(t *testing.T) {
 	raw := topologyFixture(1, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565")
 	reservations, err := FeatherProxyReservations(raw); if err != nil { t.Fatal(err) }
