@@ -268,3 +268,19 @@ func TestFeatherProxyTopologyAllowsSameListenerOnDifferentNodes(t *testing.T) {
 	}
 	_ = topology
 }
+
+func TestManagerRequiresApprovalWhenFirstBaselineOmitsLiveProxy(t *testing.T) {
+	initial := topologyFixture(1, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565")
+	desiredRaw := []byte(strings.Replace(string(topologyFixture(2, "100.96.0.2", "node-key", "203.0.113.10:25565", "10.20.0.11:25565")), `"proxies":[{"id":"proxy-a","node_id":"node-a","protocol":"tcp","listen":"203.0.113.10:25565","target":"10.20.0.11:25565"}]`, `"proxies":[]`, 1))
+	agent := &fakeTopologyAgent{raw: initial}
+	manager, err := New(Options{Drivers: []Driver{NewFeatherProxyTopologyDriver(agent)}})
+	if err != nil { t.Fatal(err) }
+	if _, err := manager.ApplyFeatherProxyTopology(context.Background(), desiredRaw); err == nil {
+		t.Fatal("expected removal from an untracked live baseline to require approval")
+	}
+	if agent.puts != 0 { t.Fatalf("unapproved removal reached the agent: %d writes", agent.puts) }
+	if _, err := manager.ApplyFeatherProxyTopology(context.Background(), desiredRaw, []string{"featherproxy:proxy:proxy-a"}); err != nil {
+		t.Fatalf("approved removal should apply: %v", err)
+	}
+	if agent.puts != 1 { t.Fatalf("expected one approved topology update, got %d", agent.puts) }
+}
