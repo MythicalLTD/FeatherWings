@@ -51,6 +51,7 @@ func featherProxyAllowed(method, path string) bool {
 // @Accept json
 // @Produce json
 // @Param path path string true "Agent route, for example system or topology"
+// @Param approve_removal query []string false "Explicitly approve removal of a topology identity; repeat for each identity"
 // @Success 200 {object} map[string]interface{}
 // @Failure 404 {object} ErrorResponse
 // @Failure 502 {object} ErrorResponse
@@ -101,7 +102,10 @@ func proxyFeatherProxy(c *gin.Context) {
 			abortWithError(c, http.StatusServiceUnavailable, "Network Manager is not initialized")
 			return
 		}
-		result, err := manager.ApplyFeatherProxyTopology(ctx, topologyBody)
+		// Removal approvals are deliberately separate from the topology document:
+		// omission alone must never authorize deleting a public identity.
+		approvedRemovals := c.QueryArray("approve_removal")
+		result, err := manager.ApplyFeatherProxyTopology(ctx, topologyBody, approvedRemovals)
 		if err != nil {
 			log.WithError(err).Warn("router: transactional FeatherProxy topology update failed")
 			var validationErr *networkmanager.FeatherProxyTopologyValidationError
