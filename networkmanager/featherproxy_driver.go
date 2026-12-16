@@ -46,7 +46,7 @@ func (d *featherProxyTopologyDriver) Plan(ctx context.Context, previous, desired
 		plan.Opaque,_=json.Marshal(featherProxyDriverPlan{Noop:true})
 		return plan,nil
 	}
-	desiredTopology,err:=decodeFeatherProxyTopology(desired.FeatherProxyTopology);if err!=nil{return DriverPlan{},err}
+	desiredTopology,err:=topologyForContract(desired);if err!=nil{return DriverPlan{},err}
 	if desiredTopology.Revision==0{return DriverPlan{},fmt.Errorf("desired FeatherProxy topology revision must be greater than zero")}
 	if desiredTopology.Revision==^uint64(0){return DriverPlan{},fmt.Errorf("desired FeatherProxy topology revision leaves no safe rollback revision")}
 	client,err:=d.getClient();if err!=nil{return DriverPlan{},&FeatherProxyAgentError{Err:err}}
@@ -57,7 +57,7 @@ func (d *featherProxyTopologyDriver) Plan(ctx context.Context, previous, desired
 	if system.Revision!=currentTopology.Revision{return DriverPlan{},fmt.Errorf("FeatherProxy reports revision %d but topology endpoint reports %d",system.Revision,currentTopology.Revision)}
 	if desiredTopology.Revision < currentTopology.Revision { return DriverPlan{}, &FeatherProxyTopologyStaleError{Current:currentTopology.Revision, Desired:desiredTopology.Revision} }
 	if len(previous.FeatherProxyTopology)>0 {
-		storedTopology,decodeErr:=decodeFeatherProxyTopology(previous.FeatherProxyTopology);if decodeErr!=nil{return DriverPlan{},fmt.Errorf("stored FeatherProxy topology is invalid: %w",decodeErr)}
+		storedTopology,decodeErr:=topologyForContract(previous);if decodeErr!=nil{return DriverPlan{},fmt.Errorf("stored FeatherProxy topology is invalid: %w",decodeErr)}
 		// A rollback can restore the exact stored topology content at a newer,
 		// monotonic agent revision. Treat that as the known baseline rather than
 		// an out-of-band mutation; content changes and revision regressions remain

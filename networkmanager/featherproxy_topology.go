@@ -2,6 +2,7 @@ package networkmanager
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -25,6 +26,26 @@ type featherProxyTopology struct {
 	Peers []featherProxyPeer `json:"peers"`
 	Networks []featherProxyNetwork `json:"networks"`
 	Proxies []featherProxyProxy `json:"proxies"`
+
+	// Validation indexes are private, immutable after decode, and excluded from JSON.
+	rawDigest [32]byte
+	peersByID map[string]featherProxyPeer
+	networksByID map[string]featherProxyNetwork
+	proxiesByID map[string]featherProxyProxy
+	listenersByNodeProtocolPort map[featherProxyListenerKey][]parsedFeatherProxyListener
+	listenersByProxyID map[string]parsedFeatherProxyListener
+}
+
+type featherProxyListenerKey struct {
+	nodeID string
+	protocol string
+	port int
+}
+
+type parsedFeatherProxyListener struct {
+	proxy featherProxyProxy
+	host string
+	port int
 }
 
 type featherProxyPeer struct {
@@ -181,17 +202,8 @@ func decodeFeatherProxyTopology(raw []byte) (featherProxyTopology, error) {
 	// Listener overlap is possible only for the same protocol and port on the
 	// same node. Index parsed listeners once instead of reparsing every prior
 	// listener for every proxy in the topology.
-	type listenerKey struct {
-		nodeID string
-		protocol string
-		port int
-	}
-	type parsedProxyListener struct {
-		proxy featherProxyProxy
-		host string
-		port int
-	}
-	listenersByNodeProtocolPort := make(map[listenerKey][]parsedProxyListener, len(topology.Proxies))
+	listenersByNodeProtocolPort := make(map[featherProxyListenerKey][]parsedFeatherProxyListener, len(topology.Proxies))
+	listenersByProxyID := make(map[string]parsedFeatherProxyListener, len(topology.Proxies))
 	for _, proxy := range topology.Proxies {
 		if strings.TrimSpace(proxy.ID) == "" || strings.TrimSpace(proxy.NodeID) == "" { return featherProxyTopology{}, fmt.Errorf("FeatherProxy proxy requires id and node_id") }
 		if _, exists := proxyIDs[proxy.ID]; exists { return featherProxyTopology{}, fmt.Errorf("duplicate FeatherProxy proxy id %q", proxy.ID) }
@@ -205,14 +217,24 @@ func decodeFeatherProxyTopology(raw []byte) (featherProxyTopology, error) {
 		if _, exists := memberAddresses[targetHost]; !exists { return featherProxyTopology{}, fmt.Errorf("proxy %q target must be an IP assigned to a private-network member", proxy.ID) }
 		host, portText, _ := net.SplitHostPort(proxy.Listen)
 		port, _ := strconv.Atoi(portText)
-		key := listenerKey{nodeID: proxy.NodeID, protocol: protocol, port: port}
+		key := featherProxyListenerKey{nodeID: proxy.NodeID, protocol: protocol, port: port}
+		parsed := parsedFeatherProxyListener{proxy: proxy, host: host, port: port}
 		for _, existing := range listenersByNodeProtocolPort[key] {
-			if portsOverlap(existing.host, existing.port, Protocol(strings.ToLower(existing.proxy.Protocol)), host, port, Protocol(protocol)) {
+			if portsOverlap(existing.host, existing.port, Protocol(strings.ToLower(existing.proxy.Protocol)), parsed.host, parsed.port, Protocol(protocol)) {
 				return featherProxyTopology{}, fmt.Errorf("FeatherProxy proxies %q and %q have overlapping listeners", existing.proxy.ID, proxy.ID)
 			}
 		}
-		listenersByNodeProtocolPort[key] = append(listenersByNodeProtocolPort[key], parsedProxyListener{proxy:proxy, host:host, port:port})
+		listenersByNodeProtocolPort[key] = append(listenersByNodeProtocolPort[key], parsed)
+		listenersByProxyID[proxy.ID] = parsed
 	}
+	topology.rawDigest = sha256.Sum256(raw)
+	topology.peersByID = peerIDs
+	topology.networksByID = make(map[string]featherProxyNetwork, len(topology.Networks))
+	for _, network := range topology.Networks { topology.networksByID[network.ID] = network }
+	topology.proxiesByID = make(map[string]featherProxyProxy, len(topology.Proxies))
+	for _, proxy := range topology.Proxies { topology.proxiesByID[proxy.ID] = proxy }
+	topology.listenersByNodeProtocolPort = listenersByNodeProtocolPort
+	topology.listenersByProxyID = listenersByProxyID
 	return topology, nil
 }
 
@@ -245,17 +267,24 @@ func FeatherProxyReservations(raw []byte, localNodeID ...string) ([]Reservation,
 		for _, peer := range topology.Peers { if peer.ID == nodeID { found = true; break } }
 		if !found { return nil, fmt.Errorf("local FeatherProxy node %q is not present in the topology", nodeID) }
 	}
+	return featherProxyReservationsFromTopology(topology, nodeID)
+}
+
+func featherProxyReservationsFromTopology(topology featherProxyTopology, nodeID string) ([]Reservation, error) {
+	if nodeID != "" {
+		if _, found := topology.peersByID[nodeID]; !found {
+			return nil, fmt.Errorf("local FeatherProxy node %q is not present in the topology", nodeID)
+		}
+	}
 	reservations := make([]Reservation, 0, len(topology.Proxies))
 	for _, proxy := range topology.Proxies {
 		if nodeID != "" && proxy.NodeID != nodeID { continue }
-		host, portText, err := net.SplitHostPort(proxy.Listen)
-		if err != nil { return nil, fmt.Errorf("proxy %q listener: %w", proxy.ID, err) }
-		port, err := strconv.Atoi(portText)
-		if err != nil { return nil, fmt.Errorf("proxy %q listener port: %w", proxy.ID, err) }
+		listener, found := topology.listenersByProxyID[proxy.ID]
+		if !found { return nil, fmt.Errorf("proxy %q has no validated listener index", proxy.ID) }
 		reservations = append(reservations, Reservation{
 			Name: "featherproxy:" + proxy.ID,
-			Address: host,
-			Port: port,
+			Address: listener.host,
+			Port: listener.port,
 			Protocol: Protocol(strings.ToLower(proxy.Protocol)),
 			Owner: "featherproxy",
 		})
@@ -320,8 +349,8 @@ func validateFeatherProxyTopologyTransition(previous, desired featherProxyTopolo
 			}
 			continue
 		}
-		next := featherProxyNetwork{}
-		for _, candidate := range desired.Networks { if candidate.ID == old.ID { next = candidate; break } }
+		next, exists := desired.networksByID[old.ID]
+		if !exists { continue }
 		nextMembers := make(map[string]struct{}, len(next.Members))
 		for _, member := range next.Members { nextMembers[member.ServerUUID] = struct{}{} }
 		for _, member := range old.Members {
@@ -338,17 +367,13 @@ func validateFeatherProxyTopologyTransition(previous, desired featherProxyTopolo
 			for _, member := range network.Members { if ip, ok := oldMembers[member.ServerUUID]; ok && ip != member.IP { return fmt.Errorf("private IP for server %q in network %q is immutable", member.ServerUUID, network.ID) } }
 		}
 	}
-	previousProxies := make(map[string]featherProxyProxy, len(previous.Proxies))
-	for _, proxy := range previous.Proxies { previousProxies[proxy.ID] = proxy }
-	desiredProxyIDs := make(map[string]struct{}, len(desired.Proxies))
-	for _, proxy := range desired.Proxies { desiredProxyIDs[proxy.ID] = struct{}{} }
 	for _, old := range previous.Proxies {
-		if _, exists := desiredProxyIDs[old.ID]; !exists && !isApproved("featherproxy:proxy:"+old.ID) {
+		if _, exists := desired.proxiesByID[old.ID]; !exists && !isApproved("featherproxy:proxy:"+old.ID) {
 			return fmt.Errorf("FeatherProxy proxy %q cannot be removed without explicit approval", old.ID)
 		}
 	}
 	for _, proxy := range desired.Proxies {
-		if old, exists := previousProxies[proxy.ID]; exists {
+		if old, exists := previous.proxiesByID[proxy.ID]; exists {
 			if old.NodeID != proxy.NodeID && !isApproved("featherproxy:proxy:"+proxy.ID) {
 				return fmt.Errorf("FeatherProxy proxy %q cannot change owning node without explicit migration approval", proxy.ID)
 			}

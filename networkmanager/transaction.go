@@ -79,6 +79,8 @@ func NewCoordinator(drivers ...Driver) (*Coordinator, error) {
 // Prepare validates endpoint invariants and asks every driver for a plan. It never mutates the host.
 func (c *Coordinator) Prepare(ctx context.Context, previous, desired Contract, allowedRemovals []string) (PreparedTransaction, error) {
 	if c == nil { return PreparedTransaction{}, fmt.Errorf("network transaction coordinator is not initialized") }
+	if err := cacheContractTopology(&previous); err != nil { return PreparedTransaction{}, fmt.Errorf("validate previous FeatherProxy topology: %w", err) }
+	if err := cacheContractTopology(&desired); err != nil { return PreparedTransaction{}, fmt.Errorf("validate desired FeatherProxy topology: %w", err) }
 	if err := ValidateTransition(previous, desired, allowedRemovals); err != nil { return PreparedTransaction{}, err }
 	id := make([]byte, 16)
 	if _, err := rand.Read(id); err != nil { return PreparedTransaction{}, fmt.Errorf("generate network transaction ID: %w", err) }

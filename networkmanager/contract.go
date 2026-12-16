@@ -1,6 +1,7 @@
 package networkmanager
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"net/netip"
 	"strings"
@@ -46,7 +47,7 @@ func ValidateContract(contract Contract) error {
 		}
 	}
 	if len(contract.FeatherProxyTopology) > 0 {
-		if _, err := decodeFeatherProxyTopology(contract.FeatherProxyTopology); err != nil { return fmt.Errorf("invalid FeatherProxy topology: %w", err) }
+		if _, err := topologyForContract(contract); err != nil { return fmt.Errorf("invalid FeatherProxy topology: %w", err) }
 		// Proxy listeners are node-scoped. Their conflicts with host reservations are checked by EffectiveReservations with the local node identity.
 	}
 	return nil
@@ -100,9 +101,9 @@ func ValidateTransition(previous, desired Contract, allowedRemovals []string) er
 		return fmt.Errorf("FeatherProxy topology cannot be cleared implicitly")
 	}
 	if len(previous.FeatherProxyTopology) > 0 && len(desired.FeatherProxyTopology) > 0 {
-		previousTopology, err := decodeFeatherProxyTopology(previous.FeatherProxyTopology)
+		previousTopology, err := topologyForContract(previous)
 		if err != nil { return fmt.Errorf("previous FeatherProxy topology is invalid: %w", err) }
-		desiredTopology, err := decodeFeatherProxyTopology(desired.FeatherProxyTopology)
+		desiredTopology, err := topologyForContract(desired)
 		if err != nil { return fmt.Errorf("desired FeatherProxy topology is invalid: %w", err) }
 		if err := validateFeatherProxyTopologyTransition(previousTopology, desiredTopology, allowedRemovals); err != nil { return err }
 	}
@@ -267,4 +268,22 @@ func mergeProtectedReservations(previous, configured []Reservation) ([]Reservati
 		merged = append(merged, reservation)
 	}
 	return merged, nil
+}
+
+func topologyForContract(contract Contract) (featherProxyTopology, error) {
+	if len(contract.FeatherProxyTopology) == 0 {
+		return featherProxyTopology{}, fmt.Errorf("FeatherProxy topology is empty")
+	}
+	if cached := contract.validatedTopology; cached != nil && cached.rawDigest == sha256.Sum256(contract.FeatherProxyTopology) {
+		return *cached, nil
+	}
+	return decodeFeatherProxyTopology(contract.FeatherProxyTopology)
+}
+
+func cacheContractTopology(contract *Contract) error {
+	if contract == nil || len(contract.FeatherProxyTopology) == 0 { return nil }
+	topology, err := topologyForContract(*contract)
+	if err != nil { return err }
+	contract.validatedTopology = &topology
+	return nil
 }

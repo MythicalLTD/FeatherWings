@@ -212,6 +212,8 @@ func (m *Manager) ApplyContract(ctx context.Context,coordinator *Coordinator,des
 	}
 	previous:=cloneContract(m.contract)
 	desired.allowedRemovals = append([]string(nil), allowedRemovals...)
+	if err := cacheContractTopology(&previous); err != nil { return TransactionResult{}, fmt.Errorf("validate previous FeatherProxy topology: %w", err) }
+	if err := cacheContractTopology(&desired); err != nil { return TransactionResult{}, fmt.Errorf("validate desired FeatherProxy topology: %w", err) }
 	localNodeID := m.localNodeID
 	identityConfirmed := localNodeID != ""
 	var liveTopology []byte
@@ -224,7 +226,7 @@ func (m *Manager) ApplyContract(ctx context.Context,coordinator *Coordinator,des
 		}
 		if localNodeID == "" { localNodeID = m.provisionalNodeID }
 		if localNodeID == "" {
-			topology, decodeErr := decodeFeatherProxyTopology(desired.FeatherProxyTopology)
+			topology, decodeErr := topologyForContract(desired)
 			if decodeErr != nil { return TransactionResult{}, decodeErr }
 			if len(topology.Peers) == 1 { localNodeID = topology.Peers[0].ID } else {
 				return TransactionResult{}, fmt.Errorf("cannot determine this node's FeatherProxy identity for a multi-node topology")
