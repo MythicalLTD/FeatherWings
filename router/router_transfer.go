@@ -332,7 +332,7 @@ func postTransfers(c *gin.Context) {
 	}()
 
 	if pooled {
-		written.machineIDWritten = cfg.System.MachineID.Enable
+		written.machineIDWritten = machineIDFileWillBeCreated(trnsfr.Server.ID())
 		if err := trnsfr.Server.CreateEnvironment(); err != nil {
 			middleware.CaptureAndAbort(c, err)
 			return
@@ -678,6 +678,13 @@ func completeIncomingTransfer(manager *server.Manager, trnsfr *transfer.Transfer
 		trnsfr.Server.Events().Publish(server.TransferStatusEvent, "success")
 	}
 	return cleanedUp
+}
+
+func machineIDFileWillBeCreated(id string) bool {
+	cfg := config.Get()
+	if !cfg.System.MachineID.Enable || cfg.System.MachineID.Directory == "" { return false }
+	_, err := os.Lstat(filepath.Join(cfg.System.MachineID.Directory, id))
+	return errors.Is(err, os.ErrNotExist)
 }
 
 // cleanupRejectedIncomingTransfer handles rejection before CreateEnvironment.
