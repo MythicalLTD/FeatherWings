@@ -307,6 +307,15 @@ func postTransfers(c *gin.Context) {
 		if !transfer.Incoming().Add(trnsfr) {
 			manager.Remove(func(match *server.Server) bool { return match == i.Server() })
 			i.Server().CleanupForDestroy()
+			if !cleanupFailedIncomingTransfer(trnsfr, incomingTransferFiles{pooled: pooled}) {
+				keepClaim = true
+				trnsfr.Log().Error("could not remove the files of a rejected incoming transfer; new transfers of this server are refused until Wings is restarted")
+			}
+			if pooled && cfg.System.Quotas.Enabled {
+				if quotaErr := quotas.DelQuota(i.Server().ID()); quotaErr != nil {
+					trnsfr.Log().WithField("server", i.Server().ID()).WithError(quotaErr).Error("failed to remove quota project after rejected incoming transfer")
+				}
+			}
 			unlockAllocations()
 			c.AbortWithStatusJSON(http.StatusConflict, gin.H{
 				"error": "A transfer is already in progress for this server.",
