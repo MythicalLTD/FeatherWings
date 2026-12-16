@@ -120,6 +120,7 @@ func (d *featherProxyTopologyDriver) Rollback(ctx context.Context, plan DriverPl
 	if err != nil { return fmt.Errorf("decode previous FeatherProxy topology for rollback: %w", err) }
 	desired, err := decodeFeatherProxyTopology(prepared.After)
 	if err != nil { return fmt.Errorf("decode desired FeatherProxy topology for rollback: %w", err) }
+	if sameFeatherProxyTopologyContent(current, previous) && current.Revision == prepared.BeforeRevision { return nil }
 	if !sameFeatherProxyTopologyContent(current, desired) { return fmt.Errorf("FeatherProxy topology changed unexpectedly during transaction; refusing to overwrite unknown state") }
 	if current.Revision == ^uint64(0) { return fmt.Errorf("FeatherProxy topology revision cannot be incremented for rollback") }
 	// The agent treats revisions as monotonic. Restore previous content using the live revision + 1.

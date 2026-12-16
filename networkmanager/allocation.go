@@ -1,8 +1,8 @@
 package networkmanager
 
 import (
-	"sort"
 	"fmt"
+	"sort"
 	"strconv"
 
 	"github.com/mythicalltd/featherwings/environment"
