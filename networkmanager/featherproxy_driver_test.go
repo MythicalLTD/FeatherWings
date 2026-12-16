@@ -183,7 +183,13 @@ func TestContractRejectsFeatherProxyListenerCollisionWithWingsPort(t *testing.T)
 		Reservations: []Reservation{{Name:"wings-api", Address:"0.0.0.0", Port:25565, Protocol:ProtocolTCP, Owner:"wings"}},
 		FeatherProxyTopology: topologyFixture(1, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565"),
 	}
-	if err := ValidateContract(contract); err == nil { t.Fatal("expected FeatherProxy listener to conflict with wildcard Wings reservation") }
+	if err := ValidateContract(Contract{FeatherProxyTopology: contract.FeatherProxyTopology}); err != nil {
+		t.Fatalf("topology should pass structural validation: %v", err)
+	}
+	reservations, err := EffectiveReservations(contract, "node-a")
+	if err == nil || len(reservations) != 0 {
+		t.Fatal("expected local FeatherProxy listener to conflict with wildcard Wings reservation")
+	}
 }
 
 func TestFeatherProxyRejectsTargetsOutsideAssignedMembers(t *testing.T) {
@@ -223,7 +229,7 @@ func TestFeatherProxyReservationsAreScopedToLocalNode(t *testing.T) {
 	if _, err := FeatherProxyReservations(raw, "node-b"); err == nil {
 		t.Fatal("unknown local node identity must be rejected")
 	}
-	reservations, err = FeatherProxyReservations(raw, "node-a")
+	reservations, err := FeatherProxyReservations(raw, "node-a")
 	if err != nil { t.Fatal(err) }
 	if len(reservations) != 1 || reservations[0].Name != "featherproxy:proxy-a" {
 		t.Fatalf("local proxy listener was not reserved: %+v", reservations)

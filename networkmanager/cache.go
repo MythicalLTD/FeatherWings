@@ -15,6 +15,7 @@ type cachedInspector struct {
 	snapshot HostSnapshot
 	expires time.Time
 	loading chan struct{}
+	generation uint64
 }
 
 // NewCachedInspector coalesces concurrent host scans and caches the result for a short TTL.
@@ -30,11 +31,17 @@ func NewCachedHostInspector(runner CommandRunner, ttl time.Duration) Inspector {
 
 // InspectFresh bypasses the status cache for mutation preflight and refreshes the cached snapshot.
 func (c *cachedInspector) InspectFresh(ctx context.Context) (HostSnapshot, error) {
+	c.mu.Lock()
+	c.generation++
+	generation := c.generation
+	c.mu.Unlock()
 	snapshot, err := c.delegate.Inspect(ctx)
 	if err != nil { return HostSnapshot{}, err }
 	c.mu.Lock()
-	c.snapshot = cloneHostSnapshot(snapshot)
-	c.expires = time.Now().Add(c.ttl)
+	if generation == c.generation {
+		c.snapshot = cloneHostSnapshot(snapshot)
+		c.expires = time.Now().Add(c.ttl)
+	}
 	c.mu.Unlock()
 	return cloneHostSnapshot(snapshot), nil
 }
@@ -48,10 +55,10 @@ func (c *cachedInspector) Inspect(ctx context.Context) (HostSnapshot,error) {
 			wait:=c.loading;c.mu.Unlock()
 			select { case <-ctx.Done(): return HostSnapshot{},ctx.Err(); case <-wait: continue }
 		}
-		wait:=make(chan struct{});c.loading=wait;c.mu.Unlock()
+		wait:=make(chan struct{});c.loading=wait;c.generation++;generation:=c.generation;c.mu.Unlock()
 		snapshot,err:=c.delegate.Inspect(ctx)
 		c.mu.Lock()
-		if err==nil { c.snapshot=cloneHostSnapshot(snapshot);c.expires=time.Now().Add(c.ttl) }
+		if err==nil && generation==c.generation { c.snapshot=cloneHostSnapshot(snapshot);c.expires=time.Now().Add(c.ttl) }
 		c.loading=nil;close(wait);c.mu.Unlock()
 		if err!=nil{return HostSnapshot{},err}
 		return cloneHostSnapshot(snapshot),nil
