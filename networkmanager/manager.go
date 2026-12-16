@@ -159,7 +159,7 @@ func (m *Manager) Status(ctx context.Context)(Status,error){
 	if status.Host.FeatherProxy != nil && status.Host.FeatherProxy.Enabled && status.Host.FeatherProxy.Available {
 		if len(contract.FeatherProxyTopology) == 0 {
 			if status.Host.FeatherProxy.Revision > 0 { status.Warnings = append(status.Warnings, "FeatherProxy has a live topology but no persisted Network Manager baseline; the first managed update will validate against the live agent") }
-		} else if stored, decodeErr := decodeFeatherProxyTopology(contract.FeatherProxyTopology); decodeErr != nil {
+		} else if stored, decodeErr := topologyForContract(contract); decodeErr != nil {
 			status.Warnings = append(status.Warnings, "persisted FeatherProxy topology is invalid")
 		} else if live, liveErr := decodeFeatherProxyTopology(status.Host.FeatherProxy.Topology); liveErr != nil {
 			status.Warnings = append(status.Warnings, "live FeatherProxy topology could not be validated")
@@ -327,9 +327,9 @@ func (m *Manager) ApplyContract(ctx context.Context,coordinator *Coordinator,des
 // ApplyFeatherProxyTopology applies the topology document produced by the Panel through the configured transactional driver.
 func (m *Manager) ApplyFeatherProxyTopology(ctx context.Context, topology []byte, approvedRemovals ...[]string) (TransactionResult, error) {
 	if m == nil { return TransactionResult{}, fmt.Errorf("network manager is not initialized") }
-	if _, err := decodeFeatherProxyTopology(topology); err != nil { return TransactionResult{}, &FeatherProxyTopologyValidationError{Err: err} }
 	desired := m.CurrentContract()
 	desired.FeatherProxyTopology = append([]byte(nil), topology...)
+	if err := cacheContractTopology(&desired); err != nil { return TransactionResult{}, &FeatherProxyTopologyValidationError{Err: err} }
 	var approvals []string
 	if len(approvedRemovals) > 0 { approvals = approvedRemovals[0] }
 	result, err := m.ApplyContract(ctx, nil, desired, approvals)

@@ -3,6 +3,7 @@ package networkmanager
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -47,6 +48,7 @@ func (d *featherProxyTopologyDriver) Plan(ctx context.Context, previous, desired
 		return plan,nil
 	}
 	desiredTopology,err:=topologyForContract(desired);if err!=nil{return DriverPlan{},err}
+	plan.validatedTopology = &desiredTopology
 	if desiredTopology.Revision==0{return DriverPlan{},fmt.Errorf("desired FeatherProxy topology revision must be greater than zero")}
 	if desiredTopology.Revision==^uint64(0){return DriverPlan{},fmt.Errorf("desired FeatherProxy topology revision leaves no safe rollback revision")}
 	client,err:=d.getClient();if err!=nil{return DriverPlan{},&FeatherProxyAgentError{Err:err}}
@@ -95,13 +97,13 @@ func (d *featherProxyTopologyDriver) Preflight(ctx context.Context, plan DriverP
 func (d *featherProxyTopologyDriver) Apply(ctx context.Context, plan DriverPlan) (RollbackToken,error) {
 	prepared,err:=decodeFeatherProxyDriverPlan(plan);if err!=nil{return nil,err};if prepared.Noop{return nil,nil}
 	client,err:=d.getClient();if err!=nil{return nil,&FeatherProxyAgentError{Err:err}}
-	if err:=writeFeatherProxyTopology(ctx,client,prepared.After);err!=nil{return RollbackToken(prepared.Before),&FeatherProxyAgentError{Err:err}}
+	if err:=writeFeatherProxyTopologyValidated(ctx,client,prepared.After,plan.validatedTopology);err!=nil{return RollbackToken(prepared.Before),&FeatherProxyAgentError{Err:err}}
 	return RollbackToken(append([]byte(nil),prepared.Before...)),nil
 }
 
 func (d *featherProxyTopologyDriver) HealthCheck(ctx context.Context, desired Contract) error {
 	if len(desired.FeatherProxyTopology)==0{return nil}
-	expected,err:=decodeFeatherProxyTopology(desired.FeatherProxyTopology);if err!=nil{return err}
+	expected,err:=topologyForContract(desired);if err!=nil{return err}
 	client,err:=d.getClient();if err!=nil{return &FeatherProxyAgentError{Err:err}}
 	system,err:=client.System(ctx);if err!=nil{return &FeatherProxyAgentError{Err:err}}
 	if system.Revision!=expected.Revision{return fmt.Errorf("FeatherProxy health check expected revision %d, got %d",expected.Revision,system.Revision)}
@@ -187,6 +189,19 @@ func readFeatherProxyTopology(ctx context.Context,client FeatherProxyTopologyCli
 
 func writeFeatherProxyTopology(ctx context.Context,client FeatherProxyTopologyClient,topology []byte)error{
 	if _,err:=decodeFeatherProxyTopology(topology);err!=nil{return err}
+	return putFeatherProxyTopology(ctx,client,topology)
+}
+
+// writeFeatherProxyTopologyValidated skips a second full decode only when the
+// immutable validation snapshot is bound to these exact bytes.
+func writeFeatherProxyTopologyValidated(ctx context.Context,client FeatherProxyTopologyClient,topology []byte,validated *featherProxyTopology)error{
+	if validated == nil || validated.rawDigest != sha256.Sum256(topology) {
+		return writeFeatherProxyTopology(ctx,client,topology)
+	}
+	return putFeatherProxyTopology(ctx,client,topology)
+}
+
+func putFeatherProxyTopology(ctx context.Context,client FeatherProxyTopologyClient,topology []byte)error{
 	requestCtx,cancel:=context.WithTimeout(ctx,10*time.Second);defer cancel()
 	response,err:=client.Do(requestCtx,http.MethodPut,"/api/v1/topology",nil,bytes.NewReader(topology));if err!=nil{return fmt.Errorf("send FeatherProxy topology: %w",err)}
 	defer response.Body.Close()

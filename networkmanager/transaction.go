@@ -24,6 +24,7 @@ type DriverPlan struct {
 	Changes []Change `json:"changes"`
 	Warnings []string `json:"warnings,omitempty"`
 	Opaque json.RawMessage `json:"opaque,omitempty"`
+	validatedTopology *featherProxyTopology
 }
 
 type RollbackToken []byte
