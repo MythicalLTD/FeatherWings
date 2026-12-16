@@ -202,3 +202,32 @@ func TestManagerRejectsNewProxyListenerAlreadyBoundByUnmanagedHostService(t *tes
 	if _, err := manager.ApplyFeatherProxyTopology(context.Background(), desired); err == nil { t.Fatal("expected new proxy listener to conflict with an unmanaged host socket") }
 	if agent.puts != 0 { t.Fatalf("unmanaged host socket conflict must prevent agent update, got %d writes", agent.puts) }
 }
+
+func TestFeatherProxyTopologyTransitionRequiresExplicitProxyRemoval(t *testing.T) {
+	previousRaw := topologyFixture(1, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565")
+	previous, err := decodeFeatherProxyTopology(previousRaw)
+	if err != nil { t.Fatal(err) }
+	desiredRaw := []byte(strings.Replace(string(previousRaw), `"proxies":[{"id":"proxy-a","node_id":"node-a","protocol":"tcp","listen":"203.0.113.10:25565","target":"10.20.0.10:25565"}]`, `"proxies":[]`, 1))
+	desired, err := decodeFeatherProxyTopology(desiredRaw)
+	if err != nil { t.Fatal(err) }
+	if err := validateFeatherProxyTopologyTransition(previous, desired); err == nil {
+		t.Fatal("expected implicit proxy removal to be rejected")
+	}
+	if err := validateFeatherProxyTopologyTransition(previous, desired, []string{"featherproxy:proxy:proxy-a"}); err != nil {
+		t.Fatalf("explicitly approved proxy removal should be allowed: %v", err)
+	}
+}
+
+func TestFeatherProxyReservationsAreScopedToLocalNode(t *testing.T) {
+	raw := topologyFixture(1, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565")
+	reservations, err := FeatherProxyReservations(raw, "node-b")
+	if err != nil { t.Fatal(err) }
+	if len(reservations) != 0 {
+		t.Fatalf("remote proxy listener must not be reserved on this node: %+v", reservations)
+	}
+	reservations, err = FeatherProxyReservations(raw, "node-a")
+	if err != nil { t.Fatal(err) }
+	if len(reservations) != 1 || reservations[0].Name != "featherproxy:proxy-a" {
+		t.Fatalf("local proxy listener was not reserved: %+v", reservations)
+	}
+}

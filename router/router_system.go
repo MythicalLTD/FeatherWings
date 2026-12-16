@@ -302,6 +302,15 @@ func postCreateServer(c *gin.Context) {
 	unlockAllocations := networkmanager.LockAllocationMutation()
 	defer unlockAllocations()
 
+	// Recheck after acquiring the shared lock; another registration may have
+	// completed between the initial lookup and this critical section.
+	if _, ok := manager.Get(details.UUID); ok {
+		c.AbortWithStatusJSON(http.StatusConflict, gin.H{
+			"error": "A server with this identifier already exists on this instance.",
+		})
+		return
+	}
+
 	install, err := installer.New(c.Request.Context(), manager, details)
 	if err != nil {
 		if installer.IsValidationError(err) {
@@ -338,6 +347,11 @@ func postCreateServer(c *gin.Context) {
 	// requests from here-on out.
 	if !manager.AddIfMissing(install.Server()) {
 		install.Server().CleanupForDestroy()
+		if config.Get().System.Quotas.Enabled {
+			if quotaErr := quotas.DelQuota(install.Server().ID()); quotaErr != nil {
+				log.WithFields(log.Fields{"server": install.Server().ID(), "error": quotaErr}).Error("failed to remove quota project after duplicate server registration")
+			}
+		}
 		c.AbortWithStatusJSON(http.StatusConflict, gin.H{
 			"error": "A server with this identifier already exists on this instance.",
 		})
