@@ -84,8 +84,10 @@ type ipRouteRecord struct {
 }
 type ipRuleRecord struct {
 	Priority json.RawMessage `json:"priority"`
-	From string `json:"from"`
-	To string `json:"to"`
+	Src string `json:"src"`
+	SrcLen int `json:"srclen"`
+	Dst string `json:"dst"`
+	DstLen int `json:"dstlen"`
 	Table json.RawMessage `json:"table"`
 	FwMark json.RawMessage `json:"fwmark"`
 	IIF string `json:"iif"`
@@ -165,7 +167,7 @@ func (h hostInspector) inspectRoutes(ctx context.Context,snapshot *HostSnapshot)
 
 func (h hostInspector) inspectRules(ctx context.Context,snapshot *HostSnapshot) {
 	families:=[]struct{name string; args []string}{{"ipv4",[]string{"-j","rule","show"}},{"ipv6",[]string{"-j","-6","rule","show"}}}
-	for _,family:=range families { out,err:=h.runner.Run(ctx,"ip",family.args...); if err!=nil { snapshot.Warnings=append(snapshot.Warnings,family.name+" policy-rule inventory is unavailable"); continue }; var records []ipRuleRecord; if json.Unmarshal(out,&records)!=nil { snapshot.Warnings=append(snapshot.Warnings,family.name+" policy-rule inventory returned invalid JSON"); continue }; for _,record:=range records { snapshot.Rules=append(snapshot.Rules,RoutingRule{Family:family.name,Priority:rawString(record.Priority),Source:record.From,Destination:record.To,Table:rawString(record.Table),FirewallMark:rawString(record.FwMark),InputInterface:record.IIF,OutputInterface:record.OIF}) } }
+	for _,family:=range families { out,err:=h.runner.Run(ctx,"ip",family.args...); if err!=nil { snapshot.Warnings=append(snapshot.Warnings,family.name+" policy-rule inventory is unavailable"); continue }; var records []ipRuleRecord; if json.Unmarshal(out,&records)!=nil { snapshot.Warnings=append(snapshot.Warnings,family.name+" policy-rule inventory returned invalid JSON"); continue }; for _,record:=range records { snapshot.Rules=append(snapshot.Rules,RoutingRule{Family:family.name,Priority:rawString(record.Priority),Source:ruleSelector(record.Src,record.SrcLen),Destination:ruleSelector(record.Dst,record.DstLen),Table:rawString(record.Table),FirewallMark:rawString(record.FwMark),InputInterface:record.IIF,OutputInterface:record.OIF}) } }
 	sort.Slice(snapshot.Rules,func(i,j int)bool{if snapshot.Rules[i].Family!=snapshot.Rules[j].Family{return snapshot.Rules[i].Family<snapshot.Rules[j].Family};return snapshot.Rules[i].Priority<snapshot.Rules[j].Priority})
 }
 
@@ -185,6 +187,38 @@ func (h hostInspector) inspectListeners(ctx context.Context, snapshot *HostSnaps
 	})
 }
 
+
+func ruleSelector(address string, prefixLength int) string {
+	if address == "" {
+		return ""
+	}
+	if strings.Contains(address, "/") {
+		return address
+	}
+	return fmt.Sprintf("%s/%d", address, prefixLength)
+}
+
+func splitSSHostPort(value string) (string, string, error) {
+	// Some iproute2 versions print the interface scope after the closing
+	// bracket (for example: [fe80::1]%eth0:53), rather than inside it.
+	if suffix := strings.Index(value, "]%"); suffix >= 0 {
+		portSeparator := strings.LastIndex(value, ":")
+		if portSeparator <= suffix {
+			return "", "", fmt.Errorf("invalid scoped socket address %q", value)
+		}
+		value = value[:suffix+1] + value[portSeparator:]
+	}
+	host, port, err := net.SplitHostPort(value)
+	if err != nil {
+		return "", "", err
+	}
+	// Interface scopes are useful to ss but not to address-overlap checks.
+	if scope := strings.LastIndex(host, "%"); scope >= 0 {
+		host = host[:scope]
+	}
+	return host, port, nil
+}
+
 func parseSSListeners(output []byte, protocol Protocol) []Listener {
 	listeners := make([]Listener, 0)
 	scanner := bufio.NewScanner(bytes.NewReader(output))
@@ -192,7 +226,7 @@ func parseSSListeners(output []byte, protocol Protocol) []Listener {
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
 		if len(fields) < 5 { continue }
-		address, portText, err := net.SplitHostPort(fields[3])
+		address, portText, err := splitSSHostPort(fields[3])
 		if err != nil { continue }
 		port, err := strconv.Atoi(portText)
 		if err != nil || port < 1 || port > 65535 { continue }
