@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
+	"strings"
 	"time"
 
 	"github.com/mythicalltd/featherwings/firewall/allocfw"

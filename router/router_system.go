@@ -23,6 +23,7 @@ import (
 	"github.com/mythicalltd/featherwings/router/tokens"
 	"github.com/mythicalltd/featherwings/server"
 	"github.com/mythicalltd/featherwings/server/installer"
+	"github.com/mythicalltd/featherwings/server/filesystem/quotas"
 	"github.com/mythicalltd/featherwings/system"
 )
 
@@ -296,6 +297,11 @@ func postCreateServer(c *gin.Context) {
 		return
 	}
 
+	// Serialize registration with topology commits so allocation preflight and
+	// insertion cannot race a newly protected public listener.
+	unlockAllocations := networkmanager.LockAllocationMutation()
+	defer unlockAllocations()
+
 	install, err := installer.New(c.Request.Context(), manager, details)
 	if err != nil {
 		if installer.IsValidationError(err) {
@@ -315,6 +321,11 @@ func postCreateServer(c *gin.Context) {
 		bindings := networkmanager.BindingsFromAllocations(install.Server().ID(), install.Server().Config().AllocationsSnapshot())
 		if conflicts := network.CheckAllocationBindings(bindings); len(conflicts) > 0 {
 			install.Server().CleanupForDestroy()
+			if config.Get().System.Quotas.Enabled {
+				if quotaErr := quotas.DelQuota(install.Server().ID()); quotaErr != nil {
+					log.WithFields(log.Fields{"server": install.Server().ID(), "error": quotaErr}).Error("failed to remove quota project after rejected server registration")
+				}
+			}
 			c.AbortWithStatusJSON(http.StatusConflict, gin.H{
 				"error": "The requested server allocations conflict with protected FeatherWings infrastructure ports.",
 				"conflicts": conflicts,

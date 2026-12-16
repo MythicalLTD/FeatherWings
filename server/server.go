@@ -293,21 +293,26 @@ func (s *Server) Sync() error {
 		return errors.WithStackIf(err)
 	}
 
-	// Check proposed host bindings before replacing the current server configuration.
-	// This permits unrelated updates to servers that already have a legacy conflict.
-	if network := networkmanager.Default(); network != nil {
-		var incoming configurationData
-		if err := json.Unmarshal(cfg.Settings, &incoming); err != nil {
-			return errors.WithStackIf(err)
+	// Serialize allocation validation and configuration replacement with
+	// Network Manager topology commits. Existing legacy conflicts are allowed
+	// unless this update introduces a new one.
+	if err := func() error {
+		unlock := networkmanager.LockAllocationMutation()
+		defer unlock()
+		if network := networkmanager.Default(); network != nil {
+			var incoming configurationData
+			if err := json.Unmarshal(cfg.Settings, &incoming); err != nil {
+				return errors.WithStackIf(err)
+			}
+			currentAllocations := s.Config().AllocationsSnapshot()
+			current := networkmanager.BindingsFromAllocations(s.ID(), currentAllocations)
+			proposed := networkmanager.BindingsFromAllocations(s.ID(), incoming.Allocations)
+			if conflicts := network.CheckAllocationChanges(current, proposed); len(conflicts) > 0 {
+				return &networkmanager.AllocationConflictError{Conflicts: conflicts}
+			}
 		}
-		currentAllocations := s.Config().AllocationsSnapshot()
-		current := networkmanager.BindingsFromAllocations(s.ID(), currentAllocations)
-		proposed := networkmanager.BindingsFromAllocations(s.ID(), incoming.Allocations)
-		if conflicts := network.CheckAllocationChanges(current, proposed); len(conflicts) > 0 {
-			return &networkmanager.AllocationConflictError{Conflicts: conflicts}
-		}
-	}
-	if err := s.SyncWithConfiguration(cfg); err != nil {
+		return s.SyncWithConfiguration(cfg)
+	}(); err != nil {
 		return errors.WithStackIf(err)
 	}
 
