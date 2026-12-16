@@ -36,8 +36,8 @@ import (
 	"github.com/mythicalltd/featherwings/fastdl"
 	"github.com/mythicalltd/featherwings/firewall"
 	"github.com/mythicalltd/featherwings/firewall/allocfw"
-	"github.com/mythicalltd/featherwings/networkmanager"
 	"github.com/mythicalltd/featherwings/internal/bandwidth"
+	"github.com/mythicalltd/featherwings/networkmanager"
 	"github.com/mythicalltd/featherwings/internal/cron"
 	"github.com/mythicalltd/featherwings/internal/database"
 	"github.com/mythicalltd/featherwings/internal/network"
@@ -298,7 +298,8 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 			Name: "wings-metrics", Address: metrics.Host, Port: metrics.Port, Protocol: networkmanager.ProtocolTCP, Owner: "featherwings",
 		})
 	}
-	if autoTLS, _ := cmd.Flags().GetBool("auto-tls"); autoTLS {
+	autoTLS, _ := cmd.Flags().GetBool("auto-tls")
+	if autoTLS {
 		tlsHostname, _ := cmd.Flags().GetString("tls-hostname")
 		if strings.TrimSpace(tlsHostname) == "" { autoTLS = false }
 	}
