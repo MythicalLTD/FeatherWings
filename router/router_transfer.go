@@ -301,7 +301,6 @@ func postTransfers(c *gin.Context) {
 				keepClaim = true
 				trnsfr.Log().Error("could not remove the files of a rejected incoming transfer; new transfers of this server are refused until Wings is restarted")
 			}
-			}
 			unlockAllocations()
 			c.AbortWithStatusJSON(http.StatusConflict, gin.H{
 				"error": "A transfer is already in progress for this server.",
