@@ -71,6 +71,24 @@ func TestFeatherProxyTopologyValidationRejectsPublicPeerAndListenerChanges(t *te
 	if err := validateFeatherProxyTopologyTransition(previous, desired); err == nil { t.Fatal("expected public proxy listener change to be rejected") }
 }
 
+func TestFeatherProxyDriverAcceptsRecoveredBaselineAtNewerRevision(t *testing.T) {
+	baseline := topologyFixture(1, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565")
+	liveRecovered := topologyFixture(3, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565")
+	desired := topologyFixture(4, "100.96.0.2", "node-key", "203.0.113.10:25565", "10.20.0.11:25565")
+	agent := &fakeTopologyAgent{raw: liveRecovered}
+	driver := NewFeatherProxyTopologyDriver(agent)
+	previous := Contract{FeatherProxyTopology: baseline}
+	if _, err := driver.Plan(context.Background(), previous, Contract{FeatherProxyTopology: desired}); err != nil {
+		t.Fatalf("matching recovered content at a newer rollback revision should be accepted: %v", err)
+	}
+
+	changed := topologyFixture(3, "100.96.0.3", "node-key", "203.0.113.10:25565", "10.20.0.10:25565")
+	agent.raw = changed
+	if _, err := driver.Plan(context.Background(), previous, Contract{FeatherProxyTopology: desired}); err == nil {
+		t.Fatal("out-of-band topology content changes must still be rejected")
+	}
+}
+
 func TestFeatherProxyTopologyDriverAppliesAndVerifiesRevision(t *testing.T) {
 	initial := topologyFixture(1, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565")
 	desiredRaw := topologyFixture(2, "100.96.0.2", "node-key", "203.0.113.10:25565", "10.20.0.11:25565")

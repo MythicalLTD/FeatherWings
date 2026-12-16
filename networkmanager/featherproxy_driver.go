@@ -58,7 +58,13 @@ func (d *featherProxyTopologyDriver) Plan(ctx context.Context, previous, desired
 	if desiredTopology.Revision < currentTopology.Revision { return DriverPlan{}, &FeatherProxyTopologyStaleError{Current:currentTopology.Revision, Desired:desiredTopology.Revision} }
 	if len(previous.FeatherProxyTopology)>0 {
 		storedTopology,decodeErr:=decodeFeatherProxyTopology(previous.FeatherProxyTopology);if decodeErr!=nil{return DriverPlan{},fmt.Errorf("stored FeatherProxy topology is invalid: %w",decodeErr)}
-		if storedTopology.Revision!=currentTopology.Revision || !sameFeatherProxyTopology(storedTopology,currentTopology) { return DriverPlan{},fmt.Errorf("FeatherProxy topology changed outside Wings (stored revision %d, live revision %d)",storedTopology.Revision,currentTopology.Revision) }
+		// A rollback can restore the exact stored topology content at a newer,
+		// monotonic agent revision. Treat that as the known baseline rather than
+		// an out-of-band mutation; content changes and revision regressions remain
+		// conflicts.
+		if !sameFeatherProxyTopologyContent(storedTopology,currentTopology) || currentTopology.Revision < storedTopology.Revision {
+			return DriverPlan{},fmt.Errorf("FeatherProxy topology changed outside Wings (stored revision %d, live revision %d)",storedTopology.Revision,currentTopology.Revision)
+		}
 	}
 	if err := validateFeatherProxyTopologyTransition(currentTopology, desiredTopology, desired.allowedRemovals); err != nil { return DriverPlan{}, err }
 	if desiredTopology.Revision == currentTopology.Revision {
