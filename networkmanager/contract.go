@@ -213,7 +213,7 @@ func sameIdentity(left, right EndpointIdentity) bool {
 func normalizeAddress(value string) string {
 	value = strings.TrimSpace(value)
 	if address, err := netip.ParseAddr(strings.Trim(value, "[]")); err == nil {
-		return address.String()
+		return address.Unmap().String()
 	}
 	return strings.TrimSuffix(strings.ToLower(value), ".")
 }

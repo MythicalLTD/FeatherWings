@@ -142,7 +142,7 @@ func TestProxyFeatherProxyTopologyReturns409OnlyForOlderRevision(t *testing.T) {
 	agent := &fakeFeatherProxyClient{topology: initial}
 	manager, err := networkmanager.New(networkmanager.Options{Drivers: []networkmanager.Driver{networkmanager.NewFeatherProxyTopologyDriver(agent)}}); if err != nil { t.Fatal(err) }
 	networkmanager.SetDefault(manager)
-	r := featherProxyTestRouter(t, config.FeatherProxyConfiguration{Enabled:true, URL:"http://127.0.0.1:1", Token:"token", NodeID:"node-a"})
+	r := featherProxyTestRouter(t, config.FeatherProxyConfiguration{Enabled:true, Url:"http://127.0.0.1:1", Token:"token"})
 	w := httptest.NewRecorder(); r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/featherproxy/topology", strings.NewReader(string(featherProxyTopology(1, "public-key-a")))))
 	if w.Code != http.StatusConflict { t.Fatalf("expected 409 for stale revision only, got %d: %s", w.Code, w.Body.String()) }
 }
