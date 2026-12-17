@@ -18,7 +18,7 @@ import (
 	"github.com/goccy/go-json"
 
 	"github.com/mythicalltd/featherwings/config"
-	"github.com/mythicalltd/featherwings/networkmanager"
+	"github.com/mythicalltd/featherwings/environment"
 )
 
 var (
@@ -100,7 +100,7 @@ func (e *Environment) ContainerInspect(ctx context.Context) (container.InspectRe
 
 // PublishedPortBindings returns the host bindings Docker currently publishes for this container.
 // Unlike the requested Wings configuration, this reflects the effective runtime state.
-func (e *Environment) PublishedPortBindings(ctx context.Context) ([]networkmanager.AllocationBinding, error) {
+func (e *Environment) PublishedPortBindings(ctx context.Context) ([]environment.PublishedPortBinding, error) {
 	inspectCtx, cancel := context.WithTimeout(ctx, DefaultDockerOpTimeout)
 	defer cancel()
 	ins, err := e.ContainerInspect(inspectCtx)
@@ -109,16 +109,16 @@ func (e *Environment) PublishedPortBindings(ctx context.Context) ([]networkmanag
 		return nil, err
 	}
 	if ins.State == nil || !ins.State.Running || ins.NetworkSettings == nil { return nil, nil }
-	out := make([]networkmanager.AllocationBinding, 0)
+	out := make([]environment.PublishedPortBinding, 0)
 	for port, bindings := range ins.NetworkSettings.Ports {
-		protocol := networkmanager.Protocol(port.Proto())
-		if protocol != networkmanager.ProtocolTCP && protocol != networkmanager.ProtocolUDP { continue }
+		protocol := port.Proto()
+		if protocol != "tcp" && protocol != "udp" { continue }
 		for _, binding := range bindings {
 			hostPort, parseErr := strconv.Atoi(binding.HostPort)
 			if parseErr != nil || hostPort < 1 || hostPort > 65535 { continue }
 			address := binding.HostIP
 			if address == "" { address = "0.0.0.0" }
-			out = append(out, networkmanager.AllocationBinding{ServerID: e.Id, Address: address, Port: hostPort, Protocol: protocol})
+			out = append(out, environment.PublishedPortBinding{Address: address, Port: hostPort, Protocol: protocol})
 		}
 	}
 	return out, nil
