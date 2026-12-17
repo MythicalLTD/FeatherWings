@@ -383,12 +383,19 @@ func (m *Manager) applyContractLocked(ctx context.Context, coordinator *Coordina
 			if recovery, ok := driver.(ContractRecovery); ok {
 				var recoveryErr error
 				recovered, recoveryErr = recovery.RecoverContract(context.WithoutCancel(ctx), recovered, transaction.DriverPlans)
-				if recoveryErr != nil { err = fmt.Errorf("%w; reconcile persisted state after rollback: %v", err, recoveryErr); recoveryOK = false; break }
+				if recoveryErr != nil { m.proxyBaselineUnavailable = true; err = fmt.Errorf("%w; reconcile persisted state after rollback: %v", err, recoveryErr); recoveryOK = false; break }
 			}
 		}
 		if recoveryOK {
 			if effectiveRecovered, effectiveErr := EffectiveReservations(recovered, localNodeID); effectiveErr != nil {
+				m.proxyBaselineUnavailable = true
 				err = fmt.Errorf("%w; restored contract has invalid protected listeners: %v", err, effectiveErr)
+			} else if effectiveRecovered, effectiveErr = resolveReservationAddresses(context.WithoutCancel(ctx), effectiveRecovered); effectiveErr != nil {
+				m.proxyBaselineUnavailable = true
+				err = fmt.Errorf("%w; restored contract listeners could not be resolved: %v", err, effectiveErr)
+			} else if effectiveErr = validateEffectiveReservationOverlaps(effectiveRecovered); effectiveErr != nil {
+				m.proxyBaselineUnavailable = true
+				err = fmt.Errorf("%w; restored contract listeners overlap: %v", err, effectiveErr)
 			} else {
 				// The driver has confirmed this baseline even if storage is temporarily unavailable.
 				// Keep it in memory and retry persistence before the next mutation.
@@ -421,6 +428,7 @@ func (m *Manager) applyContractLocked(ctx context.Context, coordinator *Coordina
 			}
 		}
 		m.protected = appendUniqueReservations(m.protected, uncertain)
+		m.proxyBaselineUnavailable = true
 	}
 	return result,err
 }
