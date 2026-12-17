@@ -120,6 +120,17 @@ func ValidateTransition(previous, desired Contract, allowedRemovals []string) er
 	return nil
 }
 
+func validateEffectiveReservationOverlaps(reservations []Reservation) error {
+	for i, reservation := range reservations {
+		for _, existing := range reservations[:i] {
+			if reservationsOverlap(existing, reservation) && !sameBuiltInListenerFamily(existing, reservation) {
+				return fmt.Errorf("protected ports %q and %q overlap", existing.Name, reservation.Name)
+			}
+		}
+	}
+	return nil
+}
+
 func validateReservation(reservation Reservation) error {
 	if strings.TrimSpace(reservation.Name) == "" {
 		return fmt.Errorf("protected port name is required")
