@@ -83,7 +83,6 @@ func (c *Coordinator) Prepare(ctx context.Context, previous, desired Contract, a
 	if c == nil { return PreparedTransaction{}, fmt.Errorf("network transaction coordinator is not initialized") }
 	if err := cacheContractTopology(&previous); err != nil { return PreparedTransaction{}, fmt.Errorf("validate previous FeatherProxy topology: %w", err) }
 	if err := cacheContractTopology(&desired); err != nil { return PreparedTransaction{}, fmt.Errorf("validate desired FeatherProxy topology: %w", err) }
-	if err := ValidateTransition(previous, desired, allowedRemovals); err != nil { return PreparedTransaction{}, err }
 	id := make([]byte, 16)
 	if _, err := rand.Read(id); err != nil { return PreparedTransaction{}, fmt.Errorf("generate network transaction ID: %w", err) }
 	transaction := PreparedTransaction{ID: hex.EncodeToString(id), Previous: cloneContract(previous), Desired: cloneContract(desired), DriverPlans: []DriverPlan{}, Changes: []Change{}, Warnings: []string{}}
@@ -97,6 +96,9 @@ func (c *Coordinator) Prepare(ctx context.Context, previous, desired Contract, a
 		transaction.Changes = append(transaction.Changes, plan.Changes...)
 		transaction.Warnings = append(transaction.Warnings, plan.Warnings...)
 	}
+	// Let the FeatherProxy planner classify stale revisions before removal
+	// approvals are evaluated; newer revisions still pass the full transition checks.
+	if err := ValidateTransition(previous, desired, allowedRemovals); err != nil { return PreparedTransaction{}, err }
 	return transaction, nil
 }
 
