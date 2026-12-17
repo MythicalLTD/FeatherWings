@@ -311,6 +311,8 @@ func postCreateServer(c *gin.Context) {
 		return
 	}
 
+	quotaExisted := config.Get().System.Quotas.Enabled && quotas.HasQuotaProject(details.UUID)
+
 	install, err := installer.New(c.Request.Context(), manager, details)
 	if err != nil {
 		if installer.IsValidationError(err) {
@@ -330,7 +332,7 @@ func postCreateServer(c *gin.Context) {
 		bindings := networkmanager.BindingsFromAllocations(install.Server().ID(), install.Server().Config().AllocationsSnapshot())
 		if conflicts := network.CheckAllocationBindings(bindings); len(conflicts) > 0 {
 			install.Server().CleanupForDestroy()
-			if config.Get().System.Quotas.Enabled {
+			if config.Get().System.Quotas.Enabled && !quotaExisted {
 				if quotaErr := quotas.DelQuota(install.Server().ID()); quotaErr != nil {
 					log.WithFields(log.Fields{"server": install.Server().ID(), "error": quotaErr}).Error("failed to remove quota project after rejected server registration")
 				}
@@ -347,7 +349,7 @@ func postCreateServer(c *gin.Context) {
 	// requests from here-on out.
 	if !manager.AddIfMissing(install.Server()) {
 		install.Server().CleanupForDestroy()
-		if config.Get().System.Quotas.Enabled {
+		if config.Get().System.Quotas.Enabled && !quotaExisted {
 			if quotaErr := quotas.DelQuota(install.Server().ID()); quotaErr != nil {
 				log.WithFields(log.Fields{"server": install.Server().ID(), "error": quotaErr}).Error("failed to remove quota project after duplicate server registration")
 			}
