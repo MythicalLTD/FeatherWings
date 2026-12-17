@@ -132,6 +132,9 @@ func New(options Options) (*Manager, error) {
 			effective = append(effective, reservation)
 		}
 	}
+	effective, err = resolveReservationAddresses(context.Background(), effective)
+	if err != nil { return nil, fmt.Errorf("resolve protected network listeners: %w", err) }
+	if err := ValidateContract(Contract{Reservations: effective}); err != nil { return nil, fmt.Errorf("resolved protected network listeners conflict: %w", err) }
 	return &Manager{inspector:inspector,protected:effective,allocationFirewall:options.AllocationFirewall,allocations:options.Allocations,store:options.Store,contract:cloneContract(current),coordinator:coordinator,localNodeID:localNodeID,provisionalNodeID:provisionalNodeID},nil
 }
 
@@ -234,6 +237,8 @@ func (m *Manager) ApplyContract(ctx context.Context,coordinator *Coordinator,des
 	}
 	transaction,err:=coordinator.Prepare(ctx,previous,desired,allowedRemovals);if err!=nil{return TransactionResult{},err}
 	effective,err:=EffectiveReservations(desired, localNodeID);if err!=nil{return TransactionResult{},err}
+	effective,err=resolveReservationAddresses(ctx,effective);if err!=nil{return TransactionResult{},fmt.Errorf("resolve effective protected listeners: %w",err)}
+	if err:=ValidateContract(Contract{Reservations:effective});err!=nil{return TransactionResult{},fmt.Errorf("resolved protected listeners conflict: %w",err)}
 	previousByName:=make(map[string][]Reservation,len(m.protected))
 	proxyScopeKnownFromManager := m.localNodeID != "" || (m.provisionalNodeID != "" && !identityConfirmed)
 	for _,reservation:=range m.protected {
