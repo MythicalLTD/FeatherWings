@@ -181,7 +181,7 @@ func inspectFresh(inspector Inspector, ctx context.Context) (HostSnapshot, error
 
 func (m *Manager) Status(ctx context.Context)(Status,error){
 	if m==nil||m.inspector==nil{return Status{},fmt.Errorf("network manager is not initialized")}
-	host,err:=m.inspector.Inspect(ctx);if err!=nil{return Status{},err}
+	host,err:=inspectFresh(m.inspector,ctx);if err!=nil{return Status{},err}
 	m.mu.RLock();contract:=cloneContract(m.contract);protected:=append([]Reservation(nil),m.protected...);m.mu.RUnlock()
 	status:=Status{Ready:true,DiscoveryReadOnly:true,ProtectedPorts:protected,Host:host,Contract:contract,Warnings:[]string{}}
 	status.Warnings = append(status.Warnings, host.Warnings...)
