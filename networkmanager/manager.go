@@ -155,7 +155,7 @@ func New(options Options) (*Manager, error) {
 			if reservationErr != nil { proxyBaselineUnavailable = true; continue }
 		}
 		for _, reservation := range proxyReservations {
-			key := fmt.Sprintf("%s|%s|%d|%s", reservation.Name, reservation.Address, reservation.Port, reservation.Protocol)
+			key := fmt.Sprintf("%s|%s|%d|%s|%s", reservation.Name, reservation.Address, reservation.Port, reservation.Protocol, strings.Join(reservation.ResolvedAddresses, ","))
 			if _, exists := seenProxyReservations[key]; exists { continue }
 			seenProxyReservations[key] = struct{}{}
 			effective = append(effective, reservation)
@@ -163,7 +163,7 @@ func New(options Options) (*Manager, error) {
 	}
 	effective, err = resolveReservationAddresses(context.Background(), effective)
 	if err != nil { return nil, fmt.Errorf("resolve protected network listeners: %w", err) }
-	if err := ValidateContract(Contract{Reservations: effective}); err != nil { return nil, fmt.Errorf("resolved protected network listeners conflict: %w", err) }
+	if err := validateEffectiveReservationOverlaps(effective); err != nil { return nil, fmt.Errorf("resolved protected network listeners conflict: %w", err) }
 	return &Manager{inspector:inspector,protected:effective,allocationFirewall:options.AllocationFirewall,allocations:options.Allocations,store:options.Store,contract:cloneContract(current),coordinator:coordinator,localNodeID:localNodeID,provisionalNodeID:provisionalNodeID,proxyBaselineUnavailable:proxyBaselineUnavailable},nil
 }
 
@@ -295,7 +295,7 @@ func (m *Manager) applyContractLocked(ctx context.Context, coordinator *Coordina
 	}
 	effective,err:=EffectiveReservations(desired, localNodeID);if err!=nil{return TransactionResult{},err}
 	effective,err=resolveReservationAddresses(ctx,effective);if err!=nil{return TransactionResult{},fmt.Errorf("resolve effective protected listeners: %w",err)}
-	if err:=ValidateContract(Contract{Reservations:effective});err!=nil{return TransactionResult{},fmt.Errorf("resolved protected listeners conflict: %w",err)}
+	if err:=validateEffectiveReservationOverlaps(effective);err!=nil{return TransactionResult{},fmt.Errorf("resolved protected listeners conflict: %w",err)}
 	previousByName:=make(map[string][]Reservation,len(m.protected))
 	proxyScopeKnownFromManager := m.localNodeID != "" || (m.provisionalNodeID != "" && !identityConfirmed)
 	for _,reservation:=range m.protected {
@@ -496,11 +496,11 @@ func appendUniqueReservations(existing, additions []Reservation) []Reservation {
 	out := append([]Reservation(nil), existing...)
 	seen := make(map[string]struct{}, len(out)+len(additions))
 	for _, reservation := range out {
-		key := fmt.Sprintf("%s|%s|%d|%s", reservation.Name, reservation.Address, reservation.Port, reservation.Protocol)
+		key := fmt.Sprintf("%s|%s|%d|%s|%s", reservation.Name, reservation.Address, reservation.Port, reservation.Protocol, strings.Join(reservation.ResolvedAddresses, ","))
 		seen[key] = struct{}{}
 	}
 	for _, reservation := range additions {
-		key := fmt.Sprintf("%s|%s|%d|%s", reservation.Name, reservation.Address, reservation.Port, reservation.Protocol)
+		key := fmt.Sprintf("%s|%s|%d|%s|%s", reservation.Name, reservation.Address, reservation.Port, reservation.Protocol, strings.Join(reservation.ResolvedAddresses, ","))
 		if _, ok := seen[key]; ok { continue }
 		seen[key] = struct{}{}
 		out = append(out, reservation)
