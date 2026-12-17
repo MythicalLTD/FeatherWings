@@ -55,6 +55,27 @@ func LockAllocationMutation() func() {
 	return allocationMutationMu.Unlock
 }
 
+func waitForContextLock(ctx context.Context, tryLock func() bool) error {
+	for {
+		if err := ctx.Err(); err != nil { return err }
+		if tryLock() { return nil }
+		timer := time.NewTimer(5 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+// LockAllocationMutationContext waits for allocation admission without outliving the request deadline.
+func LockAllocationMutationContext(ctx context.Context) (func(), error) {
+	if ctx == nil { ctx = context.Background() }
+	if err := waitForContextLock(ctx, allocationMutationMu.TryLock); err != nil { return nil, err }
+	return allocationMutationMu.Unlock, nil
+}
+
 type Manager struct {
 	inspector Inspector
 	protected []Reservation
@@ -201,13 +222,20 @@ func (m *Manager) CheckAllocationConflicts()[]PortConflict{
 }
 
 // ApplyContract requires transactional drivers; contract persistence happens only after every driver passes health checks.
-func (m *Manager) ApplyContract(ctx context.Context,coordinator *Coordinator,desired Contract,allowedRemovals []string)(TransactionResult,error){
-	if m==nil{return TransactionResult{},fmt.Errorf("network manager is not initialized")}
-	unlockAllocations := LockAllocationMutation()
+func (m *Manager) ApplyContract(ctx context.Context, coordinator *Coordinator, desired Contract, allowedRemovals []string) (TransactionResult, error) {
+	if m == nil { return TransactionResult{}, fmt.Errorf("network manager is not initialized") }
+	unlockAllocations, err := LockAllocationMutationContext(ctx)
+	if err != nil { return TransactionResult{}, err }
 	defer unlockAllocations()
+	if err := waitForContextLock(ctx, m.mu.TryLock); err != nil { return TransactionResult{}, err }
+	defer m.mu.Unlock()
+	return m.applyContractLocked(ctx, coordinator, desired, allowedRemovals)
+}
+
+func (m *Manager) applyContractLocked(ctx context.Context, coordinator *Coordinator, desired Contract, allowedRemovals []string) (TransactionResult, error) {
+	if m == nil { return TransactionResult{}, fmt.Errorf("network manager is not initialized") }
 	if coordinator==nil { coordinator=m.coordinator }
 	if coordinator==nil||len(coordinator.drivers)==0{return TransactionResult{},fmt.Errorf("a configured transactional network driver is required")}
-	m.mu.Lock();defer m.mu.Unlock()
 	if m.persistencePending && m.store != nil {
 		if err := m.store.Save(ctx, m.contract); err != nil { return TransactionResult{}, fmt.Errorf("persist previously confirmed rollback baseline before mutation: %w", err) }
 		m.persistencePending = false
@@ -354,13 +382,18 @@ func (m *Manager) ApplyContract(ctx context.Context,coordinator *Coordinator,des
 // ApplyFeatherProxyTopology applies the topology document produced by the Panel through the configured transactional driver.
 func (m *Manager) ApplyFeatherProxyTopology(ctx context.Context, topology []byte, approvedRemovals ...[]string) (TransactionResult, error) {
 	if m == nil { return TransactionResult{}, fmt.Errorf("network manager is not initialized") }
-	desired := m.CurrentContract()
+	unlockAllocations, lockErr := LockAllocationMutationContext(ctx)
+	if lockErr != nil { return TransactionResult{}, lockErr }
+	defer unlockAllocations()
+	if lockErr := waitForContextLock(ctx, m.mu.TryLock); lockErr != nil { return TransactionResult{}, lockErr }
+	defer m.mu.Unlock()
+	desired := cloneContract(m.contract)
 	desired.FeatherProxyTopology = append([]byte(nil), topology...)
 	if len(desired.FeatherProxyTopology) == 0 { return TransactionResult{}, &FeatherProxyTopologyValidationError{Err: fmt.Errorf("FeatherProxy topology is empty")} }
 	if err := cacheContractTopology(&desired); err != nil { return TransactionResult{}, &FeatherProxyTopologyValidationError{Err: err} }
 	var approvals []string
 	if len(approvedRemovals) > 0 { approvals = approvedRemovals[0] }
-	result, err := m.ApplyContract(ctx, nil, desired, approvals)
+	result, err := m.applyContractLocked(ctx, nil, desired, approvals)
 	if err == nil {
 		if committed, decodeErr := decodeFeatherProxyTopology(desired.FeatherProxyTopology); decodeErr == nil {
 			result.Revision = committed.Revision
