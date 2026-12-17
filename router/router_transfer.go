@@ -79,6 +79,8 @@ type incomingTransferFiles struct {
 	// pooled is set when the data directory lives on a storage pool shared with
 	// the source node. It is then the source's live data and is never deleted.
 	pooled bool
+	// quotaOwned is true only when this attempt created the destination quota project.
+	quotaOwned bool
 	// machineIDWritten is set only after this attempt may have created its machine-id file.
 	machineIDWritten bool
 	// receivedBackups are the backup files this transfer created, temporary or
@@ -174,6 +176,7 @@ func postTransfers(c *gin.Context) {
 	}()
 
 	pooled := isPooledTransfer(c)
+	quotaOwned := cfg.System.Quotas.Enabled && !quotas.HasQuotaProject(id)
 
 	// Get or create a new transfer instance for this server.
 	var (
@@ -241,8 +244,8 @@ func postTransfers(c *gin.Context) {
 		if err != nil {
 			// Initializing the server can fail after its data directory and quota
 			// were created. Neither existed before (see above), so remove them.
-			if _, statErr := os.Lstat(dataDir); !pooled && statErr == nil {
-				if !removeFailedTransferFiles(trnsfr.Log(), id, dataDir, incomingTransferFiles{}) {
+			if _, statErr := os.Lstat(dataDir); quotaOwned || (!pooled && statErr == nil) {
+				if !removeFailedTransferFiles(trnsfr.Log(), id, dataDir, incomingTransferFiles{pooled: pooled, quotaOwned: quotaOwned}) {
 					keepClaim = true
 					trnsfr.Log().Error("could not remove the files of a failed transfer; new transfers of this server are refused until Wings is restarted")
 				}
@@ -269,7 +272,7 @@ func postTransfers(c *gin.Context) {
 			if conflicts := network.CheckAllocationBindings(bindings); len(conflicts) > 0 {
 				trnsfr.Server = i.Server()
 				trnsfr.Server.CleanupForDestroy()
-				if !cleanupRejectedIncomingTransfer(trnsfr, incomingTransferFiles{pooled: pooled}) {
+				if !cleanupRejectedIncomingTransfer(trnsfr, incomingTransferFiles{pooled: pooled, quotaOwned: quotaOwned}) {
 					keepClaim = true
 					trnsfr.Log().Error("could not remove the files of a rejected incoming transfer; new transfers of this server are refused until Wings is restarted")
 				}
@@ -284,7 +287,7 @@ func postTransfers(c *gin.Context) {
 		if !manager.AddIfMissing(i.Server()) {
 			trnsfr.Server = i.Server()
 			trnsfr.Server.CleanupForDestroy()
-			if !cleanupRejectedIncomingTransfer(trnsfr, incomingTransferFiles{pooled: pooled}) {
+			if !cleanupRejectedIncomingTransfer(trnsfr, incomingTransferFiles{pooled: pooled, quotaOwned: quotaOwned}) {
 				keepClaim = true
 				trnsfr.Log().Error("could not remove the files of a rejected incoming transfer; new transfers of this server are refused until Wings is restarted")
 			}
@@ -300,7 +303,7 @@ func postTransfers(c *gin.Context) {
 		if !transfer.Incoming().Add(trnsfr) {
 			manager.Remove(func(match *server.Server) bool { return match == i.Server() })
 			i.Server().CleanupForDestroy()
-			if !cleanupRejectedIncomingTransfer(trnsfr, incomingTransferFiles{pooled: pooled}) {
+			if !cleanupRejectedIncomingTransfer(trnsfr, incomingTransferFiles{pooled: pooled, quotaOwned: quotaOwned}) {
 				keepClaim = true
 				trnsfr.Log().Error("could not remove the files of a rejected incoming transfer; new transfers of this server are refused until Wings is restarted")
 			}
@@ -324,7 +327,7 @@ func postTransfers(c *gin.Context) {
 	var (
 		successful    bool
 		stagedBackups = make(map[string]string)
-		written       = incomingTransferFiles{pooled: pooled}
+		written       = incomingTransferFiles{pooled: pooled, quotaOwned: quotaOwned}
 	)
 	defer func() {
 		if !completeIncomingTransfer(manager, trnsfr, successful, written) {
@@ -754,7 +757,7 @@ func removeFailedTransferFiles(l *log.Entry, id, dataDir string, written incomin
 			ok = false
 		}
 	}
-	if cfg.System.Quotas.Enabled && (written.pooled || dataDir != "") {
+	if cfg.System.Quotas.Enabled && written.quotaOwned {
 		if err := quotas.DelQuota(id); err != nil {
 			l.WithError(err).Warn("failed to remove the quota of a failed transfer")
 			ok = false
