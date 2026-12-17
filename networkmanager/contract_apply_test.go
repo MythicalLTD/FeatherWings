@@ -18,7 +18,7 @@ func (d *contractTestDriver) Rollback(context.Context,DriverPlan,RollbackToken)e
 func TestApplyContractPersistsOnlyAfterHealthChecks(t *testing.T){
 	store,err:=NewFileContractStore(filepath.Join(t.TempDir(),"contract.json"));if err!=nil{t.Fatal(err)}
 	reserved:=Reservation{Name:"wings-api",Address:"0.0.0.0",Port:8080,Protocol:ProtocolTCP}
-	manager,err:=New(Options{ProtectedPorts:[]Reservation{reserved},Store:store});if err!=nil{t.Fatal(err)}
+	manager,err:=New(Options{Inspector: fakeInspector{}, ProtectedPorts:[]Reservation{reserved},Store:store});if err!=nil{t.Fatal(err)}
 	driver:=&contractTestDriver{name:"test"};coordinator,err:=NewCoordinator(driver);if err!=nil{t.Fatal(err)}
 	desired:=Contract{Reservations:[]Reservation{reserved},Endpoints:[]Endpoint{{ID:"game",Public:EndpointIdentity{Address:"play.example.net",Port:25565,Protocol:ProtocolTCP},TargetAddress:"172.18.0.2",TargetPort:25565}}}
 	result,err:=manager.ApplyContract(context.Background(),coordinator,desired,nil);if err!=nil{t.Fatal(err)}
@@ -30,7 +30,7 @@ func TestApplyContractPersistsOnlyAfterHealthChecks(t *testing.T){
 func TestApplyContractRollsBackOnHealthFailureAndPreservesStoredContract(t *testing.T){
 	store,err:=NewFileContractStore(filepath.Join(t.TempDir(),"contract.json"));if err!=nil{t.Fatal(err)}
 	reserved:=Reservation{Name:"wings-api",Address:"0.0.0.0",Port:8080,Protocol:ProtocolTCP}
-	manager,err:=New(Options{ProtectedPorts:[]Reservation{reserved},Store:store});if err!=nil{t.Fatal(err)}
+	manager,err:=New(Options{Inspector: fakeInspector{}, ProtectedPorts:[]Reservation{reserved},Store:store});if err!=nil{t.Fatal(err)}
 	before:=manager.CurrentContract()
 	driver:=&contractTestDriver{name:"test",failHealth:true};coordinator,err:=NewCoordinator(driver);if err!=nil{t.Fatal(err)}
 	desired:=Contract{Reservations:[]Reservation{reserved},Endpoints:[]Endpoint{{ID:"game",Public:EndpointIdentity{Address:"play.example.net",Port:25565,Protocol:ProtocolTCP},TargetAddress:"172.18.0.2",TargetPort:25565}}}
