@@ -101,12 +101,14 @@ func (e *Environment) ContainerInspect(ctx context.Context) (container.InspectRe
 // PublishedPortBindings returns the host bindings Docker currently publishes for this container.
 // Unlike the requested Wings configuration, this reflects the effective runtime state.
 func (e *Environment) PublishedPortBindings(ctx context.Context) ([]networkmanager.AllocationBinding, error) {
-	ins, err := e.ContainerInspect(ctx)
+	inspectCtx, cancel := context.WithTimeout(ctx, DefaultDockerOpTimeout)
+	defer cancel()
+	ins, err := e.ContainerInspect(inspectCtx)
 	if err != nil {
 		if client.IsErrNotFound(err) { return nil, nil }
 		return nil, err
 	}
-	if ins.NetworkSettings == nil { return nil, nil }
+	if ins.State == nil || !ins.State.Running || ins.NetworkSettings == nil { return nil, nil }
 	out := make([]networkmanager.AllocationBinding, 0)
 	for port, bindings := range ins.NetworkSettings.Ports {
 		protocol := networkmanager.Protocol(port.Proto())
