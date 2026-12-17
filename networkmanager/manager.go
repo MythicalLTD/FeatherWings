@@ -353,6 +353,23 @@ func (m *Manager) applyContractLocked(ctx context.Context, coordinator *Coordina
 		if m.store!=nil{if err:=m.store.Save(commitCtx,desired);err!=nil{return fmt.Errorf("persist committed network contract: %w",err)}}
 		m.contract=cloneContract(desired);m.protected=append([]Reservation(nil),effective...);if identityConfirmed { m.localNodeID=localNodeID; m.provisionalNodeID="" } else if localNodeID != "" && m.provisionalNodeID == "" { m.provisionalNodeID=localNodeID };return nil
 	})
+	if err != nil {
+		var publishedSaveErr *ContractStoreSaveError
+		if errors.As(err, &publishedSaveErr) && publishedSaveErr.Published {
+			// The rename published the attempted contract even though directory durability
+			// was not confirmed. Restore the last confirmed baseline independently of the
+			// request deadline; rollback verification may still fail below.
+			m.contract = cloneContract(previous)
+			if m.store != nil {
+				if restoreErr := m.store.Save(context.WithoutCancel(ctx), previous); restoreErr != nil {
+					m.persistencePending = true
+					err = fmt.Errorf("%w; restore previously confirmed network contract: %v", err, restoreErr)
+				} else {
+					m.persistencePending = false
+				}
+			}
+		}
+	}
 	if err != nil && len(result.RollbackErrors) == 0 && len(result.AppliedDrivers) > 0 {
 		recovered := cloneContract(previous)
 		recoveryOK := true
