@@ -33,6 +33,6 @@ func TestManagerPreservesPreviouslyProtectedReservations(t *testing.T){
 	store,err:=NewFileContractStore(filepath.Join(t.TempDir(),"network-contract.json"));if err!=nil{t.Fatal(err)}
 	previous:=Contract{Reservations:[]Reservation{{Name:"old-service",Address:"0.0.0.0",Port:9000,Protocol:ProtocolTCP}}}
 	if err:=store.Save(context.Background(),previous);err!=nil{t.Fatal(err)}
-	manager,err:=New(Options{Store:store,ProtectedPorts:[]Reservation{{Name:"wings-api",Address:"0.0.0.0",Port:8080,Protocol:ProtocolTCP}}});if err!=nil{t.Fatal(err)}
+	manager,err:=New(Options{Inspector: fakeInspector{}, Store:store,ProtectedPorts:[]Reservation{{Name:"wings-api",Address:"0.0.0.0",Port:8080,Protocol:ProtocolTCP}}});if err!=nil{t.Fatal(err)}
 	current:=manager.CurrentContract();if len(current.Reservations)!=2{t.Fatalf("expected existing and configured reservations to be retained: %+v",current.Reservations)}
 }
