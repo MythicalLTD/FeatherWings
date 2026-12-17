@@ -37,7 +37,7 @@ func FindAllocationConflicts(reservations []Reservation, allocations []Allocatio
 		protocol := allocation.Protocol
 		if protocol != ProtocolTCP && protocol != ProtocolUDP { continue }
 		for _, reservation := range reservations {
-			if !portsOverlap(reservation.Address, reservation.Port, reservation.Protocol, address, allocation.Port, protocol) { continue }
+			if !reservationOverlaps(reservation, address, allocation.Port, protocol) { continue }
 			key := allocation.ServerID + "|" + normalizeAddress(address) + "|" + string(protocol) + "|" + strconv.Itoa(allocation.Port) + "|" + reservation.Name
 			if _, ok := seen[key]; ok { continue }
 			seen[key] = struct{}{}
@@ -95,10 +95,10 @@ func FindListenerConflicts(reservations []Reservation, listeners []Listener, exi
 	conflicts := make([]ListenerConflict, 0)
 	for _, reservation := range reservations {
 		for _, listener := range listeners {
-			if !portsOverlap(reservation.Address, reservation.Port, reservation.Protocol, listener.Address, listener.Port, listener.Protocol) { continue }
+			if !reservationOverlaps(reservation, listener.Address, listener.Port, listener.Protocol) { continue }
 			managed := false
 			for _, existing := range existingProxyReservations {
-				if normalizeAddress(existing.Address) == normalizeAddress(listener.Address) && existing.Port == listener.Port && existing.Protocol == listener.Protocol { managed = true; break }
+				if reservationHasExactAddress(existing, listener.Address) && existing.Port == listener.Port && existing.Protocol == listener.Protocol { managed = true; break }
 			}
 			if managed { continue }
 			conflicts = append(conflicts, ListenerConflict{Reservation:reservation.Name, Address:listener.Address, Port:listener.Port, Protocol:listener.Protocol, State:listener.State})
