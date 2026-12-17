@@ -463,8 +463,8 @@ func (m *Manager) ApplyFeatherProxyTopology(ctx context.Context, topology []byte
 	return result, err
 }
 
-// Monitor periodically inspects host and agent state, reporting only material changes.
-// It is read-only and never reconciles host routes, tunnels or firewall policy.
+// Monitor periodically inspects host and agent state, refreshing the in-memory
+// listener admission snapshot without reconciling host routes, tunnels or firewall policy.
 func (m *Manager) markProxyBaselineUnavailable() {
 	if m == nil { return }
 	m.mu.Lock()
