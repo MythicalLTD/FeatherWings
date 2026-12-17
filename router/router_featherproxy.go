@@ -130,9 +130,7 @@ func proxyFeatherProxy(c *gin.Context) {
 			}
 			return
 		}
-		revision := uint64(0)
-		if current, decodeErr := decodeTopologyRevision(manager.CurrentContract().FeatherProxyTopology); decodeErr == nil { revision = current }
-		c.JSON(http.StatusOK, gin.H{"success": true, "revision": revision, "transaction_id": result.TransactionID})
+		c.JSON(http.StatusOK, gin.H{"success": true, "revision": result.Revision, "transaction_id": result.TransactionID})
 		return
 	}
 	res, err := client.Do(ctx, c.Request.Method, "/api/v1"+path, nil, body)
