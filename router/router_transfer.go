@@ -176,7 +176,7 @@ func postTransfers(c *gin.Context) {
 	}()
 
 	pooled := isPooledTransfer(c)
-	quotaOwned := cfg.System.Quotas.Enabled && !quotas.HasQuotaProject(id)
+	quotaOwned := false
 
 	// Get or create a new transfer instance for this server.
 	var (
@@ -223,6 +223,8 @@ func postTransfers(c *gin.Context) {
 		// Serialize quota initialization and registration with server creation.
 		// The same lock protects allocation preflight and topology commits.
 		unlockAllocations := networkmanager.LockAllocationMutation()
+		// Check ownership only after serialization with server creation and other transfers.
+		quotaOwned = cfg.System.Quotas.Enabled && !quotas.HasQuotaProject(id)
 		if _, ok := manager.Get(id); ok {
 			unlockAllocations()
 			c.AbortWithStatusJSON(http.StatusConflict, gin.H{
