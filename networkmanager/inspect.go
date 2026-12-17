@@ -348,6 +348,8 @@ func (h hostInspector) inspectFeatherProxy(ctx context.Context, snapshot *HostSn
 		{path:"/api/v1/peers", target:&status.Peers},
 	}
 	for _, resource := range resources {
+		limit := int64(1 << 20)
+		if resource.path == "/api/v1/topology" { limit = maxFeatherProxyTopologySize }
 		resourceCtx, resourceCancel := context.WithTimeout(ctx, 2*time.Second)
 		response, requestErr := client.Do(resourceCtx, http.MethodGet, resource.path, nil, nil)
 		if requestErr != nil {
@@ -355,10 +357,10 @@ func (h hostInspector) inspectFeatherProxy(ctx context.Context, snapshot *HostSn
 			snapshot.Warnings = append(snapshot.Warnings, "FeatherProxy "+strings.TrimPrefix(resource.path, "/api/v1/")+" inventory is unavailable")
 			continue
 		}
-		data, readErr := io.ReadAll(io.LimitReader(response.Body, 1<<20+1))
+		data, readErr := io.ReadAll(io.LimitReader(response.Body, limit+1))
 		closeErr := response.Body.Close()
 		resourceCancel()
-		if readErr != nil || closeErr != nil || len(data) > 1<<20 || response.StatusCode < 200 || response.StatusCode > 299 || !json.Valid(data) {
+		if readErr != nil || closeErr != nil || int64(len(data)) > limit || response.StatusCode < 200 || response.StatusCode > 299 || !json.Valid(data) {
 			snapshot.Warnings = append(snapshot.Warnings, "FeatherProxy "+strings.TrimPrefix(resource.path, "/api/v1/")+" inventory could not be decoded")
 			continue
 		}
