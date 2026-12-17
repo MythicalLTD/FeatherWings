@@ -92,6 +92,8 @@ func (s *FileContractStore) Save(ctx context.Context,contract Contract)error{
 }
 
 func cloneContract(contract Contract)Contract{
-	cloned:=Contract{Reservations:append([]Reservation(nil),contract.Reservations...),Endpoints:append([]Endpoint(nil),contract.Endpoints...),FeatherProxyTopology:append([]byte(nil),contract.FeatherProxyTopology...),allowedRemovals:append([]string(nil),contract.allowedRemovals...),validatedTopology:contract.validatedTopology}
+	reservations := append([]Reservation(nil), contract.Reservations...)
+	for i := range reservations { reservations[i].ResolvedAddresses = append([]string(nil), reservations[i].ResolvedAddresses...) }
+	cloned:=Contract{Reservations:reservations,Endpoints:append([]Endpoint(nil),contract.Endpoints...),FeatherProxyTopology:append([]byte(nil),contract.FeatherProxyTopology...),allowedRemovals:append([]string(nil),contract.allowedRemovals...),validatedTopology:contract.validatedTopology}
 	return cloned
 }
