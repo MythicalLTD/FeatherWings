@@ -184,8 +184,10 @@ func (m *Manager) Status(ctx context.Context)(Status,error){
 	status.Warnings = append(status.Warnings, host.Warnings...)
 	m.mu.RLock()
 	baselineUnavailable := m.proxyBaselineUnavailable
+	persistencePending := m.persistencePending
 	m.mu.RUnlock()
 	if baselineUnavailable { status.Warnings = append(status.Warnings, "FeatherProxy listener baseline is unavailable; new allocation admission is deferred until a live topology can be loaded") }
+	if persistencePending { status.Warnings = append(status.Warnings, "network contract persistence is pending; the last confirmed baseline will be retried before the next topology mutation") }
 	if len(host.Interfaces)==0{status.Warnings=append(status.Warnings,"no network interfaces were discovered")}
 	status.AllocationConflicts=m.CheckAllocationConflicts()
 	if len(status.AllocationConflicts)>0{status.Warnings=append(status.Warnings,fmt.Sprintf("%d server allocation(s) conflict with protected infrastructure ports",len(status.AllocationConflicts)))}
