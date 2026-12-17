@@ -1,9 +1,9 @@
 package networkmanager
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"context"
 	"fmt"
 	"net"
 	"net/netip"
