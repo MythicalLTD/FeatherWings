@@ -148,7 +148,7 @@ func (c *Coordinator) execute(ctx context.Context, transaction PreparedTransacti
 		if err != nil { if len(token) > 0 { result.AppliedDrivers = append(result.AppliedDrivers, driver.Name()) }; return result, rollback(fmt.Errorf("apply %s: %w", driver.Name(), err)) }
 		result.AppliedDrivers = append(result.AppliedDrivers, driver.Name())
 	}
-	for _, driver := range c.drivers {
+	for i, driver := range c.drivers {
 		if err := ctx.Err(); err != nil { return result, rollback(err) }
 		var healthErr error
 		if planAware, ok := driver.(interface { HealthCheckPlan(context.Context, Contract, DriverPlan) error }); ok {
