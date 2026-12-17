@@ -1,6 +1,8 @@
 package networkmanager
 
 import (
+	"encoding/binary"
+	"sort"
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
@@ -150,13 +152,23 @@ func decodeFeatherProxyTopology(raw []byte) (featherProxyTopology, error) {
 			if err != nil || !slice.Addr().Is4() || !prefix.Contains(slice.Masked().Addr()) || slice.Bits() < prefix.Bits() || slice.Bits() > 29 || slice.Bits()-prefix.Bits() > 16 || slice != slice.Masked() { return featherProxyTopology{}, fmt.Errorf("network %q has invalid slice for node %q", network.ID, nodeID) }
 			slices[nodeID] = slice
 		}
-		for i, left := range network.Slices {
-			leftPrefix, _ := netip.ParsePrefix(left)
-			for otherNode, right := range network.Slices {
-				if otherNode <= i { continue }
-				rightPrefix, _ := netip.ParsePrefix(right)
-				if leftPrefix.Contains(rightPrefix.Addr()) || rightPrefix.Contains(leftPrefix.Addr()) { return featherProxyTopology{}, fmt.Errorf("network %q has overlapping node slices", network.ID) }
-			}
+		type sliceRange struct { start, end uint32 }
+		ranges := make([]sliceRange, 0, len(slices))
+		for _, slice := range slices {
+			address := slice.Addr().As4()
+			start := binary.BigEndian.Uint32(address[:])
+			mask := ^uint32(0)
+			if bits := slice.Bits(); bits > 0 { mask <<= 32 - bits } else { mask = 0 }
+			ranges = append(ranges, sliceRange{start: start, end: start | ^mask})
+		}
+		sort.Slice(ranges, func(i, j int) bool {
+			if ranges[i].start != ranges[j].start { return ranges[i].start < ranges[j].start }
+			return ranges[i].end < ranges[j].end
+		})
+		var maxEnd uint32
+		for i, current := range ranges {
+			if i > 0 && current.start <= maxEnd { return featherProxyTopology{}, fmt.Errorf("network %q has overlapping node slices", network.ID) }
+			if i == 0 || current.end > maxEnd { maxEnd = current.end }
 		}
 		members := make(map[string]struct{}, len(network.Members))
 		memberIPs := make(map[string]string, len(network.Members))
