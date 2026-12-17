@@ -350,6 +350,11 @@ func (m *Manager) ApplyFeatherProxyTopology(ctx context.Context, topology []byte
 	var approvals []string
 	if len(approvedRemovals) > 0 { approvals = approvedRemovals[0] }
 	result, err := m.ApplyContract(ctx, nil, desired, approvals)
+	if err == nil {
+		if committed, decodeErr := decodeFeatherProxyTopology(desired.FeatherProxyTopology); decodeErr == nil {
+			result.Revision = committed.Revision
+		}
+	}
 	var agentErr *FeatherProxyAgentError
 	var staleErr *FeatherProxyTopologyStaleError
 	if err != nil && (len(result.AppliedDrivers) > 0 || errors.As(err, &agentErr)) { return result, &FeatherProxyTopologyApplyError{Err: err} }
