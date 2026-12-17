@@ -89,6 +89,12 @@ func AddQuota(serverID int, serverUUID string) (err error) {
 	return errors.New("failed to set a quota")
 }
 
+// HasQuotaProject reports whether the UUID is already registered in the quota project database.
+func HasQuotaProject(serverUUID string) bool {
+	_, err := getProject(serverUUID)
+	return err == nil
+}
+
 // EnsureQuota makes sure the server is a quota project and that its data
 // directory carries the project, which is lost when the directory is removed
 // and made again.
