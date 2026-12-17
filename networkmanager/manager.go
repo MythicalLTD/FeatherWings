@@ -118,6 +118,9 @@ func New(options Options) (*Manager, error) {
 	var liveTopology []byte
 	host, inspectErr := inspector.Inspect(context.Background())
 	proxyBaselineUnavailable := inspectErr != nil && hasFeatherProxyDriver(options.Drivers)
+	if len(current.FeatherProxyTopology) > 0 && (inspectErr != nil || host.FeatherProxy == nil || !host.FeatherProxy.Enabled || !host.FeatherProxy.Available) {
+		proxyBaselineUnavailable = true
+	}
 	if inspectErr == nil && host.FeatherProxy != nil {
 		localNodeID = strings.TrimSpace(host.FeatherProxy.NodeID)
 		liveTopology = append([]byte(nil), host.FeatherProxy.Topology...)
