@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/mythicalltd/featherwings/internal/featherproxy"
@@ -41,6 +42,11 @@ func (d *featherProxyTopologyDriver) getClient() (FeatherProxyTopologyClient,err
 	return featherproxy.Current()
 }
 
+func (d *featherProxyTopologyDriver) clientForPlan(plan DriverPlan) (FeatherProxyTopologyClient, error) {
+	if plan.featherProxyClient != nil { return plan.featherProxyClient, nil }
+	return d.getClient()
+}
+
 func (d *featherProxyTopologyDriver) Plan(ctx context.Context, previous, desired Contract) (DriverPlan,error) {
 	plan:=DriverPlan{Driver:d.Name(),Changes:[]Change{},Warnings:[]string{}}
 	if len(desired.FeatherProxyTopology)==0 {
@@ -53,7 +59,12 @@ func (d *featherProxyTopologyDriver) Plan(ctx context.Context, previous, desired
 	// Reserve two revision values: one for a rollback and one for the next update.
 	if desiredTopology.Revision > ^uint64(0)-2 { return DriverPlan{},fmt.Errorf("desired FeatherProxy topology revision must leave two revisions of headroom for rollback and a subsequent update") }
 	client,err:=d.getClient();if err!=nil{return DriverPlan{},&FeatherProxyAgentError{Err:err}}
+	plan.featherProxyClient = client
 	system,err:=client.System(ctx);if err!=nil{return DriverPlan{},&FeatherProxyAgentError{Err:err}}
+	plan.featherProxyNodeID = strings.TrimSpace(system.NodeID)
+	if plan.featherProxyNodeID != "" {
+		if _, exists := desiredTopology.peersByID[plan.featherProxyNodeID]; !exists { return DriverPlan{}, fmt.Errorf("FeatherProxy agent node %q is not present in the desired topology", plan.featherProxyNodeID) }
+	}
 	if !system.Capabilities["private_networks"]{return DriverPlan{},fmt.Errorf("FeatherProxy agent does not advertise private_networks capability")}
 	currentRaw,err:=readFeatherProxyTopology(ctx,client);if err!=nil{return DriverPlan{},&FeatherProxyAgentError{Err:err}}
 	currentTopology,err:=decodeFeatherProxyTopology(currentRaw);if err!=nil{return DriverPlan{},fmt.Errorf("current FeatherProxy topology is invalid: %w",err)}
@@ -89,7 +100,7 @@ func (d *featherProxyTopologyDriver) Plan(ctx context.Context, previous, desired
 
 func (d *featherProxyTopologyDriver) Preflight(ctx context.Context, plan DriverPlan) error {
 	prepared,err:=decodeFeatherProxyDriverPlan(plan);if err!=nil{return err};if prepared.Noop{return nil}
-	client,err:=d.getClient();if err!=nil{return &FeatherProxyAgentError{Err:err}}
+	client,err:=d.clientForPlan(plan);if err!=nil{return &FeatherProxyAgentError{Err:err}}
 	system,err:=client.System(ctx);if err!=nil{return &FeatherProxyAgentError{Err:err}}
 	if !system.Capabilities["private_networks"]{return fmt.Errorf("FeatherProxy private networks are not available")}
 	if system.Revision!=prepared.BeforeRevision{return fmt.Errorf("FeatherProxy topology changed after planning (expected revision %d, got %d)",prepared.BeforeRevision,system.Revision)}
@@ -100,15 +111,23 @@ func (d *featherProxyTopologyDriver) Preflight(ctx context.Context, plan DriverP
 
 func (d *featherProxyTopologyDriver) Apply(ctx context.Context, plan DriverPlan) (RollbackToken,error) {
 	prepared,err:=decodeFeatherProxyDriverPlan(plan);if err!=nil{return nil,err};if prepared.Noop{return nil,nil}
-	client,err:=d.getClient();if err!=nil{return nil,&FeatherProxyAgentError{Err:err}}
+	client,err:=d.clientForPlan(plan);if err!=nil{return nil,&FeatherProxyAgentError{Err:err}}
 	if err:=writeFeatherProxyTopologyValidated(ctx,client,prepared.After,plan.validatedTopology);err!=nil{return RollbackToken(prepared.Before),&FeatherProxyAgentError{Err:err}}
 	return RollbackToken(append([]byte(nil),prepared.Before...)),nil
 }
 
 func (d *featherProxyTopologyDriver) HealthCheck(ctx context.Context, desired Contract) error {
+	return d.healthCheck(ctx, desired, DriverPlan{})
+}
+
+func (d *featherProxyTopologyDriver) HealthCheckPlan(ctx context.Context, desired Contract, plan DriverPlan) error {
+	return d.healthCheck(ctx, desired, plan)
+}
+
+func (d *featherProxyTopologyDriver) healthCheck(ctx context.Context, desired Contract, plan DriverPlan) error {
 	if len(desired.FeatherProxyTopology)==0{return nil}
 	expected,err:=topologyForContract(desired);if err!=nil{return err}
-	client,err:=d.getClient();if err!=nil{return &FeatherProxyAgentError{Err:err}}
+	client,err:=d.clientForPlan(plan);if err!=nil{return &FeatherProxyAgentError{Err:err}}
 	system,err:=client.System(ctx);if err!=nil{return &FeatherProxyAgentError{Err:err}}
 	if system.Revision!=expected.Revision{return fmt.Errorf("FeatherProxy health check expected revision %d, got %d",expected.Revision,system.Revision)}
 	actualRaw,err:=readFeatherProxyTopology(ctx,client);if err!=nil{return &FeatherProxyAgentError{Err:err}}
@@ -122,7 +141,7 @@ func (d *featherProxyTopologyDriver) Rollback(ctx context.Context, plan DriverPl
 	prepared, err := decodeFeatherProxyDriverPlan(plan)
 	if err != nil { return err }
 	if prepared.Noop { return nil }
-	client, err := d.getClient()
+	client, err := d.clientForPlan(plan)
 	if err != nil { return fmt.Errorf("FeatherProxy agent unavailable during rollback: %w", err) }
 	currentRaw, err := readFeatherProxyTopology(ctx, client)
 	if err != nil { return err }
@@ -160,7 +179,7 @@ func (d *featherProxyTopologyDriver) RecoverContract(ctx context.Context, previo
 	prepared, err := decodeFeatherProxyDriverPlan(*driverPlan)
 	if err != nil { return previous, err }
 	if prepared.Noop { return previous, nil }
-	client, err := d.getClient()
+	client, err := d.clientForPlan(*driverPlan)
 	if err != nil { return previous, fmt.Errorf("FeatherProxy agent unavailable after rollback: %w", err) }
 	currentRaw, err := readFeatherProxyTopology(ctx, client)
 	if err != nil { return previous, err }
