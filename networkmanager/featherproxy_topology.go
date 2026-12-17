@@ -2,7 +2,6 @@ package networkmanager
 
 import (
 	"encoding/binary"
-	"sort"
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
