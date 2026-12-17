@@ -3,8 +3,11 @@ package networkmanager
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"context"
 	"fmt"
+	"net"
 	"net/netip"
+	"sort"
 	"strings"
 )
 
@@ -21,7 +24,7 @@ func ValidateContract(contract Contract) error {
 		}
 		reservationNames[name] = struct{}{}
 		for _, existing := range contract.Reservations[:i] {
-			if portsOverlap(existing.Address, existing.Port, existing.Protocol, reservation.Address, reservation.Port, reservation.Protocol) && !sameBuiltInListenerFamily(existing, reservation) {
+			if reservationsOverlap(existing, reservation) && !sameBuiltInListenerFamily(existing, reservation) {
 				return fmt.Errorf("protected ports %q and %q overlap", existing.Name, reservation.Name)
 			}
 		}
@@ -37,7 +40,7 @@ func ValidateContract(contract Contract) error {
 		}
 		endpointIDs[endpoint.ID] = struct{}{}
 		for _, reservation := range contract.Reservations {
-			if portsOverlap(reservation.Address, reservation.Port, reservation.Protocol, endpoint.Public.Address, endpoint.Public.Port, endpoint.Public.Protocol) {
+			if reservationOverlaps(reservation, endpoint.Public.Address, endpoint.Public.Port, endpoint.Public.Protocol) {
 				return fmt.Errorf("endpoint %q conflicts with protected port %q", endpoint.ID, reservation.Name)
 			}
 		}
@@ -197,10 +200,62 @@ func validateProtocol(protocol Protocol) error {
 	return nil
 }
 
+func equalStrings(left, right []string) bool {
+	if len(left) != len(right) { return false }
+	for i := range left { if left[i] != right[i] { return false } }
+	return true
+}
+
+func reservationOverlaps(reservation Reservation, address string, port int, protocol Protocol) bool {
+	if portsOverlap(reservation.Address, reservation.Port, reservation.Protocol, address, port, protocol) { return true }
+	for _, resolved := range reservation.ResolvedAddresses {
+		if portsOverlap(resolved, reservation.Port, reservation.Protocol, address, port, protocol) { return true }
+	}
+	return false
+}
+
+func reservationsOverlap(left, right Reservation) bool {
+	if reservationOverlaps(left, right.Address, right.Port, right.Protocol) { return true }
+	for _, resolved := range right.ResolvedAddresses {
+		if reservationOverlaps(left, resolved, right.Port, right.Protocol) { return true }
+	}
+	return false
+}
+
+func reservationHasExactAddress(reservation Reservation, address string) bool {
+	if normalizeAddress(reservation.Address) == normalizeAddress(address) { return true }
+	for _, resolved := range reservation.ResolvedAddresses { if normalizeAddress(resolved) == normalizeAddress(address) { return true } }
+	return false
+}
+
+// resolveReservationAddresses keeps the configured hostname in Address while
+// recording every concrete address used by allocation conflict checks.
+func resolveReservationAddresses(ctx context.Context, reservations []Reservation) ([]Reservation, error) {
+	resolved := append([]Reservation(nil), reservations...)
+	for i := range resolved {
+		host := strings.TrimSpace(resolved[i].Address)
+		if _, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil || isWildcard(host) { continue }
+		answers, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err != nil { return nil, fmt.Errorf("resolve protected listener %q address %q: %w", resolved[i].Name, host, err) }
+		addresses := make([]string, 0, len(answers))
+		seen := make(map[string]struct{}, len(answers))
+		for _, answer := range answers {
+			address := normalizeAddress(answer.String())
+			if _, exists := seen[address]; exists { continue }
+			seen[address] = struct{}{}
+			addresses = append(addresses, address)
+		}
+		if len(addresses) == 0 { return nil, fmt.Errorf("protected listener %q hostname %q resolved to no addresses", resolved[i].Name, host) }
+		sort.Strings(addresses)
+		resolved[i].ResolvedAddresses = addresses
+	}
+	return resolved, nil
+}
+
 func sameReservation(left, right Reservation) bool {
 	return strings.TrimSpace(left.Name) == strings.TrimSpace(right.Name) &&
 		normalizeAddress(left.Address) == normalizeAddress(right.Address) &&
-		left.Port == right.Port && left.Protocol == right.Protocol
+		left.Port == right.Port && left.Protocol == right.Protocol && equalStrings(left.ResolvedAddresses, right.ResolvedAddresses)
 }
 
 func sameIdentity(left, right EndpointIdentity) bool {
