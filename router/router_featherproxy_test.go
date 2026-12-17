@@ -80,10 +80,16 @@ func featherProxyTopology(revision uint64, publicKey string) []byte {
 	return []byte(`{"revision":` + strconv.FormatUint(revision, 10) + `,"mesh":{"subnet":"100.96.0.0/16"},"peers":[{"id":"node-a","public_key":"` + publicKey + `","mesh_ip":"100.96.0.1"}],"networks":[],"proxies":[]}`)
 }
 
+type featherProxyRouterTestInspector struct{}
+
+func (featherProxyRouterTestInspector) Inspect(context.Context) (networkmanager.HostSnapshot, error) {
+	return networkmanager.HostSnapshot{}, nil
+}
+
 func installFeatherProxyTestManager(t *testing.T, client *fakeFeatherProxyClient) {
 	t.Helper()
 	previous := networkmanager.Default()
-	manager, err := networkmanager.New(networkmanager.Options{Drivers: []networkmanager.Driver{networkmanager.NewFeatherProxyTopologyDriver(client)}})
+	manager, err := networkmanager.New(networkmanager.Options{Inspector: featherProxyRouterTestInspector{}, Drivers: []networkmanager.Driver{networkmanager.NewFeatherProxyTopologyDriver(client)}})
 	if err != nil { t.Fatal(err) }
 	networkmanager.SetDefault(manager)
 	t.Cleanup(func() { networkmanager.SetDefault(previous) })
@@ -140,7 +146,7 @@ func TestProxyFeatherProxyTopologyReturns409OnlyForOlderRevision(t *testing.T) {
 	previous := networkmanager.Default(); defer networkmanager.SetDefault(previous)
 	initial := featherProxyTopology(2, "public-key-a")
 	agent := &fakeFeatherProxyClient{topology: initial}
-	manager, err := networkmanager.New(networkmanager.Options{Drivers: []networkmanager.Driver{networkmanager.NewFeatherProxyTopologyDriver(agent)}}); if err != nil { t.Fatal(err) }
+	manager, err := networkmanager.New(networkmanager.Options{Inspector: featherProxyRouterTestInspector{}, Drivers: []networkmanager.Driver{networkmanager.NewFeatherProxyTopologyDriver(agent)}}); if err != nil { t.Fatal(err) }
 	networkmanager.SetDefault(manager)
 	r := featherProxyTestRouter(t, config.FeatherProxyConfiguration{Enabled:true, Url:"http://127.0.0.1:1", Token:"token"})
 	w := httptest.NewRecorder(); r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/featherproxy/topology", strings.NewReader(string(featherProxyTopology(1, "public-key-a")))))
@@ -151,7 +157,7 @@ func TestProxyFeatherProxyTopologyRequiresRebaseForStaleDifferentContents(t *tes
 	previous := networkmanager.Default()
 	defer networkmanager.SetDefault(previous)
 	agent := &fakeFeatherProxyClient{topology: featherProxyTopology(2, "public-key-a")}
-	manager, err := networkmanager.New(networkmanager.Options{Drivers: []networkmanager.Driver{networkmanager.NewFeatherProxyTopologyDriver(agent)}})
+	manager, err := networkmanager.New(networkmanager.Options{Inspector: featherProxyRouterTestInspector{}, Drivers: []networkmanager.Driver{networkmanager.NewFeatherProxyTopologyDriver(agent)}})
 	if err != nil { t.Fatal(err) }
 	networkmanager.SetDefault(manager)
 	r := featherProxyTestRouter(t, config.FeatherProxyConfiguration{Enabled: true, Url: "http://127.0.0.1:1", Token: "token"})
