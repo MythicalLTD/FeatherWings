@@ -1,6 +1,7 @@
 package networkmanager
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -54,6 +55,11 @@ func (s *FileContractStore) Load(ctx context.Context) (Contract,error) {
 	if err:=decoder.Decode(&document);err!=nil{return Contract{},fmt.Errorf("decode network contract: %w",err)}
 	var trailing interface{}
 	if err:=decoder.Decode(&trailing);err!=io.EOF{return Contract{},fmt.Errorf("network contract contains trailing data")}
+	if len(document.Contract.FeatherProxyTopology) > 0 {
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, document.Contract.FeatherProxyTopology); err != nil { return Contract{}, fmt.Errorf("compact stored FeatherProxy topology: %w", err) }
+		document.Contract.FeatherProxyTopology = compact.Bytes()
+	}
 	if document.Version!=contractSchemaVersion{return Contract{},fmt.Errorf("unsupported network contract schema version %d",document.Version)}
 	if err:=ValidateContract(document.Contract);err!=nil{return Contract{},fmt.Errorf("stored network contract is invalid: %w",err)}
 	return cloneContract(document.Contract),nil
@@ -64,7 +70,7 @@ func (s *FileContractStore) Save(ctx context.Context,contract Contract)error{
 	if err:=ctx.Err();err!=nil{return err}
 	if err:=ValidateContract(contract);err!=nil{return err}
 	document:=contractDocument{Version:contractSchemaVersion,Contract:cloneContract(contract)}
-	data,err:=json.MarshalIndent(document,"","  ");if err!=nil{return fmt.Errorf("encode network contract: %w",err)}
+	data,err:=json.Marshal(document);if err!=nil{return fmt.Errorf("encode network contract: %w",err)}
 	if len(data)>maxContractFileSize{return fmt.Errorf("network contract exceeds %d bytes",maxContractFileSize)}
 	s.mu.Lock();defer s.mu.Unlock()
 	directory:=filepath.Dir(s.path)
