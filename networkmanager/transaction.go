@@ -59,6 +59,7 @@ type TransactionResult struct {
 	RolledBackDrivers []string `json:"rolled_back_drivers"`
 	RollbackErrors []string `json:"rollback_errors,omitempty"`
 	Committed bool `json:"committed"`
+	Revision uint64 `json:"revision,omitempty"`
 }
 
 type Coordinator struct { drivers []Driver }
