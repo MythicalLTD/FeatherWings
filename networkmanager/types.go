@@ -21,7 +21,7 @@ type Reservation struct {
 	Port int `json:"port"`
 	Protocol Protocol `json:"protocol"`
 	Owner string `json:"owner,omitempty"`
-	ResolvedAddresses []string `json:"resolved_addresses,omitempty"`
+	ResolvedAddresses []string `json:"-"`
 }
 
 // EndpointIdentity is the public connection identity and must remain stable.
