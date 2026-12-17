@@ -25,6 +25,8 @@ type DriverPlan struct {
 	Warnings []string `json:"warnings,omitempty"`
 	Opaque json.RawMessage `json:"opaque,omitempty"`
 	validatedTopology *featherProxyTopology
+	featherProxyClient FeatherProxyTopologyClient
+	featherProxyNodeID string
 }
 
 type RollbackToken []byte
@@ -148,7 +150,13 @@ func (c *Coordinator) execute(ctx context.Context, transaction PreparedTransacti
 	}
 	for _, driver := range c.drivers {
 		if err := ctx.Err(); err != nil { return result, rollback(err) }
-		if err := driver.HealthCheck(ctx, transaction.Desired); err != nil { return result, rollback(fmt.Errorf("health check %s: %w", driver.Name(), err)) }
+		var healthErr error
+		if planAware, ok := driver.(interface { HealthCheckPlan(context.Context, Contract, DriverPlan) error }); ok {
+			healthErr = planAware.HealthCheckPlan(ctx, transaction.Desired, transaction.DriverPlans[i])
+		} else {
+			healthErr = driver.HealthCheck(ctx, transaction.Desired)
+		}
+		if healthErr != nil { return result, rollback(fmt.Errorf("health check %s: %w", driver.Name(), healthErr)) }
 	}
 	if commit != nil {
 		if err := ctx.Err(); err != nil { return result, rollback(err) }
