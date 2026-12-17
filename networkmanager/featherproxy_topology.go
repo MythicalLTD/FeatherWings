@@ -346,7 +346,7 @@ func EffectiveReservations(contract Contract, localNodeID ...string) ([]Reservat
 	reservations := append([]Reservation(nil), contract.Reservations...)
 	for _, endpoint := range contract.Endpoints {
 		name := "endpoint:" + endpoint.ID
-		for _, existing := range reservations { if existing.Name == name { return nil, fmt.Errorf("public endpoint name %q is already reserved", name) }; if portsOverlap(existing.Address, existing.Port, existing.Protocol, endpoint.Public.Address, endpoint.Public.Port, endpoint.Public.Protocol) { return nil, fmt.Errorf("public endpoint %q conflicts with protected port %q", endpoint.ID, existing.Name) } }
+		for _, existing := range reservations { if existing.Name == name { return nil, fmt.Errorf("public endpoint name %q is already reserved", name) }; if reservationOverlaps(existing, endpoint.Public.Address, endpoint.Public.Port, endpoint.Public.Protocol) { return nil, fmt.Errorf("public endpoint %q conflicts with protected port %q", endpoint.ID, existing.Name) } }
 		reservations = append(reservations, Reservation{Name:name, Address:endpoint.Public.Address, Port:endpoint.Public.Port, Protocol:endpoint.Public.Protocol, Owner:"network-manager"})
 	}
 	proxies, err := featherProxyReservationsForContract(contract, localNodeID...)
@@ -361,7 +361,7 @@ func EffectiveReservations(contract Contract, localNodeID ...string) ([]Reservat
 	for _, proxy := range proxies {
 		for _, existing := range reservations[:explicitReservationCount] {
 			if existing.Name == proxy.Name { return nil, fmt.Errorf("FeatherProxy listener name %q is already reserved", proxy.Name) }
-			if portsOverlap(existing.Address, existing.Port, existing.Protocol, proxy.Address, proxy.Port, proxy.Protocol) {
+			if reservationOverlaps(existing, proxy.Address, proxy.Port, proxy.Protocol) {
 				return nil, fmt.Errorf("FeatherProxy listener %q conflicts with protected port %q", proxy.Name, existing.Name)
 			}
 		}
