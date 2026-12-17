@@ -236,6 +236,12 @@ func (m *Manager) ApplyContract(ctx context.Context,coordinator *Coordinator,des
 		}
 	}
 	transaction,err:=coordinator.Prepare(ctx,previous,desired,allowedRemovals);if err!=nil{return TransactionResult{},err}
+	for _, plan := range transaction.DriverPlans {
+		if plan.featherProxyNodeID == "" { continue }
+		if localNodeID != "" && localNodeID != plan.featherProxyNodeID { return TransactionResult{}, fmt.Errorf("FeatherProxy inspector node ID %q does not match agent node ID %q", localNodeID, plan.featherProxyNodeID) }
+		localNodeID = plan.featherProxyNodeID
+		identityConfirmed = true
+	}
 	effective,err:=EffectiveReservations(desired, localNodeID);if err!=nil{return TransactionResult{},err}
 	effective,err=resolveReservationAddresses(ctx,effective);if err!=nil{return TransactionResult{},fmt.Errorf("resolve effective protected listeners: %w",err)}
 	if err:=ValidateContract(Contract{Reservations:effective});err!=nil{return TransactionResult{},fmt.Errorf("resolved protected listeners conflict: %w",err)}
