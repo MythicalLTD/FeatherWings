@@ -252,6 +252,7 @@ func (m *Manager) CheckAllocationConflicts()[]PortConflict{
 
 // ApplyContract requires transactional drivers; contract persistence happens only after every driver passes health checks.
 func (m *Manager) ApplyContract(ctx context.Context, coordinator *Coordinator, desired Contract, allowedRemovals []string) (TransactionResult, error) {
+	if ctx == nil { ctx = context.Background() }
 	if m == nil { return TransactionResult{}, fmt.Errorf("network manager is not initialized") }
 	unlockAllocations, err := LockAllocationMutationContext(ctx)
 	if err != nil { return TransactionResult{}, err }
@@ -435,6 +436,7 @@ func (m *Manager) applyContractLocked(ctx context.Context, coordinator *Coordina
 
 // ApplyFeatherProxyTopology applies the topology document produced by the Panel through the configured transactional driver.
 func (m *Manager) ApplyFeatherProxyTopology(ctx context.Context, topology []byte, approvedRemovals ...[]string) (TransactionResult, error) {
+	if ctx == nil { ctx = context.Background() }
 	if m == nil { return TransactionResult{}, fmt.Errorf("network manager is not initialized") }
 	unlockAllocations, lockErr := LockAllocationMutationContext(ctx)
 	if lockErr != nil { return TransactionResult{}, lockErr }
