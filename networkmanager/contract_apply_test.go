@@ -20,7 +20,7 @@ func TestApplyContractPersistsOnlyAfterHealthChecks(t *testing.T){
 	reserved:=Reservation{Name:"wings-api",Address:"0.0.0.0",Port:8080,Protocol:ProtocolTCP}
 	manager,err:=New(Options{Inspector: fakeInspector{}, ProtectedPorts:[]Reservation{reserved},Store:store});if err!=nil{t.Fatal(err)}
 	driver:=&contractTestDriver{name:"test"};coordinator,err:=NewCoordinator(driver);if err!=nil{t.Fatal(err)}
-	desired:=Contract{Reservations:[]Reservation{reserved},Endpoints:[]Endpoint{{ID:"game",Public:EndpointIdentity{Address:"play.example.net",Port:25565,Protocol:ProtocolTCP},TargetAddress:"172.18.0.2",TargetPort:25565}}}
+	desired:=Contract{Reservations:[]Reservation{reserved},Endpoints:[]Endpoint{{ID:"game",Public:EndpointIdentity{Address:"203.0.113.10",Port:25565,Protocol:ProtocolTCP},TargetAddress:"172.18.0.2",TargetPort:25565}}}
 	result,err:=manager.ApplyContract(context.Background(),coordinator,desired,nil);if err!=nil{t.Fatal(err)}
 	if !result.Committed{t.Fatal("expected transaction to commit")}
 	loaded,err:=store.Load(context.Background());if err!=nil{t.Fatal(err)}
@@ -33,7 +33,7 @@ func TestApplyContractRollsBackOnHealthFailureAndPreservesStoredContract(t *test
 	manager,err:=New(Options{Inspector: fakeInspector{}, ProtectedPorts:[]Reservation{reserved},Store:store});if err!=nil{t.Fatal(err)}
 	before:=manager.CurrentContract()
 	driver:=&contractTestDriver{name:"test",failHealth:true};coordinator,err:=NewCoordinator(driver);if err!=nil{t.Fatal(err)}
-	desired:=Contract{Reservations:[]Reservation{reserved},Endpoints:[]Endpoint{{ID:"game",Public:EndpointIdentity{Address:"play.example.net",Port:25565,Protocol:ProtocolTCP},TargetAddress:"172.18.0.2",TargetPort:25565}}}
+	desired:=Contract{Reservations:[]Reservation{reserved},Endpoints:[]Endpoint{{ID:"game",Public:EndpointIdentity{Address:"203.0.113.10",Port:25565,Protocol:ProtocolTCP},TargetAddress:"172.18.0.2",TargetPort:25565}}}
 	result,err:=manager.ApplyContract(context.Background(),coordinator,desired,nil);if err==nil{t.Fatal("expected health failure")}
 	if result.Committed||driver.rollbacks!=1{t.Fatalf("expected rollback after failed health check: result=%+v rollbacks=%d",result,driver.rollbacks)}
 	loaded,err:=store.Load(context.Background());if err!=nil{t.Fatal(err)}
