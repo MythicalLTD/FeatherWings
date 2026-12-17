@@ -50,7 +50,8 @@ func (d *featherProxyTopologyDriver) Plan(ctx context.Context, previous, desired
 	desiredTopology,err:=topologyForContract(desired);if err!=nil{return DriverPlan{},err}
 	plan.validatedTopology = &desiredTopology
 	if desiredTopology.Revision==0{return DriverPlan{},fmt.Errorf("desired FeatherProxy topology revision must be greater than zero")}
-	if desiredTopology.Revision==^uint64(0){return DriverPlan{},fmt.Errorf("desired FeatherProxy topology revision leaves no safe rollback revision")}
+	// Reserve two revision values: one for a rollback and one for the next update.
+	if desiredTopology.Revision > ^uint64(0)-2 { return DriverPlan{},fmt.Errorf("desired FeatherProxy topology revision must leave two revisions of headroom for rollback and a subsequent update") }
 	client,err:=d.getClient();if err!=nil{return DriverPlan{},&FeatherProxyAgentError{Err:err}}
 	system,err:=client.System(ctx);if err!=nil{return DriverPlan{},&FeatherProxyAgentError{Err:err}}
 	if !system.Capabilities["private_networks"]{return DriverPlan{},fmt.Errorf("FeatherProxy agent does not advertise private_networks capability")}
@@ -132,6 +133,7 @@ func (d *featherProxyTopologyDriver) Rollback(ctx context.Context, plan DriverPl
 	desired, err := decodeFeatherProxyTopology(prepared.After)
 	if err != nil { return fmt.Errorf("decode desired FeatherProxy topology for rollback: %w", err) }
 	if sameFeatherProxyTopologyContent(current, previous) && current.Revision == prepared.BeforeRevision { return nil }
+	if current.Revision != prepared.AfterRevision { return fmt.Errorf("FeatherProxy topology revision changed after apply (expected %d, got %d); refusing to overwrite a later write", prepared.AfterRevision, current.Revision) }
 	if !sameFeatherProxyTopologyContent(current, desired) { return fmt.Errorf("FeatherProxy topology changed unexpectedly during transaction; refusing to overwrite unknown state") }
 	if current.Revision == ^uint64(0) { return fmt.Errorf("FeatherProxy topology revision cannot be incremented for rollback") }
 	// The agent treats revisions as monotonic. Restore previous content using the live revision + 1.
