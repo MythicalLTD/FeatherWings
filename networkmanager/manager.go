@@ -551,8 +551,12 @@ func (m *Manager) Monitor(ctx context.Context, interval time.Duration, onChange 
 		status.Contract = cloneContract(m.contract)
 		baselineUnavailable := m.proxyBaselineUnavailable
 		m.mu.RUnlock()
+		baselineWarning := "FeatherProxy listener baseline is unavailable; new allocation admission is deferred until a live topology can be loaded"
+		filteredWarnings := status.Warnings[:0]
+		for _, warning := range status.Warnings { if warning != baselineWarning { filteredWarnings = append(filteredWarnings, warning) } }
+		status.Warnings = filteredWarnings
 		status.AllocationConflicts = m.CheckAllocationConflicts()
-		if baselineUnavailable { status.Warnings = append(status.Warnings, "FeatherProxy listener baseline is unavailable; new allocation admission is deferred until a live topology can be loaded") }
+		if baselineUnavailable { status.Warnings = append(status.Warnings, baselineWarning) }
 		status.Host.CapturedAt = time.Time{}
 		if status.AllocationFirewall != nil { status.AllocationFirewall.LastReconcileAt = nil; status.AllocationFirewall.LastChangeAt = nil }
 		encoded, marshalErr := json.Marshal(status)
