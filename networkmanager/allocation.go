@@ -98,7 +98,7 @@ func FindListenerConflicts(reservations []Reservation, listeners []Listener, exi
 			if !portsOverlap(reservation.Address, reservation.Port, reservation.Protocol, listener.Address, listener.Port, listener.Protocol) { continue }
 			managed := false
 			for _, existing := range existingProxyReservations {
-				if portsOverlap(existing.Address, existing.Port, existing.Protocol, listener.Address, listener.Port, listener.Protocol) { managed = true; break }
+				if normalizeAddress(existing.Address) == normalizeAddress(listener.Address) && existing.Port == listener.Port && existing.Protocol == listener.Protocol { managed = true; break }
 			}
 			if managed { continue }
 			conflicts = append(conflicts, ListenerConflict{Reservation:reservation.Name, Address:listener.Address, Port:listener.Port, Protocol:listener.Protocol, State:listener.State})

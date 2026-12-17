@@ -314,6 +314,14 @@ func (s *Server) Sync() error {
 					s.Config().SetSuspended(true)
 					s.Websockets().CancelAll()
 					s.Sftp().CancelAll()
+					if s.Environment.State() != environment.ProcessOfflineState {
+						s.Log().Info("server suspended with running process state, terminating now")
+						go func(s *Server) {
+							if err := s.Environment.WaitForStop(s.Context(), time.Minute, true); err != nil {
+								s.Log().WithField("error", err).Warn("failed to terminate server environment after suspension")
+							}
+						}(s)
+					}
 				}
 				return &networkmanager.AllocationConflictError{Conflicts: conflicts}
 			}
