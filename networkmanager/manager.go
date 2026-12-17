@@ -56,6 +56,7 @@ func LockAllocationMutation() func() {
 }
 
 func waitForContextLock(ctx context.Context, tryLock func() bool) error {
+	if ctx == nil { ctx = context.Background() }
 	for {
 		if err := ctx.Err(); err != nil { return err }
 		if tryLock() { return nil }
@@ -528,7 +529,10 @@ func (m *Manager) Monitor(ctx context.Context, interval time.Duration, onChange 
 		}
 		refreshErr := m.refreshProxyProtection(inspectCtx, status.Host)
 		cancel()
-		if refreshErr != nil { status.Warnings = append(status.Warnings, "FeatherProxy listener protection refresh failed: "+refreshErr.Error()) }
+		if refreshErr != nil {
+			m.markProxyBaselineUnavailable()
+			status.Warnings = append(status.Warnings, "FeatherProxy listener protection refresh failed: "+refreshErr.Error())
+		}
 		m.mu.RLock()
 		status.ProtectedPorts = append([]Reservation(nil), m.protected...)
 		status.Contract = cloneContract(m.contract)
