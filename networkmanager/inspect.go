@@ -349,8 +349,9 @@ func (h hostInspector) inspectFeatherProxy(ctx context.Context, snapshot *HostSn
 	}
 	for _, resource := range resources {
 		limit := int64(1 << 20)
-		if resource.path == "/api/v1/topology" { limit = maxFeatherProxyTopologySize }
-		resourceCtx, resourceCancel := context.WithTimeout(ctx, 2*time.Second)
+		timeout := 2 * time.Second
+		if resource.path == "/api/v1/topology" { limit = maxFeatherProxyTopologySize; timeout = 5 * time.Second }
+		resourceCtx, resourceCancel := context.WithTimeout(ctx, timeout)
 		response, requestErr := client.Do(resourceCtx, http.MethodGet, resource.path, nil, nil)
 		if requestErr != nil {
 			resourceCancel()
