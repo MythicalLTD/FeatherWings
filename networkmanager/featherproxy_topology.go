@@ -1,10 +1,10 @@
 package networkmanager
 
 import (
-	"encoding/binary"
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net"
