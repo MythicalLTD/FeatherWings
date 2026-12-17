@@ -17,6 +17,19 @@ const (
 	maxContractFileSize = 12 << 20
 )
 
+// ContractStoreSaveError reports whether a failed save had already replaced the destination file.
+type ContractStoreSaveError struct {
+	Published bool
+	Err error
+}
+
+func (e *ContractStoreSaveError) Error() string {
+	if e == nil || e.Err == nil { return "network contract save failed" }
+	return e.Err.Error()
+}
+
+func (e *ContractStoreSaveError) Unwrap() error { if e == nil { return nil }; return e.Err }
+
 type ContractStore interface {
 	Load(context.Context) (Contract, error)
 	Save(context.Context, Contract) error
@@ -85,9 +98,9 @@ func (s *FileContractStore) Save(ctx context.Context,contract Contract)error{
 	if err:=temporary.Close();err!=nil{cleanup();return fmt.Errorf("close network contract: %w",err)}
 	if err:=ctx.Err();err!=nil{cleanup();return err}
 	if err:=os.Rename(temporaryPath,s.path);err!=nil{cleanup();return fmt.Errorf("replace network contract: %w",err)}
-	dir,err:=os.Open(directory);if err!=nil{return fmt.Errorf("open network contract directory: %w",err)}
+	dir,err:=os.Open(directory);if err!=nil{return &ContractStoreSaveError{Published:true,Err:fmt.Errorf("open network contract directory after replacement: %w",err)}}
 	defer dir.Close()
-	if err:=dir.Sync();err!=nil{return fmt.Errorf("sync network contract directory: %w",err)}
+	if err:=dir.Sync();err!=nil{return &ContractStoreSaveError{Published:true,Err:fmt.Errorf("sync network contract directory after replacement: %w",err)}}
 	return nil
 }
 
