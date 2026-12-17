@@ -88,6 +88,7 @@ type Manager struct {
 	localNodeID string
 	provisionalNodeID string
 	persistencePending bool
+	proxyBaselineUnavailable bool
 }
 
 func New(options Options) (*Manager, error) {
@@ -115,9 +116,13 @@ func New(options Options) (*Manager, error) {
 	provisionalNodeID := ""
 	var liveTopology []byte
 	host, inspectErr := inspector.Inspect(context.Background())
+	proxyBaselineUnavailable := inspectErr != nil && hasFeatherProxyDriver(options.Drivers)
 	if inspectErr == nil && host.FeatherProxy != nil {
 		localNodeID = strings.TrimSpace(host.FeatherProxy.NodeID)
 		liveTopology = append([]byte(nil), host.FeatherProxy.Topology...)
+		if host.FeatherProxy.Enabled && (!host.FeatherProxy.Available || (host.FeatherProxy.Revision > 0 && len(liveTopology) == 0)) {
+			proxyBaselineUnavailable = true
+		}
 	}
 	if localNodeID == "" {
 		for _, raw := range [][]byte{current.FeatherProxyTopology, liveTopology} {
@@ -145,7 +150,10 @@ func New(options Options) (*Manager, error) {
 	for _, raw := range [][]byte{current.FeatherProxyTopology, liveTopology} {
 		if len(raw) == 0 { continue }
 		proxyReservations, reservationErr := featherProxyReservationsForKnownNode(raw, reservationNodeID)
-		if reservationErr != nil { continue }
+		if reservationErr != nil {
+			proxyReservations, reservationErr = featherProxyReservationsForKnownNode(raw, "")
+			if reservationErr != nil { proxyBaselineUnavailable = true; continue }
+		}
 		for _, reservation := range proxyReservations {
 			key := fmt.Sprintf("%s|%s|%d|%s", reservation.Name, reservation.Address, reservation.Port, reservation.Protocol)
 			if _, exists := seenProxyReservations[key]; exists { continue }
@@ -156,7 +164,7 @@ func New(options Options) (*Manager, error) {
 	effective, err = resolveReservationAddresses(context.Background(), effective)
 	if err != nil { return nil, fmt.Errorf("resolve protected network listeners: %w", err) }
 	if err := ValidateContract(Contract{Reservations: effective}); err != nil { return nil, fmt.Errorf("resolved protected network listeners conflict: %w", err) }
-	return &Manager{inspector:inspector,protected:effective,allocationFirewall:options.AllocationFirewall,allocations:options.Allocations,store:options.Store,contract:cloneContract(current),coordinator:coordinator,localNodeID:localNodeID,provisionalNodeID:provisionalNodeID},nil
+	return &Manager{inspector:inspector,protected:effective,allocationFirewall:options.AllocationFirewall,allocations:options.Allocations,store:options.Store,contract:cloneContract(current),coordinator:coordinator,localNodeID:localNodeID,provisionalNodeID:provisionalNodeID,proxyBaselineUnavailable:proxyBaselineUnavailable},nil
 }
 
 func inspectFresh(inspector Inspector, ctx context.Context) (HostSnapshot, error) {
@@ -173,6 +181,10 @@ func (m *Manager) Status(ctx context.Context)(Status,error){
 	m.mu.RLock();contract:=cloneContract(m.contract);protected:=append([]Reservation(nil),m.protected...);m.mu.RUnlock()
 	status:=Status{Ready:true,DiscoveryReadOnly:true,ProtectedPorts:protected,Host:host,Contract:contract,Warnings:[]string{}}
 	status.Warnings = append(status.Warnings, host.Warnings...)
+	m.mu.RLock()
+	baselineUnavailable := m.proxyBaselineUnavailable
+	m.mu.RUnlock()
+	if baselineUnavailable { status.Warnings = append(status.Warnings, "FeatherProxy listener baseline is unavailable; new allocation admission is deferred until a live topology can be loaded") }
 	if len(host.Interfaces)==0{status.Warnings=append(status.Warnings,"no network interfaces were discovered")}
 	status.AllocationConflicts=m.CheckAllocationConflicts()
 	if len(status.AllocationConflicts)>0{status.Warnings=append(status.Warnings,fmt.Sprintf("%d server allocation(s) conflict with protected infrastructure ports",len(status.AllocationConflicts)))}
@@ -202,7 +214,9 @@ func (m *Manager) CheckAllocationBindings(bindings []AllocationBinding) []PortCo
 	if m == nil { return []PortConflict{} }
 	m.mu.RLock()
 	protected := append([]Reservation(nil), m.protected...)
+	unavailable := m.proxyBaselineUnavailable
 	m.mu.RUnlock()
+	if unavailable { return unavailableAllocationConflicts(bindings) }
 	return FindAllocationConflicts(protected, bindings)
 }
 
@@ -211,13 +225,22 @@ func (m *Manager) CheckAllocationChanges(current, proposed []AllocationBinding) 
 	if m == nil { return []PortConflict{} }
 	m.mu.RLock()
 	protected := append([]Reservation(nil), m.protected...)
+	unavailable := m.proxyBaselineUnavailable
 	m.mu.RUnlock()
+	if unavailable {
+		known := make(map[string]struct{}, len(current))
+		for _, binding := range current { known[allocationBindingKey(binding)] = struct{}{} }
+		added := make([]AllocationBinding, 0)
+		for _, binding := range proposed { if _, exists := known[allocationBindingKey(binding)]; !exists { added = append(added, binding) } }
+		return unavailableAllocationConflicts(added)
+	}
 	return FindNewAllocationConflicts(protected, current, proposed)
 }
 
 func (m *Manager) CheckAllocationConflicts()[]PortConflict{
 	if m==nil||m.allocations==nil{return []PortConflict{}}
-	m.mu.RLock();protected:=append([]Reservation(nil),m.protected...);m.mu.RUnlock()
+	m.mu.RLock();protected:=append([]Reservation(nil),m.protected...);unavailable:=m.proxyBaselineUnavailable;m.mu.RUnlock()
+	if unavailable { return unavailableAllocationConflicts(m.allocations()) }
 	return FindAllocationConflicts(protected,m.allocations())
 }
 
@@ -442,6 +465,32 @@ func (m *Manager) ReconcileAllocationFirewall(ctx context.Context,dryRun bool)(a
 var defaultManager atomic.Pointer[Manager]
 func SetDefault(manager *Manager){defaultManager.Store(manager)}
 func Default()*Manager{return defaultManager.Load()}
+
+func hasFeatherProxyDriver(drivers []Driver) bool {
+	for _, driver := range drivers { if driver != nil && driver.Name() == "featherproxy-topology" { return true } }
+	return false
+}
+
+func allocationBindingKey(binding AllocationBinding) string {
+	address := binding.Address
+	if address == "" { address = "0.0.0.0" }
+	return fmt.Sprintf("%s|%s|%d|%s", binding.ServerID, normalizeAddress(address), binding.Port, binding.Protocol)
+}
+
+func unavailableAllocationConflicts(bindings []AllocationBinding) []PortConflict {
+	conflicts := make([]PortConflict, 0, len(bindings))
+	seen := make(map[string]struct{}, len(bindings))
+	for _, binding := range bindings {
+		if binding.Port < 1 || binding.Port > 65535 { continue }
+		key := allocationBindingKey(binding)
+		if _, exists := seen[key]; exists { continue }
+		seen[key] = struct{}{}
+		address := binding.Address
+		if address == "" { address = "0.0.0.0" }
+		conflicts = append(conflicts, PortConflict{ServerID: binding.ServerID, Address: address, Port: binding.Port, Protocol: binding.Protocol, ProtectedPort: "featherproxy:baseline-unavailable", Owner: "featherproxy"})
+	}
+	return conflicts
+}
 
 func appendUniqueReservations(existing, additions []Reservation) []Reservation {
 	out := append([]Reservation(nil), existing...)
