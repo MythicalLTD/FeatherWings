@@ -432,18 +432,93 @@ func (m *Manager) ApplyFeatherProxyTopology(ctx context.Context, topology []byte
 
 // Monitor periodically inspects host and agent state, reporting only material changes.
 // It is read-only and never reconciles host routes, tunnels or firewall policy.
+func (m *Manager) markProxyBaselineUnavailable() {
+	if m == nil { return }
+	m.mu.Lock()
+	m.proxyBaselineUnavailable = true
+	m.mu.Unlock()
+}
+
+// refreshProxyProtection replaces the listener snapshot only after the live
+// agent topology has been read and validated under allocation admission.
+func (m *Manager) refreshProxyProtection(ctx context.Context, host HostSnapshot) error {
+	if m == nil { return fmt.Errorf("network manager is not initialized") }
+	if host.FeatherProxy == nil || !host.FeatherProxy.Enabled {
+		m.mu.RLock()
+		hasProxy := false
+		for _, reservation := range m.protected { if reservation.Owner == "featherproxy" { hasProxy = true; break } }
+		m.mu.RUnlock()
+		if hasProxy { m.markProxyBaselineUnavailable(); return fmt.Errorf("FeatherProxy listener baseline cannot be refreshed while the agent is unavailable") }
+		m.mu.Lock(); m.proxyBaselineUnavailable = false; m.mu.Unlock()
+		return nil
+	}
+	if !host.FeatherProxy.Available || (host.FeatherProxy.Revision > 0 && len(host.FeatherProxy.Topology) == 0) {
+		m.markProxyBaselineUnavailable()
+		return fmt.Errorf("FeatherProxy agent is unavailable or its topology inventory is incomplete")
+	}
+	unlockAllocations, err := LockAllocationMutationContext(ctx)
+	if err != nil { return err }
+	defer unlockAllocations()
+	if err := waitForContextLock(ctx, m.mu.TryLock); err != nil { return err }
+	defer m.mu.Unlock()
+
+	base := cloneContract(m.contract)
+	live := cloneContract(base)
+	live.FeatherProxyTopology = append([]byte(nil), host.FeatherProxy.Topology...)
+	nodeID := strings.TrimSpace(host.FeatherProxy.NodeID)
+	reservations := make([]Reservation, 0)
+	if len(base.FeatherProxyTopology) > 0 {
+		persisted, persistedErr := EffectiveReservations(base, nodeID)
+		if persistedErr != nil { persisted, persistedErr = EffectiveReservations(base) }
+		if persistedErr != nil { m.proxyBaselineUnavailable = true; return fmt.Errorf("derive persisted FeatherProxy listener baseline: %w", persistedErr) }
+		reservations = append(reservations, persisted...)
+	}
+	current, currentErr := EffectiveReservations(live, nodeID)
+	if currentErr != nil {
+		current, currentErr = EffectiveReservations(live)
+		nodeID = ""
+	}
+	if currentErr != nil { m.proxyBaselineUnavailable = true; return fmt.Errorf("derive live FeatherProxy listener baseline: %w", currentErr) }
+	reservations = appendUniqueReservations(reservations, current)
+	reservations, err = resolveReservationAddresses(ctx, reservations)
+	if err != nil { m.proxyBaselineUnavailable = true; return fmt.Errorf("resolve live protected listeners: %w", err) }
+	if err := validateEffectiveReservationOverlaps(reservations); err != nil { m.proxyBaselineUnavailable = true; return fmt.Errorf("validate refreshed protected listeners: %w", err) }
+
+	m.protected = reservations
+	m.localNodeID = nodeID
+	m.provisionalNodeID = ""
+	if nodeID == "" {
+		if topology, decodeErr := decodeFeatherProxyTopology(host.FeatherProxy.Topology); decodeErr == nil && len(topology.Peers) == 1 { m.provisionalNodeID = topology.Peers[0].ID }
+	}
+	m.proxyBaselineUnavailable = false
+	return nil
+}
+
+// Monitor periodically inspects host and agent state, reporting only material changes.
+// It refreshes confirmed listener protection under the allocation mutation lock.
 func (m *Manager) Monitor(ctx context.Context, interval time.Duration, onChange func(Status, error)) {
 	if interval <= 0 { interval = 30 * time.Second }
 	var previous string
 	inspect := func() {
 		inspectCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		status, err := m.Status(inspectCtx)
-		cancel()
 		if err != nil {
+			cancel()
+			m.markProxyBaselineUnavailable()
 			signature := "error:" + err.Error()
 			if signature != previous { if onChange != nil { onChange(Status{}, err) }; previous = signature }
 			return
 		}
+		refreshErr := m.refreshProxyProtection(inspectCtx, status.Host)
+		cancel()
+		if refreshErr != nil { status.Warnings = append(status.Warnings, "FeatherProxy listener protection refresh failed: "+refreshErr.Error()) }
+		m.mu.RLock()
+		status.ProtectedPorts = append([]Reservation(nil), m.protected...)
+		status.Contract = cloneContract(m.contract)
+		baselineUnavailable := m.proxyBaselineUnavailable
+		m.mu.RUnlock()
+		status.AllocationConflicts = m.CheckAllocationConflicts()
+		if baselineUnavailable { status.Warnings = append(status.Warnings, "FeatherProxy listener baseline is unavailable; new allocation admission is deferred until a live topology can be loaded") }
 		status.Host.CapturedAt = time.Time{}
 		if status.AllocationFirewall != nil { status.AllocationFirewall.LastReconcileAt = nil; status.AllocationFirewall.LastChangeAt = nil }
 		encoded, marshalErr := json.Marshal(status)
@@ -457,6 +532,7 @@ func (m *Manager) Monitor(ctx context.Context, interval time.Duration, onChange 
 	defer ticker.Stop()
 	for { select { case <-ctx.Done(): return; case <-ticker.C: inspect() } }
 }
+
 func (m *Manager) ReconcileAllocationFirewall(ctx context.Context,dryRun bool)(allocfw.Plan,error){
 	if m==nil||m.allocationFirewall==nil{return allocfw.Plan{},fmt.Errorf("allocation firewall is not initialized")}
 	return m.allocationFirewall.Reconcile(ctx,dryRun)
