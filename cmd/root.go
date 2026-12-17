@@ -339,6 +339,14 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 			for _, serv := range servers {
 				allocation := serv.Config().AllocationsSnapshot()
 				out = append(out, networkmanager.BindingsFromAllocations(serv.ID(), allocation)...)
+				if published, ok := serv.Environment.(interface { PublishedPortBindings(context.Context) ([]networkmanager.AllocationBinding, error) }); ok {
+					bindings, inspectErr := published.PublishedPortBindings(cmd.Context())
+					if inspectErr != nil {
+						log.WithFields(log.Fields{"server": serv.ID(), "error": inspectErr}).Warn("failed to inspect effective Docker port bindings for allocation inventory")
+					} else {
+						out = append(out, bindings...)
+					}
+				}
 			}
 			return out
 		},
