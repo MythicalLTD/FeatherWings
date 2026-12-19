@@ -8,34 +8,73 @@ import (
 	"testing"
 )
 
-func TestValidateAPIClient(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/user/api-clients/validate" {
-			t.Fatalf("unexpected path: %s", r.URL.Path)
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"success": true,
-			"data": map[string]any{
-				"valid": true,
-				"api_client": map[string]any{
-					"id":   42,
-					"name": "FeatherWings CLI",
-				},
-				"user": map[string]any{
-					"username": "admin",
-					"email":    "admin@example.com",
-				},
-			},
-		})
-	}))
-	defer server.Close()
-
-	info, err := ValidateAPIClient(context.Background(), server.URL, "fp_test", false)
-	if err != nil {
-		t.Fatalf("ValidateAPIClient() error = %v", err)
+// Panels since v1.6.0 only accept the private key as a Bearer token and list
+// API clients without their public key.
+func TestPanelAPIResolveAPIClient(t *testing.T) {
+	const publicKey, privateKey = "fp_aaaaaaaa_mine", "fp_private"
+	newServer := func(listOK bool) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reply := func(data any) {
+				_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "data": data})
+			}
+			fail := func(code string) {
+				_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "error_message": code, "error_code": code})
+			}
+			if r.Header.Get("Authorization") != "Bearer "+privateKey {
+				fail("PUBLIC_API_KEY_NOT_ALLOWED")
+				return
+			}
+			switch r.URL.Path {
+			case "/api/user/session":
+				reply(map[string]any{"user_info": map[string]any{"username": "admin", "email": "admin@example.com"}})
+			case "/api/user/api-clients":
+				if !listOK {
+					fail("FORBIDDEN")
+					return
+				}
+				if r.URL.Query().Get("page") == "1" {
+					reply(map[string]any{
+						"api_clients": []map[string]any{{"id": 1, "public_key_preview": "fp_bbbbbbbb"}},
+						"pagination":  map[string]any{"has_next": true},
+					})
+					return
+				}
+				reply(map[string]any{
+					"api_clients": []map[string]any{
+						{"id": 41, "public_key_preview": "fp_aaaaaaaa"},
+						{"id": 42, "public_key_preview": "fp_aaaaaaaa"},
+					},
+					"pagination": map[string]any{"has_next": false},
+				})
+			case "/api/user/api-clients/41":
+				reply(map[string]any{"id": 41, "name": "Other", "public_key": "fp_aaaaaaaa_other"})
+			case "/api/user/api-clients/42":
+				reply(map[string]any{"id": 42, "name": "FeatherWings CLI", "public_key": publicKey})
+			default:
+				t.Errorf("unexpected path: %s", r.URL.Path)
+			}
+		}))
 	}
-	if !info.Valid || info.Username != "admin" || info.ID != 42 {
-		t.Fatalf("unexpected validate result: %+v", info)
+
+	server := newServer(true)
+	defer server.Close()
+	info, err := NewPanelAPI(server.URL, privateKey, false).ResolveAPIClient(context.Background(), publicKey)
+	if err != nil {
+		t.Fatalf("ResolveAPIClient() error = %v", err)
+	}
+	if info.ID != 42 || info.Name != "FeatherWings CLI" || info.Username != "admin" || info.UserEmail != "admin@example.com" {
+		t.Fatalf("unexpected result: %+v", info)
+	}
+	if _, err := NewPanelAPI(server.URL, publicKey, false).ResolveAPIClient(context.Background(), publicKey); err == nil {
+		t.Fatal("expected the public key to be rejected")
+	}
+
+	// A key whose entry cannot be looked up still works.
+	noList := newServer(false)
+	defer noList.Close()
+	info, err = NewPanelAPI(noList.URL, privateKey, false).ResolveAPIClient(context.Background(), publicKey)
+	if err != nil || info.ID != 0 || info.Username != "admin" {
+		t.Fatalf("unexpected result: %+v, %v", info, err)
 	}
 }
 
