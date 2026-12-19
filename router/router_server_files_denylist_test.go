@@ -19,8 +19,9 @@ import (
 const denylistTestServerUuid = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
 
 type denylistRouterTest struct {
-	url  string
-	root string
+	url    string
+	root   string
+	server *server.Server
 }
 
 // newDenylistRouterTest starts the router with one server whose files live in a
@@ -69,7 +70,7 @@ func newDenylistRouterTest(t *testing.T) *denylistRouterTest {
 		require.NoError(t, os.Chmod(p, 0o644))
 	}
 	require.NoError(t, os.Mkdir(filepath.Join(root, "locked"), 0o755))
-	return &denylistRouterTest{url: srv.URL, root: root}
+	return &denylistRouterTest{url: srv.URL, root: root, server: s}
 }
 
 func (d *denylistRouterTest) do(t *testing.T, method, path string, body any) (int, []byte) {

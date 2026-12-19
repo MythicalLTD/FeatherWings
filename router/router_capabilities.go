@@ -877,7 +877,7 @@ type ServerWSPermissionsRequest struct {
 
 // postServerWSPermissions updates the permissions of users connected to the
 // server's websocket without them reconnecting. Users that lose the
-// websocket.connect permission are disconnected.
+// websocket.connect permission are disconnected. Their SFTP sessions are ended.
 // @Summary Push websocket permissions
 // @Tags Servers
 // @Accept json
@@ -903,6 +903,9 @@ func postServerWSPermissions(c *gin.Context) {
 		if !tokens.PermissionsAllow(up.Permissions, "websocket.connect") {
 			s.Websockets().CancelUser(up.User)
 		}
+		// SFTP and SSH console sessions keep the permissions from their login,
+		// so they have to authenticate with the Panel again.
+		s.Sftp().Cancel(up.User)
 	}
 	c.JSON(http.StatusOK, gin.H{})
 }

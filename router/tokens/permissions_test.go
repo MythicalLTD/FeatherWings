@@ -49,6 +49,13 @@ func TestPushedPermissionsOverrideOlderTokens(t *testing.T) {
 	require.False(t, ok)
 }
 
+func TestPushWithoutIgnoredFilesKeepsTokenPatterns(t *testing.T) {
+	server, user := "srv-ignore-test", "user-ignore-test"
+	t.Cleanup(func() { ClearPushedPermissionsForUser(user) })
+	SetPushedPermissions(server, user, []string{"websocket.connect"}, nil)
+	require.Equal(t, []string{"/own"}, EffectiveIgnoredFiles(server, user, time.Now().Add(-time.Minute), []string{"/own"}))
+}
+
 func TestHasPermissionUsesPushedPermissions(t *testing.T) {
 	server, user := "srv-perm-test-2", "user-perm-test-2"
 	t.Cleanup(func() { ClearPushedPermissionsForUser(user) })
