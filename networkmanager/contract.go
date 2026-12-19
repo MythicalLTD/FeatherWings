@@ -1,0 +1,395 @@
+package networkmanager
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"net"
+	"net/netip"
+	"sort"
+	"strings"
+)
+
+// ValidateContract rejects invalid, duplicate, or conflicting network entries.
+func ValidateContract(contract Contract) error {
+	reservationNames := make(map[string]struct{}, len(contract.Reservations))
+	for i, reservation := range contract.Reservations {
+		if err := validateReservation(reservation); err != nil {
+			return err
+		}
+		name := strings.TrimSpace(reservation.Name)
+		if _, exists := reservationNames[name]; exists {
+			return fmt.Errorf("duplicate protected port name %q", name)
+		}
+		reservationNames[name] = struct{}{}
+		for _, existing := range contract.Reservations[:i] {
+			if reservationsOverlap(existing, reservation) && !sameBuiltInListenerFamily(existing, reservation) {
+				return fmt.Errorf("protected ports %q and %q overlap", existing.Name, reservation.Name)
+			}
+		}
+	}
+
+	endpointIDs := make(map[string]struct{}, len(contract.Endpoints))
+	for i, endpoint := range contract.Endpoints {
+		if err := validateEndpoint(endpoint); err != nil {
+			return err
+		}
+		if _, exists := endpointIDs[endpoint.ID]; exists {
+			return fmt.Errorf("duplicate endpoint ID %q", endpoint.ID)
+		}
+		endpointIDs[endpoint.ID] = struct{}{}
+		for _, reservation := range contract.Reservations {
+			if reservationOverlaps(reservation, endpoint.Public.Address, endpoint.Public.Port, endpoint.Public.Protocol) {
+				return fmt.Errorf("endpoint %q conflicts with protected port %q", endpoint.ID, reservation.Name)
+			}
+		}
+		for _, existing := range contract.Endpoints[:i] {
+			if portsOverlap(existing.Public.Address, existing.Public.Port, existing.Public.Protocol, endpoint.Public.Address, endpoint.Public.Port, endpoint.Public.Protocol) {
+				return fmt.Errorf("public endpoints %q and %q overlap", existing.ID, endpoint.ID)
+			}
+		}
+	}
+	if len(contract.FeatherProxyTopology) > 0 {
+		if _, err := topologyForContract(contract); err != nil { return fmt.Errorf("invalid FeatherProxy topology: %w", err) }
+		// Proxy listeners are node-scoped. Their conflicts with host reservations are checked by EffectiveReservations with the local node identity.
+	}
+	return nil
+}
+
+// ValidateTransition allows internal target changes while preserving public identity.
+// Endpoint removal requires an explicit entry in allowedRemovals.
+func ValidateTransition(previous, desired Contract, allowedRemovals []string) error {
+	if err := cacheContractTopology(&previous); err != nil {
+		return fmt.Errorf("previous FeatherProxy topology is invalid: %w", err)
+	}
+	if err := cacheContractTopology(&desired); err != nil {
+		return fmt.Errorf("desired FeatherProxy topology is invalid: %w", err)
+	}
+	if err := ValidateContract(previous); err != nil {
+		return fmt.Errorf("previous contract is invalid: %w", err)
+	}
+	if err := ValidateContract(desired); err != nil {
+		return fmt.Errorf("desired contract is invalid: %w", err)
+	}
+
+	desiredReservations := make(map[string]Reservation, len(desired.Reservations))
+	for _, reservation := range desired.Reservations {
+		desiredReservations[reservation.Name] = reservation
+	}
+	for _, reservation := range previous.Reservations {
+		next, exists := desiredReservations[reservation.Name]
+		if !exists {
+			return fmt.Errorf("protected port %q cannot be removed implicitly", reservation.Name)
+		}
+		if !sameReservation(reservation, next) {
+			return fmt.Errorf("protected port %q cannot be reassigned", reservation.Name)
+		}
+	}
+
+	allowed := make(map[string]struct{}, len(allowedRemovals))
+	for _, id := range allowedRemovals {
+		allowed[strings.TrimSpace(id)] = struct{}{}
+	}
+	desiredEndpoints := make(map[string]Endpoint, len(desired.Endpoints))
+	for _, endpoint := range desired.Endpoints {
+		desiredEndpoints[endpoint.ID] = endpoint
+	}
+	for _, endpoint := range previous.Endpoints {
+		next, exists := desiredEndpoints[endpoint.ID]
+		if !exists {
+			if _, approved := allowed[endpoint.ID]; !approved {
+				return fmt.Errorf("endpoint %q cannot be removed without explicit approval", endpoint.ID)
+			}
+			continue
+		}
+		if !sameIdentity(endpoint.Public, next.Public) {
+			return fmt.Errorf("public identity for endpoint %q is immutable", endpoint.ID)
+		}
+	}
+	if len(previous.FeatherProxyTopology) > 0 && len(desired.FeatherProxyTopology) == 0 {
+		return fmt.Errorf("FeatherProxy topology cannot be cleared implicitly")
+	}
+	if len(previous.FeatherProxyTopology) > 0 && len(desired.FeatherProxyTopology) > 0 {
+		previousTopology, err := topologyForContract(previous)
+		if err != nil { return fmt.Errorf("previous FeatherProxy topology is invalid: %w", err) }
+		desiredTopology, err := topologyForContract(desired)
+		if err != nil { return fmt.Errorf("desired FeatherProxy topology is invalid: %w", err) }
+		if err := validateFeatherProxyTopologyTransition(previousTopology, desiredTopology, allowedRemovals); err != nil { return err }
+	}
+	return nil
+}
+
+func validateEffectiveReservationOverlaps(reservations []Reservation) error {
+	for i, reservation := range reservations {
+		for _, existing := range reservations[:i] {
+			if reservationsOverlap(existing, reservation) && !sameBuiltInListenerFamily(existing, reservation) {
+				return fmt.Errorf("protected ports %q and %q overlap", existing.Name, reservation.Name)
+			}
+		}
+	}
+	return nil
+}
+
+func validateReservation(reservation Reservation) error {
+	if strings.TrimSpace(reservation.Name) == "" {
+		return fmt.Errorf("protected port name is required")
+	}
+	if err := validateAddress(reservation.Address); err != nil {
+		return fmt.Errorf("protected port %q: %w", reservation.Name, err)
+	}
+	if err := validatePort(reservation.Port); err != nil {
+		return fmt.Errorf("protected port %q: %w", reservation.Name, err)
+	}
+	if err := validateProtocol(reservation.Protocol); err != nil {
+		return fmt.Errorf("protected port %q: %w", reservation.Name, err)
+	}
+	return nil
+}
+
+func validateEndpoint(endpoint Endpoint) error {
+	if strings.TrimSpace(endpoint.ID) == "" {
+		return fmt.Errorf("endpoint ID is required")
+	}
+	if err := validateAddress(endpoint.Public.Address); err != nil {
+		return fmt.Errorf("endpoint %q public address: %w", endpoint.ID, err)
+	}
+	if err := validatePort(endpoint.Public.Port); err != nil {
+		return fmt.Errorf("endpoint %q public port: %w", endpoint.ID, err)
+	}
+	if err := validateProtocol(endpoint.Public.Protocol); err != nil {
+		return fmt.Errorf("endpoint %q public protocol: %w", endpoint.ID, err)
+	}
+	if err := validateAddress(endpoint.TargetAddress); err != nil {
+		return fmt.Errorf("endpoint %q target address: %w", endpoint.ID, err)
+	}
+	if err := validatePort(endpoint.TargetPort); err != nil {
+		return fmt.Errorf("endpoint %q target port: %w", endpoint.ID, err)
+	}
+	return nil
+}
+
+func validateAddress(value string) error {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return fmt.Errorf("address is required")
+	}
+	if _, err := netip.ParseAddr(strings.Trim(value, "[]")); err == nil {
+		return nil
+	}
+	if len(value) > 253 {
+		return fmt.Errorf("address is too long")
+	}
+	host := strings.TrimSuffix(strings.ToLower(value), ".")
+	if host == "" {
+		return fmt.Errorf("address is invalid")
+	}
+	for _, label := range strings.Split(host, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return fmt.Errorf("address %q is not a valid IP address or hostname", value)
+		}
+		for _, char := range label {
+			if (char < 'a' || char > 'z') && (char < '0' || char > '9') && char != '-' {
+				return fmt.Errorf("address %q is not a valid IP address or hostname", value)
+			}
+		}
+	}
+	return nil
+}
+
+func validatePort(port int) error {
+	if port < 1 || port > 65535 {
+		return fmt.Errorf("port %d is outside the valid range 1-65535", port)
+	}
+	return nil
+}
+
+func validateProtocol(protocol Protocol) error {
+	if protocol != ProtocolTCP && protocol != ProtocolUDP {
+		return fmt.Errorf("protocol %q must be tcp or udp", protocol)
+	}
+	return nil
+}
+
+func equalStrings(left, right []string) bool {
+	if len(left) != len(right) { return false }
+	for i := range left { if left[i] != right[i] { return false } }
+	return true
+}
+
+func reservationOverlaps(reservation Reservation, address string, port int, protocol Protocol) bool {
+	if portsOverlap(reservation.Address, reservation.Port, reservation.Protocol, address, port, protocol) { return true }
+	for _, resolved := range reservation.ResolvedAddresses {
+		if portsOverlap(resolved, reservation.Port, reservation.Protocol, address, port, protocol) { return true }
+	}
+	return false
+}
+
+func reservationsOverlap(left, right Reservation) bool {
+	if reservationOverlaps(left, right.Address, right.Port, right.Protocol) { return true }
+	for _, resolved := range right.ResolvedAddresses {
+		if reservationOverlaps(left, resolved, right.Port, right.Protocol) { return true }
+	}
+	return false
+}
+
+func reservationHasExactAddress(reservation Reservation, address string) bool {
+	if normalizeAddress(reservation.Address) == normalizeAddress(address) { return true }
+	for _, resolved := range reservation.ResolvedAddresses { if normalizeAddress(resolved) == normalizeAddress(address) { return true } }
+	return false
+}
+
+// resolveReservationAddresses keeps the configured hostname in Address while
+// recording every concrete address used by allocation conflict checks.
+func resolveReservationAddresses(ctx context.Context, reservations []Reservation) ([]Reservation, error) {
+	resolved := append([]Reservation(nil), reservations...)
+	for i := range resolved {
+		host := strings.TrimSpace(resolved[i].Address)
+		if _, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil || isWildcard(host) { continue }
+		answers, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err != nil { return nil, fmt.Errorf("resolve protected listener %q address %q: %w", resolved[i].Name, host, err) }
+		addresses := make([]string, 0, len(answers))
+		seen := make(map[string]struct{}, len(answers))
+		for _, answer := range answers {
+			address := normalizeAddress(answer.String())
+			if _, exists := seen[address]; exists { continue }
+			seen[address] = struct{}{}
+			addresses = append(addresses, address)
+		}
+		if len(addresses) == 0 { return nil, fmt.Errorf("protected listener %q hostname %q resolved to no addresses", resolved[i].Name, host) }
+		sort.Strings(addresses)
+		resolved[i].ResolvedAddresses = addresses
+	}
+	return resolved, nil
+}
+
+func sameReservation(left, right Reservation) bool {
+	return strings.TrimSpace(left.Name) == strings.TrimSpace(right.Name) &&
+		normalizeAddress(left.Address) == normalizeAddress(right.Address) &&
+		left.Port == right.Port && left.Protocol == right.Protocol && equalStrings(left.ResolvedAddresses, right.ResolvedAddresses)
+}
+
+func sameIdentity(left, right EndpointIdentity) bool {
+	return normalizeAddress(left.Address) == normalizeAddress(right.Address) &&
+		left.Port == right.Port && left.Protocol == right.Protocol
+}
+
+func normalizeAddress(value string) string {
+	value = strings.TrimSpace(value)
+	if address, err := netip.ParseAddr(strings.Trim(value, "[]")); err == nil {
+		return address.Unmap().String()
+	}
+	return strings.TrimSuffix(strings.ToLower(value), ".")
+}
+
+func portsOverlap(leftAddress string, leftPort int, leftProtocol Protocol, rightAddress string, rightPort int, rightProtocol Protocol) bool {
+	if leftPort != rightPort || leftProtocol != rightProtocol {
+		return false
+	}
+	left := normalizeAddress(leftAddress)
+	right := normalizeAddress(rightAddress)
+	if left == right {
+		return true
+	}
+	if left == "localhost" && (right == "127.0.0.1" || right == "::1") { return true }
+	if right == "localhost" && (left == "127.0.0.1" || left == "::1") { return true }
+	leftIP, leftErr := netip.ParseAddr(left)
+	rightIP, rightErr := netip.ParseAddr(right)
+	if leftErr == nil && rightErr == nil {
+		leftWildcard := leftIP.IsUnspecified()
+		rightWildcard := rightIP.IsUnspecified()
+		if leftWildcard && rightWildcard {
+			// An IPv6 wildcard can be dual-stack, so conservatively treat it as overlapping IPv4 wildcard binds.
+			return leftIP.Is4() == rightIP.Is4() || leftIP.Is6() || rightIP.Is6()
+		}
+		if leftWildcard {
+			if leftIP.Is4() { return rightIP.Is4() }
+			return true
+		}
+		if rightWildcard {
+			if rightIP.Is4() { return leftIP.Is4() }
+			return true
+		}
+		return false
+	}
+	return isWildcard(left) || isWildcard(right)
+}
+
+func isWildcard(address string) bool {
+	if address == "*" {
+		return true
+	}
+	parsed, err := netip.ParseAddr(address)
+	return err == nil && parsed.IsUnspecified()
+}
+
+// mergeProtectedReservations preserves previously protected listeners and appends new configured ones.
+// Custom reservations cannot be removed or changed implicitly. Built-in Wings listeners may move; their old identities remain protected.
+func mergeProtectedReservations(previous, configured []Reservation) ([]Reservation, error) {
+	merged := append([]Reservation(nil), previous...)
+	byName := make(map[string]Reservation, len(previous))
+	for _, reservation := range previous {
+		if _, exists := byName[reservation.Name]; exists { return nil, fmt.Errorf("duplicate stored protected port name %q", reservation.Name) }
+		byName[reservation.Name] = reservation
+	}
+	for _, reservation := range configured {
+		if existing, exists := byName[reservation.Name]; exists {
+			if sameReservation(existing, reservation) { continue }
+			if !isBuiltInWingsReservation(reservation) { return nil, fmt.Errorf("protected port %q changed; an explicit migration is required", reservation.Name) }
+		}
+		alreadyPresent := false
+		for _, existing := range merged { if sameReservation(existing, reservation) { alreadyPresent = true; break } }
+		if alreadyPresent { continue }
+		if _, nameTaken := byName[reservation.Name]; nameTaken {
+			digest := sha256.Sum256([]byte(normalizeAddress(reservation.Address) + "|" + fmt.Sprint(reservation.Port) + "|" + string(reservation.Protocol)))
+			reservation.Name += "-config-" + hex.EncodeToString(digest[:4])
+			if existing, exists := byName[reservation.Name]; exists {
+				if sameReservation(existing, reservation) { continue }
+				return nil, fmt.Errorf("cannot preserve changed built-in listener %q: generated reservation name is already in use", reservation.Name)
+			}
+		}
+		byName[reservation.Name] = reservation
+		merged = append(merged, reservation)
+	}
+	return merged, nil
+}
+
+func isBuiltInWingsReservation(r Reservation) bool {
+	if r.Owner != "featherwings" { return false }
+	return isBuiltInWingsName(r.Name)
+}
+
+func isBuiltInWingsName(name string) bool {
+	switch name {
+	case "wings-api", "wings-sftp", "wings-fastdl", "wings-metrics", "wings-auto-tls-http-challenge", "wings-pprof": return true
+	default: return false
+	}
+}
+
+func sameBuiltInListenerFamily(a, b Reservation) bool {
+	if a.Owner != "featherwings" || b.Owner != "featherwings" { return false }
+	base := func(name string) string {
+		if i := strings.Index(name, "-config-"); i >= 0 { return name[:i] }
+		return name
+	}
+	left, right := base(a.Name), base(b.Name)
+	return left == right && isBuiltInWingsName(left)
+}
+
+func topologyForContract(contract Contract) (featherProxyTopology, error) {
+	if len(contract.FeatherProxyTopology) == 0 {
+		return featherProxyTopology{}, fmt.Errorf("FeatherProxy topology is empty")
+	}
+	if cached := contract.validatedTopology; cached != nil && cached.rawDigest == sha256.Sum256(contract.FeatherProxyTopology) {
+		return *cached, nil
+	}
+	return decodeFeatherProxyTopology(contract.FeatherProxyTopology)
+}
+
+func cacheContractTopology(contract *Contract) error {
+	if contract == nil || len(contract.FeatherProxyTopology) == 0 { return nil }
+	topology, err := topologyForContract(*contract)
+	if err != nil { return err }
+	contract.validatedTopology = &topology
+	return nil
+}

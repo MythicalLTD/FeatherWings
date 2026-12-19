@@ -40,6 +40,7 @@ import (
 	"github.com/mythicalltd/featherwings/internal/cron"
 	"github.com/mythicalltd/featherwings/internal/database"
 	"github.com/mythicalltd/featherwings/internal/network"
+	"github.com/mythicalltd/featherwings/networkmanager"
 	"github.com/mythicalltd/featherwings/loggers/cli"
 	"github.com/mythicalltd/featherwings/remote"
 	"github.com/mythicalltd/featherwings/router"
@@ -263,7 +264,7 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 			servers := manager.All()
 			out := make([]environment.Allocations, 0, len(servers))
 			for _, s := range servers {
-				out = append(out, s.Config().Allocations)
+				out = append(out, s.Config().AllocationsSnapshot())
 			}
 			return out
 		},
@@ -277,7 +278,118 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 		StatePath: filepath.Join(config.Get().System.RootDirectory, "allocation-firewall.json"),
 	})
 	allocfw.SetDefault(allocReconciler)
-	server.OnAllocationsChanged(allocfw.Trigger)
+	// Initialize the Network Manager after the existing allocation firewall is ready.
+	// The manager delegates firewall operations to this reconciler rather than
+	// creating a competing firewall implementation.
+	// Protect FeatherWings infrastructure listeners from server allocation and
+	// future network reconciliation. Values are read from the active config.
+	protectedPorts := []networkmanager.Reservation{
+		{Name: "wings-api", Address: config.Get().Api.Host, Port: config.Get().Api.Port, Protocol: networkmanager.ProtocolTCP, Owner: "featherwings"},
+		{Name: "wings-sftp", Address: config.Get().System.Sftp.Address, Port: config.Get().System.Sftp.Port, Protocol: networkmanager.ProtocolTCP, Owner: "featherwings"},
+	}
+	if config.Get().System.FastDL.Enabled {
+		protectedPorts = append(protectedPorts, networkmanager.Reservation{
+			Name: "wings-fastdl", Address: "0.0.0.0", Port: config.Get().System.FastDL.Port, Protocol: networkmanager.ProtocolTCP, Owner: "featherwings",
+		})
+	}
+	metrics := config.Get().Metrics
+	if metrics.Enabled && metrics.Port > 0 {
+		protectedPorts = append(protectedPorts, networkmanager.Reservation{
+			Name: "wings-metrics", Address: metrics.Host, Port: metrics.Port, Protocol: networkmanager.ProtocolTCP, Owner: "featherwings",
+		})
+	}
+	autoTLS, _ := cmd.Flags().GetBool("auto-tls")
+	if autoTLS {
+		tlsHostname, _ := cmd.Flags().GetString("tls-hostname")
+		if tlsHostname == "" { autoTLS = false }
+	}
+	if autoTLS {
+		protectedPorts = append(protectedPorts, networkmanager.Reservation{
+			Name: "wings-auto-tls-http-challenge", Address: "::", Port: 80, Protocol: networkmanager.ProtocolTCP, Owner: "featherwings",
+		})
+	}
+	if profile, _ := cmd.Flags().GetBool("pprof"); profile {
+		if profilePort, err := cmd.Flags().GetInt("pprof-port"); err == nil && profilePort > 0 && profilePort <= 65535 {
+			protectedPorts = append(protectedPorts, networkmanager.Reservation{
+				Name: "wings-pprof", Address: "localhost", Port: profilePort, Protocol: networkmanager.ProtocolTCP, Owner: "featherwings",
+			})
+		}
+	}
+	for _, configured := range config.Get().System.NetworkManager.ProtectedPorts {
+		protocol := networkmanager.Protocol(strings.ToLower(strings.TrimSpace(configured.Protocol)))
+		if protocol == "" { protocol = networkmanager.ProtocolTCP }
+		protectedPorts = append(protectedPorts, networkmanager.Reservation{
+			Name: configured.Name, Address: configured.Address, Port: configured.Port, Protocol: protocol, Owner: configured.Owner,
+		})
+	}
+	contractStore, err := networkmanager.NewFileContractStore(filepath.Join(config.Get().System.RootDirectory, "network-contract.json"))
+	if err != nil {
+		log.WithError(err).Fatal("failed to initialize network contract store")
+		return
+	}
+
+	networkManager, err := networkmanager.New(networkmanager.Options{
+		ProtectedPorts: protectedPorts,
+		AllocationFirewall: allocReconciler,
+		Store: contractStore,
+		Drivers: []networkmanager.Driver{networkmanager.NewFeatherProxyTopologyDriver(nil)},
+		Allocations: func() []networkmanager.AllocationBinding {
+			servers := manager.All()
+			out := make([]networkmanager.AllocationBinding, 0)
+			for _, serv := range servers {
+				allocation := serv.Config().AllocationsSnapshot()
+				out = append(out, networkmanager.BindingsFromAllocations(serv.ID(), allocation)...)
+				if published, ok := serv.Environment.(interface { PublishedPortBindings(context.Context) ([]environment.PublishedPortBinding, error) }); ok {
+					bindings, inspectErr := published.PublishedPortBindings(cmd.Context())
+					if inspectErr != nil {
+						log.WithFields(log.Fields{"server": serv.ID(), "error": inspectErr}).Warn("failed to inspect effective Docker port bindings for allocation inventory")
+					} else {
+						for _, binding := range bindings {
+							out = append(out, networkmanager.AllocationBinding{ServerID: serv.ID(), Address: binding.Address, Port: binding.Port, Protocol: networkmanager.Protocol(binding.Protocol)})
+						}
+					}
+				}
+			}
+			return out
+		},
+	})
+	if err != nil {
+		log.WithError(err).Fatal("failed to initialize network manager")
+		return
+	}
+	networkmanager.SetDefault(networkManager)
+	log.WithField("protected_ports", len(protectedPorts)).Info("network manager initialized")
+	go networkManager.Monitor(cmd.Context(), 30*time.Second, func(status networkmanager.Status, monitorErr error) {
+		if monitorErr != nil {
+			log.WithError(monitorErr).Warn("network manager monitoring failed")
+			return
+		}
+		if len(status.Warnings) > 0 {
+			log.WithField("warnings", status.Warnings).Warn("network manager detected network state warnings")
+		}
+	})
+
+	allocationConflictChecks := make(chan struct{}, 1)
+	go func() {
+		for {
+			select {
+			case <-cmd.Context().Done():
+				return
+			case <-allocationConflictChecks:
+				for _, conflict := range networkManager.CheckAllocationConflicts() {
+					log.WithFields(log.Fields{"server": conflict.ServerID, "address": conflict.Address, "port": conflict.Port, "protocol": conflict.Protocol, "protected_port": conflict.ProtectedPort}).Error("server allocation conflicts with a protected FeatherWings port")
+				}
+			}
+		}
+	}()
+	server.OnAllocationsChanged(func() {
+		allocfw.Trigger()
+		select {
+		case allocationConflictChecks <- struct{}{}:
+		default: // Coalesce bursts; the worker always reads the latest allocation snapshot.
+		}
+	})
+
 	go allocReconciler.Run(cmd.Context())
 
 	states, err := manager.ReadStates()

@@ -1,0 +1,159 @@
+package networkmanager
+
+import (
+	"encoding/json"
+	"time"
+
+	"github.com/mythicalltd/featherwings/firewall/allocfw"
+)
+
+type Protocol string
+
+const (
+	ProtocolTCP Protocol = "tcp"
+	ProtocolUDP Protocol = "udp"
+)
+
+// Reservation protects a host listener from automatic allocation or reassignment.
+type Reservation struct {
+	Name string `json:"name"`
+	Address string `json:"address"`
+	Port int `json:"port"`
+	Protocol Protocol `json:"protocol"`
+	Owner string `json:"owner,omitempty"`
+	ResolvedAddresses []string `json:"-"`
+}
+
+// EndpointIdentity is the public connection identity and must remain stable.
+type EndpointIdentity struct {
+	Address string `json:"address"`
+	Port int `json:"port"`
+	Protocol Protocol `json:"protocol"`
+}
+
+// Endpoint maps a stable public identity to a replaceable internal target.
+type Endpoint struct {
+	ID string `json:"id"`
+	Public EndpointIdentity `json:"public"`
+	TargetAddress string `json:"target_address"`
+	TargetPort int `json:"target_port"`
+}
+
+type Contract struct {
+	Reservations []Reservation `json:"reservations,omitempty"`
+	Endpoints []Endpoint `json:"endpoints,omitempty"`
+	FeatherProxyTopology json.RawMessage `json:"featherproxy_topology,omitempty"`
+	allowedRemovals []string
+	validatedTopology *featherProxyTopology
+}
+
+type Interface struct {
+	Name string `json:"name"`
+	Index int `json:"index"`
+	MTU int `json:"mtu"`
+	Flags []string `json:"flags,omitempty"`
+	Addresses []string `json:"addresses,omitempty"`
+	OperState string `json:"oper_state,omitempty"`
+	Master string `json:"master,omitempty"`
+	LinkType string `json:"link_type,omitempty"`
+}
+
+type Listener struct {
+	Address string `json:"address"`
+	Interface string `json:"interface,omitempty"`
+	Port int `json:"port"`
+	Protocol Protocol `json:"protocol"`
+	State string `json:"state,omitempty"`
+}
+
+type Tool struct {
+	Name string `json:"name"`
+	Path string `json:"path,omitempty"`
+}
+
+// HostSnapshot is a read-only inventory of host networking capabilities.
+type Route struct {
+	Family string `json:"family"`
+	Destination string `json:"destination"`
+	Gateway string `json:"gateway,omitempty"`
+	Device string `json:"device,omitempty"`
+	Table string `json:"table,omitempty"`
+	Protocol string `json:"protocol,omitempty"`
+	Scope string `json:"scope,omitempty"`
+	Type string `json:"type,omitempty"`
+	Metric int `json:"metric,omitempty"`
+}
+
+type RoutingRule struct {
+	Family string `json:"family"`
+	Priority string `json:"priority,omitempty"`
+	Source string `json:"source,omitempty"`
+	Destination string `json:"destination,omitempty"`
+	Table string `json:"table,omitempty"`
+	FirewallMark string `json:"firewall_mark,omitempty"`
+	InputInterface string `json:"input_interface,omitempty"`
+	OutputInterface string `json:"output_interface,omitempty"`
+}
+
+type DockerNetwork struct {
+	ID string `json:"id"`
+	Name string `json:"name"`
+	Driver string `json:"driver"`
+	Scope string `json:"scope,omitempty"`
+	Internal bool `json:"internal"`
+	Attachable bool `json:"attachable"`
+	Subnets []string `json:"subnets,omitempty"`
+	Gateways []string `json:"gateways,omitempty"`
+}
+
+type FirewallSnapshot struct {
+	IptablesVariant string `json:"iptables_variant,omitempty"`
+	IPv6IptablesVariant string `json:"ipv6_iptables_variant,omitempty"`
+	NftablesAvailable bool `json:"nftables_available"`
+	UFWActive bool `json:"ufw_active"`
+	FirewalldActive bool `json:"firewalld_active"`
+	DockerAvailable bool `json:"docker_available"`
+}
+
+type FeatherProxySnapshot struct {
+	Enabled bool `json:"enabled"`
+	Available bool `json:"available"`
+	Version string `json:"version,omitempty"`
+	NodeID string `json:"node_id,omitempty"`
+	PublicKey string `json:"public_key,omitempty"`
+	ListenPort int `json:"listen_port,omitempty"`
+	WireGuardMode string `json:"wireguard_mode,omitempty"`
+	Revision uint64 `json:"revision,omitempty"`
+	Capabilities map[string]bool `json:"capabilities,omitempty"`
+	Networks json.RawMessage `json:"networks,omitempty"`
+	Topology json.RawMessage `json:"topology,omitempty"`
+	Peers json.RawMessage `json:"peers,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
+type HostSnapshot struct {
+	Hostname string `json:"hostname,omitempty"`
+	OS string `json:"os"`
+	Arch string `json:"arch"`
+	CapturedAt time.Time `json:"captured_at"`
+	Interfaces []Interface `json:"interfaces"`
+	Listeners []Listener `json:"listeners"`
+	Routes []Route `json:"routes"`
+	Rules []RoutingRule `json:"rules"`
+	DockerNetworks []DockerNetwork `json:"docker_networks"`
+	Tools []Tool `json:"tools"`
+	Firewall FirewallSnapshot `json:"firewall"`
+	FeatherProxy *FeatherProxySnapshot `json:"featherproxy,omitempty"`
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+type Status struct {
+	Ready bool `json:"ready"`
+	DiscoveryReadOnly bool `json:"discovery_read_only"`
+	ProtectedPorts []Reservation `json:"protected_ports"`
+	Host HostSnapshot `json:"host"`
+	Contract Contract `json:"contract"`
+	Warnings []string `json:"warnings,omitempty"`
+	AllocationConflicts []PortConflict `json:"allocation_conflicts,omitempty"`
+	AllocationFirewall *allocfw.Status `json:"allocation_firewall,omitempty"`
+}

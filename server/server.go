@@ -23,6 +23,7 @@ import (
 	"github.com/mythicalltd/featherwings/config"
 	"github.com/mythicalltd/featherwings/environment"
 	"github.com/mythicalltd/featherwings/events"
+	"github.com/mythicalltd/featherwings/networkmanager"
 	"github.com/mythicalltd/featherwings/remote"
 	"github.com/mythicalltd/featherwings/server/backup"
 	"github.com/mythicalltd/featherwings/server/collab"
@@ -292,7 +293,55 @@ func (s *Server) Sync() error {
 		return errors.WithStackIf(err)
 	}
 
-	if err := s.SyncWithConfiguration(cfg); err != nil {
+	// Serialize allocation validation and configuration replacement with
+	// Network Manager topology commits. Existing legacy conflicts are allowed
+	// unless this update introduces a new one.
+	if err := func() error {
+		unlock := networkmanager.LockAllocationMutation()
+		defer unlock()
+		if network := networkmanager.Default(); network != nil {
+			var incoming configurationData
+			if err := json.Unmarshal(cfg.Settings, &incoming); err != nil {
+				return errors.WithStackIf(err)
+			}
+			currentAllocations := s.Config().AllocationsSnapshot()
+			current := networkmanager.BindingsFromAllocations(s.ID(), currentAllocations)
+			proposed := networkmanager.BindingsFromAllocations(s.ID(), incoming.Allocations)
+			if conflicts := network.CheckAllocationChanges(current, proposed); len(conflicts) > 0 {
+				// A rejected port change must not prevent the Panel from revoking
+				// access in the same configuration response.
+				if localID := s.ID(); govalidator.IsUUID(incoming.Uuid) && localID != "" && localID == incoming.Uuid {
+					if incoming.Suspended {
+						s.Config().SetSuspended(true)
+						s.Websockets().CancelAll()
+						s.Sftp().CancelAll()
+						if s.Environment.State() != environment.ProcessOfflineState {
+							s.Log().Info("server suspended with running process state, terminating now")
+							go func(s *Server) {
+								if err := s.Environment.WaitForStop(s.Context(), time.Minute, true); err != nil {
+									s.Log().WithField("error", err).Warn("failed to terminate server environment after suspension")
+								}
+							}(s)
+						}
+					}
+					if incoming.Build.DiskSpace > 0 {
+						requestedLimit := incoming.Build.DiskSpace * 1024 * 1024
+						if requestedLimit < s.DiskSpace() {
+							if limitErr := s.syncDiskLimitTo(requestedLimit); limitErr != nil {
+								s.Log().WithField("error", limitErr).Warn("failed to apply reduced disk limit while rejecting conflicting allocations")
+							} else {
+								s.cfg.mu.Lock()
+								if incoming.Build.DiskSpace < s.cfg.Build.DiskSpace { s.cfg.Build.DiskSpace = incoming.Build.DiskSpace }
+								s.cfg.mu.Unlock()
+							}
+						}
+					}
+				}
+				return &networkmanager.AllocationConflictError{Conflicts: conflicts}
+			}
+		}
+		return s.SyncWithConfiguration(cfg)
+	}(); err != nil {
 		return errors.WithStackIf(err)
 	}
 
@@ -425,8 +474,12 @@ var (
 // quota can't be applied and a reinstall, which is the way to restore the
 // directory, would fail before it gets to make it.
 func (s *Server) syncDiskLimit() error {
+	return s.syncDiskLimitTo(s.DiskSpace())
+}
+
+func (s *Server) syncDiskLimitTo(limit int64) error {
 	if !config.Get().System.Quotas.Enabled {
-		s.fs.SetDiskLimit(s.DiskSpace())
+		s.fs.SetDiskLimit(limit)
 		return nil
 	}
 	if err := s.EnsureDataDirectoryExists(); err != nil {
@@ -435,7 +488,7 @@ func (s *Server) syncDiskLimit() error {
 	if err := ensureQuota(s.Config().Pid, s.ID()); err != nil {
 		return err
 	}
-	return setQuota(s.DiskSpace(), s.ID())
+	return setQuota(limit, s.ID())
 }
 
 // EnsureDataDirectoryExists ensures that the data directory for the server

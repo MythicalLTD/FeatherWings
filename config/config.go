@@ -240,6 +240,21 @@ type AllocationFirewallConfiguration struct {
 	Backend string `default:"auto" json:"backend" yaml:"backend"`
 }
 
+// NetworkPortReservation reserves an additional host listener from server allocations.
+type NetworkPortReservation struct {
+	Name string `json:"name" yaml:"name"`
+	Address string `json:"address" yaml:"address"`
+	Port int `json:"port" yaml:"port"`
+	Protocol string `default:"tcp" json:"protocol" yaml:"protocol"`
+	Owner string `json:"owner" yaml:"owner"`
+}
+
+// NetworkManagerConfiguration contains additional infrastructure listeners that
+// must never be reassigned to a game server allocation.
+type NetworkManagerConfiguration struct {
+	ProtectedPorts []NetworkPortReservation `json:"protected_ports" yaml:"protected_ports"`
+}
+
 // SystemConfiguration defines basic system configuration settings.
 type SystemConfiguration struct {
 	// CheckInstallExitCode marks a server installation as failed when the install
@@ -251,6 +266,9 @@ type SystemConfiguration struct {
 	// AllocationFirewall accepts the ports allocated to the servers on this node
 	// in the host firewall. Off by default.
 	AllocationFirewall AllocationFirewallConfiguration `json:"allocation_firewall" yaml:"allocation_firewall"`
+
+	// NetworkManager protects extra host listeners managed outside Wings.
+	NetworkManager NetworkManagerConfiguration `json:"network_manager" yaml:"network_manager"`
 
 	// The root directory where all of the featherpanel data is stored at.
 	RootDirectory string `default:"/var/lib/featherpanel" json:"-" yaml:"root_directory"`

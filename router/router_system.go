@@ -18,9 +18,11 @@ import (
 	"github.com/mythicalltd/featherwings/firewall/allocfw"
 	"github.com/mythicalltd/featherwings/internal/diagnostics"
 	"github.com/mythicalltd/featherwings/internal/selfupdate"
+	"github.com/mythicalltd/featherwings/networkmanager"
 	"github.com/mythicalltd/featherwings/router/middleware"
 	"github.com/mythicalltd/featherwings/router/tokens"
 	"github.com/mythicalltd/featherwings/server"
+	"github.com/mythicalltd/featherwings/server/filesystem/quotas"
 	"github.com/mythicalltd/featherwings/server/installer"
 	"github.com/mythicalltd/featherwings/system"
 )
@@ -295,6 +297,22 @@ func postCreateServer(c *gin.Context) {
 		return
 	}
 
+	// Serialize registration with topology commits so allocation preflight and
+	// insertion cannot race a newly protected public listener.
+	unlockAllocations := networkmanager.LockAllocationMutation()
+	defer unlockAllocations()
+
+	// Recheck after acquiring the shared lock; another registration may have
+	// completed between the initial lookup and this critical section.
+	if _, ok := manager.Get(details.UUID); ok {
+		c.AbortWithStatusJSON(http.StatusConflict, gin.H{
+			"error": "A server with this identifier already exists on this instance.",
+		})
+		return
+	}
+
+	quotaExisted := config.Get().System.Quotas.Enabled && quotas.HasQuotaProject(details.UUID)
+
 	install, err := installer.New(c.Request.Context(), manager, details)
 	if err != nil {
 		if installer.IsValidationError(err) {
@@ -308,15 +326,40 @@ func postCreateServer(c *gin.Context) {
 		return
 	}
 
+	// Reject new server allocations that would claim a reserved FeatherWings infrastructure listener.
+	// Existing servers are not retroactively blocked; this preflight only runs for a new registration.
+	if network := networkmanager.Default(); network != nil {
+		bindings := networkmanager.BindingsFromAllocations(install.Server().ID(), install.Server().Config().AllocationsSnapshot())
+		if conflicts := network.CheckAllocationBindings(bindings); len(conflicts) > 0 {
+			install.Server().CleanupForDestroy()
+			if config.Get().System.Quotas.Enabled && !quotaExisted {
+				if quotaErr := quotas.DelQuota(install.Server().ID()); quotaErr != nil {
+					log.WithFields(log.Fields{"server": install.Server().ID(), "error": quotaErr}).Error("failed to remove quota project after rejected server registration")
+				}
+			}
+			c.AbortWithStatusJSON(http.StatusConflict, gin.H{
+				"error": "The requested server allocations conflict with protected FeatherWings infrastructure ports.",
+				"conflicts": conflicts,
+			})
+			return
+		}
+	}
+
 	// Plop that server instance onto the request so that it can be referenced in
 	// requests from here-on out.
 	if !manager.AddIfMissing(install.Server()) {
 		install.Server().CleanupForDestroy()
+		if config.Get().System.Quotas.Enabled && !quotaExisted {
+			if quotaErr := quotas.DelQuota(install.Server().ID()); quotaErr != nil {
+				log.WithFields(log.Fields{"server": install.Server().ID(), "error": quotaErr}).Error("failed to remove quota project after duplicate server registration")
+			}
+		}
 		c.AbortWithStatusJSON(http.StatusConflict, gin.H{
 			"error": "A server with this identifier already exists on this instance.",
 		})
 		return
 	}
+
 
 	// Begin the installation process in the background to not block the request
 	// cycle. If there are any errors they will be logged and communicated back

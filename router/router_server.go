@@ -19,6 +19,7 @@ import (
 	"github.com/mythicalltd/featherwings/firewall"
 	"github.com/mythicalltd/featherwings/internal/bandwidth"
 	"github.com/mythicalltd/featherwings/router/downloader"
+	"github.com/mythicalltd/featherwings/networkmanager"
 	"github.com/mythicalltd/featherwings/router/middleware"
 	"github.com/mythicalltd/featherwings/router/tokens"
 	"github.com/mythicalltd/featherwings/server"
@@ -327,12 +328,20 @@ func postServerSync(c *gin.Context) {
 	s := ExtractServer(c)
 
 	if err := s.Sync(); err != nil {
+		var allocationErr *networkmanager.AllocationConflictError
+		if errors.As(err, &allocationErr) {
+			c.AbortWithStatusJSON(http.StatusConflict, gin.H{
+				"error": allocationErr.Error(),
+				"conflicts": allocationErr.Conflicts,
+			})
+			return
+		}
 		middleware.CaptureAndAbort(c, err)
 		return
 	}
 
 	// Clean up firewall rules for ports that are no longer allocated to this server
-	allocations := s.Config().Allocations
+	allocations := s.Config().AllocationsSnapshot()
 	validPorts := make(map[int]bool)
 
 	// Add default mapping port
