@@ -61,7 +61,7 @@ func (e *Environment) Attach(ctx context.Context) error {
 	}
 
 	// Set the stream again with the container.
-	st, err := e.client.ContainerAttach(ctx, e.Id, opts)
+	st, err := e.openAttachStream(ctx, opts)
 	if err != nil {
 		return errors.WrapIf(err, "environment/docker: error while attaching to container")
 	}
@@ -114,6 +114,37 @@ func (e *Environment) Attach(ctx context.Context) error {
 	}(stream)
 
 	return nil
+}
+
+// attachTimeout is the longest Wings waits for Docker to answer an attach.
+var attachTimeout = 30 * time.Second
+
+// openAttachStream asks Docker for the attach stream and stops waiting when ctx ends
+// or after attachTimeout. Docker's client only uses the context to connect, not while
+// it waits for the answer.
+func (e *Environment) openAttachStream(ctx context.Context, opts container.AttachOptions) (types.HijackedResponse, error) {
+	ctx, cancel := context.WithTimeout(ctx, attachTimeout)
+	defer cancel()
+	var st types.HijackedResponse
+	var err error
+	done := make(chan struct{})
+	go func() {
+		st, err = e.client.ContainerAttach(ctx, e.Id, opts)
+		close(done)
+	}()
+	select {
+	case <-done:
+		return st, err
+	case <-ctx.Done():
+		// Close the stream if Docker still answers.
+		go func() {
+			<-done
+			if err == nil {
+				st.Close()
+			}
+		}()
+		return types.HijackedResponse{}, ctx.Err()
+	}
 }
 
 // maxAttachFailuresPerWindow is how many times attaching to a container that
@@ -215,14 +246,15 @@ func (e *Environment) reattach() bool {
 
 		// Only a failure Docker confirms right away, by reporting the container
 		// as still running, counts towards terminating it. When Docker can't
-		// be reached the attach is simply tried again once it answers.
+		// be reached or does not answer the attach in time, the attach is simply
+		// tried again.
 		running, err = e.inspectRunning(ctx)
 		switch {
 		case client.IsErrNotFound(err):
 			return false
 		case err == nil && !running:
 			return false
-		case err == nil && running:
+		case err == nil && running && !errors.Is(aerr, context.DeadlineExceeded):
 			if e.recordAttachFailure() >= maxAttachFailuresPerWindow {
 				e.log().WithField("error", aerr).Error("unable to attach to running container, terminating it")
 				if e.terminateUnmanaged(ctx) {

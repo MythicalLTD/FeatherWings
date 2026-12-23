@@ -1,6 +1,9 @@
 package docker
 
 import (
+	"context"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -26,7 +29,9 @@ type reattachDaemon struct {
 	attaches int
 	inspect  func(n int, killed bool) (int, string)
 	attach   int
-	conns    []net.Conn
+	// hang, when set, holds back the answer to attach requests until it is closed.
+	hang  chan struct{}
+	conns []net.Conn
 }
 
 func (d *reattachDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -44,6 +49,11 @@ func (d *reattachDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/containers/test-server/attach"):
 		d.attaches++
+		if d.hang != nil {
+			d.mu.Unlock()
+			<-d.hang
+			d.mu.Lock()
+		}
 		if d.attach == http.StatusSwitchingProtocols {
 			conn, buf, err := w.(http.Hijacker).Hijack()
 			if err != nil {
@@ -72,12 +82,12 @@ const (
 func newReattachEnvironment(t *testing.T, d *reattachDaemon) *Environment {
 	t.Helper()
 	config.Set(&config.Configuration{AuthenticationToken: "test-token"})
-	previousDelay, previousMax, previousLimit := reattachInspectDelay, reattachMaxDelay, reattachWaitLimit
+	previousDelay, previousMax, previousLimit, previousAttach := reattachInspectDelay, reattachMaxDelay, reattachWaitLimit, attachTimeout
 	reattachInspectDelay = 2 * time.Millisecond
 	reattachMaxDelay = 10 * time.Millisecond
 	reattachWaitLimit = 5 * time.Second
 	t.Cleanup(func() {
-		reattachInspectDelay, reattachMaxDelay, reattachWaitLimit = previousDelay, previousMax, previousLimit
+		reattachInspectDelay, reattachMaxDelay, reattachWaitLimit, attachTimeout = previousDelay, previousMax, previousLimit, previousAttach
 	})
 
 	srv := httptest.NewServer(d)
@@ -258,6 +268,9 @@ func TestReattachDoesNotCountAttachFailureWhileDockerIsDown(t *testing.T) {
 	reattachWaitLimit = 200 * time.Millisecond
 
 	e.reattach()
+	// The last attach can end with the wait limit while the daemon still handles it.
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	if d.killed {
 		t.Fatal("container was killed although Docker never confirmed the failed attach")
 	}
@@ -285,6 +298,83 @@ func TestReattachRepeatedLossIsNotTerminated(t *testing.T) {
 	defer d.mu.Unlock()
 	if d.killed {
 		t.Fatal("container that could be attached to again was killed")
+	}
+}
+
+// An attach that Docker accepts but does not answer ends after attachTimeout, so a
+// start does not hang on it with the power lock held.
+func TestAttachStopsWaitingWhenDockerDoesNotAnswer(t *testing.T) {
+	d := &reattachDaemon{attach: http.StatusSwitchingProtocols, hang: make(chan struct{})}
+	e := newReattachEnvironment(t, d)
+	release := sync.OnceFunc(func() { close(d.hang) })
+	t.Cleanup(release)
+
+	attachTimeout = 50 * time.Millisecond
+	done := make(chan error, 1)
+	go func() { done <- e.Attach(context.Background()) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Attach() = %v, expected a timeout", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Attach() was still waiting after its timeout")
+	}
+	if e.IsAttached() {
+		t.Fatal("attached although Docker did not answer")
+	}
+
+	// Nobody uses a stream that arrives later, so it is closed.
+	release()
+	var conn net.Conn
+	for i := 0; i < 500 && conn == nil; i++ {
+		time.Sleep(10 * time.Millisecond)
+		d.mu.Lock()
+		if len(d.conns) > 0 {
+			conn = d.conns[0]
+		}
+		d.mu.Unlock()
+	}
+	if conn == nil {
+		t.Fatal("the late attach was not answered")
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("read from the late stream = %v, expected it to be closed", err)
+	}
+}
+
+// An attach that Docker does not answer in time says nothing about the
+// container, so it never leads to a kill.
+func TestReattachDoesNotCountAttachTimeout(t *testing.T) {
+	d := &reattachDaemon{
+		attach:  http.StatusSwitchingProtocols,
+		hang:    make(chan struct{}),
+		inspect: func(int, bool) (int, string) { return http.StatusOK, inspectRunning },
+	}
+	e := newReattachEnvironment(t, d)
+	t.Cleanup(func() { close(d.hang) })
+	attachTimeout = 5 * time.Millisecond
+	reattachWaitLimit = 300 * time.Millisecond
+
+	done := make(chan struct{})
+	go func() {
+		e.reattach()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reattach() hangs on an attach that is not answered")
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.killed {
+		t.Fatal("running container was killed because Docker did not answer the attach")
+	}
+	if d.attaches <= maxAttachFailuresPerWindow {
+		t.Fatalf("attach was tried only %d times", d.attaches)
 	}
 }
 
