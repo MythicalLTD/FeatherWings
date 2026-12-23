@@ -49,6 +49,11 @@ func (nw noopWriter) Write(b []byte) (int, error) {
 // for the purposes of attaching to the container, a second context is created
 // within the function for managing polling.
 func (e *Environment) Attach(ctx context.Context) error {
+	return e.attach(ctx, e.client.ContainerAttach)
+}
+
+// attach does the work of Attach; open asks Docker for the stream.
+func (e *Environment) attach(ctx context.Context, open func(context.Context, string, container.AttachOptions) (types.HijackedResponse, error)) error {
 	if e.IsAttached() {
 		return nil
 	}
@@ -61,7 +66,7 @@ func (e *Environment) Attach(ctx context.Context) error {
 	}
 
 	// Set the stream again with the container.
-	st, err := e.openAttachStream(ctx, opts)
+	st, err := open(ctx, e.Id, opts)
 	if err != nil {
 		return errors.WrapIf(err, "environment/docker: error while attaching to container")
 	}
@@ -116,20 +121,16 @@ func (e *Environment) Attach(ctx context.Context) error {
 	return nil
 }
 
-// attachTimeout is the longest Wings waits for Docker to answer an attach.
-var attachTimeout = 30 * time.Second
-
-// openAttachStream asks Docker for the attach stream and stops waiting when ctx ends
-// or after attachTimeout. Docker's client only uses the context to connect, not while
-// it waits for the answer.
-func (e *Environment) openAttachStream(ctx context.Context, opts container.AttachOptions) (types.HijackedResponse, error) {
-	ctx, cancel := context.WithTimeout(ctx, attachTimeout)
-	defer cancel()
+// containerAttachOrGiveUp is ContainerAttach, but stops waiting when ctx ends.
+// Docker's client only uses the context to connect, not while it waits for the
+// answer. It is only meant for a start, which must not hang with the power lock
+// held: for a container that already runs, a late answer brings its console back.
+func (e *Environment) containerAttachOrGiveUp(ctx context.Context, id string, opts container.AttachOptions) (types.HijackedResponse, error) {
 	var st types.HijackedResponse
 	var err error
 	done := make(chan struct{})
 	go func() {
-		st, err = e.client.ContainerAttach(ctx, e.Id, opts)
+		st, err = e.client.ContainerAttach(ctx, id, opts)
 		close(done)
 	}()
 	select {
@@ -246,15 +247,14 @@ func (e *Environment) reattach() bool {
 
 		// Only a failure Docker confirms right away, by reporting the container
 		// as still running, counts towards terminating it. When Docker can't
-		// be reached or does not answer the attach in time, the attach is simply
-		// tried again.
+		// be reached the attach is simply tried again once it answers.
 		running, err = e.inspectRunning(ctx)
 		switch {
 		case client.IsErrNotFound(err):
 			return false
 		case err == nil && !running:
 			return false
-		case err == nil && running && !errors.Is(aerr, context.DeadlineExceeded):
+		case err == nil && running:
 			if e.recordAttachFailure() >= maxAttachFailuresPerWindow {
 				e.log().WithField("error", aerr).Error("unable to attach to running container, terminating it")
 				if e.terminateUnmanaged(ctx) {
