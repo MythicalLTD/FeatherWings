@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -71,4 +72,72 @@ func TestRuntimeReconciliationHelpers(t *testing.T) {
 			g.Assert(environment.ProcessErrorState).Equal("error")
 		})
 	})
+}
+
+// notRunningEnvironment is an environment whose container is not running.
+type notRunningEnvironment struct {
+	*stateReportEnvironment
+	onInspect func()
+}
+
+func (e *notRunningEnvironment) IsRunning(context.Context) (bool, error) {
+	if e.onInspect != nil {
+		e.onInspect()
+	}
+	return false, nil
+}
+
+// A start re-creates the container after it sets the state to "starting", so the
+// container is not running until the start is done. That server is not desynced.
+func TestReconcileLeavesStartInProgressAlone(t *testing.T) {
+	tests := []struct {
+		name string
+		// state the server is in, and whether a power action holds the lock.
+		state  string
+		locked bool
+		// finishes releases the lock while Docker is asked about the container.
+		finishes bool
+		// age is how long ago the server entered the state.
+		age    time.Duration
+		action string
+		want   string
+	}{
+		{name: "start in progress", state: environment.ProcessStartingState, locked: true, action: "noop", want: environment.ProcessStartingState},
+		{name: "start pulling a large image", state: environment.ProcessStartingState, locked: true, age: 10 * time.Minute, action: "noop", want: environment.ProcessStartingState},
+		{name: "start finishes during the inspect", state: environment.ProcessStartingState, locked: true, finishes: true, action: "noop", want: environment.ProcessStartingState},
+		{name: "starting without a start in progress", state: environment.ProcessStartingState, action: "forced_offline", want: environment.ProcessOfflineState},
+		{name: "running", state: environment.ProcessRunningState, action: "forced_offline", want: environment.ProcessOfflineState},
+		{name: "running with a power action in progress", state: environment.ProcessRunningState, locked: true, action: "forced_offline", want: environment.ProcessOfflineState},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, base := newStateReportServer(t, &stateReportClient{}, tt.state)
+			env := &notRunningEnvironment{stateReportEnvironment: base}
+			s.Environment = env
+			s.initRuntimeTracker()
+			s.runtime.mu.Lock()
+			s.runtime.stateEnteredAt = time.Now().Add(-tt.age)
+			s.runtime.mu.Unlock()
+			if tt.locked {
+				if err := s.powerLock.Acquire(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.finishes {
+				env.onInspect = s.powerLock.Release
+			}
+
+			result, err := s.ReconcileRuntime(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Action != tt.action || env.State() != tt.want {
+				t.Fatalf("got action %q and state %q, want %q and %q", result.Action, env.State(), tt.action, tt.want)
+			}
+			// Otherwise the next pass can see the container run and call the start stuck.
+			if since := time.Since(s.stateEnteredAt()); result.Action == "noop" && since > time.Minute {
+				t.Fatalf("the pull counts as %s of a stuck start", since)
+			}
+		})
+	}
 }
