@@ -1,6 +1,9 @@
 package docker
 
 import (
+	"context"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -26,7 +29,9 @@ type reattachDaemon struct {
 	attaches int
 	inspect  func(n int, killed bool) (int, string)
 	attach   int
-	conns    []net.Conn
+	// hang, when set, holds back the answer to attach requests until it is closed.
+	hang  chan struct{}
+	conns []net.Conn
 }
 
 func (d *reattachDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -44,6 +49,11 @@ func (d *reattachDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/containers/test-server/attach"):
 		d.attaches++
+		if d.hang != nil {
+			d.mu.Unlock()
+			<-d.hang
+			d.mu.Lock()
+		}
 		if d.attach == http.StatusSwitchingProtocols {
 			conn, buf, err := w.(http.Hijacker).Hijack()
 			if err != nil {
@@ -285,6 +295,81 @@ func TestReattachRepeatedLossIsNotTerminated(t *testing.T) {
 	defer d.mu.Unlock()
 	if d.killed {
 		t.Fatal("container that could be attached to again was killed")
+	}
+}
+
+// A start gives up on an attach that Docker accepts but does not answer, so it
+// does not hang with the power lock held.
+func TestStartStopsWaitingForUnansweredAttach(t *testing.T) {
+	d := &reattachDaemon{
+		attach:  http.StatusSwitchingProtocols,
+		hang:    make(chan struct{}),
+		inspect: func(int, bool) (int, string) { return http.StatusOK, inspectStopped },
+	}
+	e := newReattachEnvironment(t, d)
+	e.SetState(environment.ProcessOfflineState)
+	release := sync.OnceFunc(func() { close(d.hang) })
+	t.Cleanup(release)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- e.Start(ctx) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Start() = %v, expected a timeout", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Start() was still waiting for the attach after its context ended")
+	}
+	if state := e.State(); state != environment.ProcessOfflineState {
+		t.Fatalf("state = %q after the failed start, expected offline", state)
+	}
+
+	// The start is over when Docker answers, so the stream is closed and not used.
+	release()
+	var conn net.Conn
+	for i := 0; i < 500 && conn == nil; i++ {
+		time.Sleep(10 * time.Millisecond)
+		d.mu.Lock()
+		if len(d.conns) > 0 {
+			conn = d.conns[0]
+		}
+		d.mu.Unlock()
+	}
+	if conn == nil {
+		t.Fatal("the attach was never requested")
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("read from the late stream = %v, expected it to be closed", err)
+	}
+	if e.IsAttached() {
+		t.Fatal("attached to the stream of a start that already failed")
+	}
+}
+
+// Attaching to a container that already runs is not given up: a late answer
+// still brings its console back.
+func TestAttachUsesLateAnswer(t *testing.T) {
+	d := &reattachDaemon{
+		attach:  http.StatusSwitchingProtocols,
+		hang:    make(chan struct{}),
+		inspect: func(int, bool) (int, string) { return http.StatusOK, inspectRunning },
+	}
+	e := newReattachEnvironment(t, d)
+	t.Cleanup(func() { closeAttached(d) })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	time.AfterFunc(time.Second, func() { close(d.hang) })
+	if err := e.Attach(ctx); err != nil {
+		t.Fatalf("Attach() = %v", err)
+	}
+	if !e.IsAttached() {
+		t.Fatal("not attached after Docker answered")
 	}
 }
 

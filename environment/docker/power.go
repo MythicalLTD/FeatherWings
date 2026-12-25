@@ -165,7 +165,7 @@ func (e *Environment) Start(ctx context.Context) error {
 	//
 	// By explicitly attaching to the instance before we start it, we can immediately
 	// react to errors/output stopping/etc. when starting.
-	if err := e.Attach(actx); err != nil {
+	if err := e.attach(actx, e.containerAttachOrGiveUp); err != nil {
 		return errors.WrapIf(err, "environment/docker: failed to attach to container")
 	}
 

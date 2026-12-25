@@ -49,6 +49,11 @@ func (nw noopWriter) Write(b []byte) (int, error) {
 // for the purposes of attaching to the container, a second context is created
 // within the function for managing polling.
 func (e *Environment) Attach(ctx context.Context) error {
+	return e.attach(ctx, e.client.ContainerAttach)
+}
+
+// attach does the work of Attach; open asks Docker for the stream.
+func (e *Environment) attach(ctx context.Context, open func(context.Context, string, container.AttachOptions) (types.HijackedResponse, error)) error {
 	if e.IsAttached() {
 		return nil
 	}
@@ -61,7 +66,7 @@ func (e *Environment) Attach(ctx context.Context) error {
 	}
 
 	// Set the stream again with the container.
-	st, err := e.client.ContainerAttach(ctx, e.Id, opts)
+	st, err := open(ctx, e.Id, opts)
 	if err != nil {
 		return errors.WrapIf(err, "environment/docker: error while attaching to container")
 	}
@@ -114,6 +119,33 @@ func (e *Environment) Attach(ctx context.Context) error {
 	}(stream)
 
 	return nil
+}
+
+// containerAttachOrGiveUp is ContainerAttach, but stops waiting when ctx ends.
+// Docker's client only uses the context to connect, not while it waits for the
+// answer. It is only meant for a start, which must not hang with the power lock
+// held: for a container that already runs, a late answer brings its console back.
+func (e *Environment) containerAttachOrGiveUp(ctx context.Context, id string, opts container.AttachOptions) (types.HijackedResponse, error) {
+	var st types.HijackedResponse
+	var err error
+	done := make(chan struct{})
+	go func() {
+		st, err = e.client.ContainerAttach(ctx, id, opts)
+		close(done)
+	}()
+	select {
+	case <-done:
+		return st, err
+	case <-ctx.Done():
+		// Close the stream if Docker still answers.
+		go func() {
+			<-done
+			if err == nil {
+				st.Close()
+			}
+		}()
+		return types.HijackedResponse{}, ctx.Err()
+	}
 }
 
 // maxAttachFailuresPerWindow is how many times attaching to a container that
