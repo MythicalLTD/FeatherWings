@@ -21,7 +21,9 @@ type Reservation struct {
 	Port int `json:"port"`
 	Protocol Protocol `json:"protocol"`
 	Owner string `json:"owner,omitempty"`
+	NodeID string `json:"-"`
 	ResolvedAddresses []string `json:"-"`
+	ResolutionWarning string `json:"-"`
 }
 
 // EndpointIdentity is the public connection identity and must remain stable.
@@ -91,6 +93,8 @@ type RoutingRule struct {
 	Destination string `json:"destination,omitempty"`
 	Table string `json:"table,omitempty"`
 	FirewallMark string `json:"firewall_mark,omitempty"`
+	FirewallMarkMask string `json:"firewall_mark_mask,omitempty"`
+	Inverted bool `json:"inverted,omitempty"`
 	InputInterface string `json:"input_interface,omitempty"`
 	OutputInterface string `json:"output_interface,omitempty"`
 }
@@ -138,6 +142,7 @@ type HostSnapshot struct {
 	CapturedAt time.Time `json:"captured_at"`
 	Interfaces []Interface `json:"interfaces"`
 	Listeners []Listener `json:"listeners"`
+	ListenerInventoryComplete bool `json:"listener_inventory_complete"`
 	Routes []Route `json:"routes"`
 	Rules []RoutingRule `json:"rules"`
 	DockerNetworks []DockerNetwork `json:"docker_networks"`

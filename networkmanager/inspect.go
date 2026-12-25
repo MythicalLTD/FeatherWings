@@ -91,6 +91,8 @@ type ipRuleRecord struct {
 	DstLen *int `json:"dstlen"`
 	Table json.RawMessage `json:"table"`
 	FwMark json.RawMessage `json:"fwmark"`
+	FwMask json.RawMessage `json:"fwmask"`
+	Not bool `json:"not"`
 	IIF string `json:"iif"`
 	OIF string `json:"oif"`
 }
@@ -168,17 +170,18 @@ func (h hostInspector) inspectRoutes(ctx context.Context,snapshot *HostSnapshot)
 
 func (h hostInspector) inspectRules(ctx context.Context,snapshot *HostSnapshot) {
 	families:=[]struct{name string; args []string}{{"ipv4",[]string{"-j","rule","show"}},{"ipv6",[]string{"-j","-6","rule","show"}}}
-	for _,family:=range families { out,err:=h.runner.Run(ctx,"ip",family.args...); if err!=nil { snapshot.Warnings=append(snapshot.Warnings,family.name+" policy-rule inventory is unavailable"); continue }; var records []ipRuleRecord; if json.Unmarshal(out,&records)!=nil { snapshot.Warnings=append(snapshot.Warnings,family.name+" policy-rule inventory returned invalid JSON"); continue }; for _,record:=range records { snapshot.Rules=append(snapshot.Rules,RoutingRule{Family:family.name,Priority:rawString(record.Priority),Source:ruleSelector(record.Src,record.SrcLen),Destination:ruleSelector(record.Dst,record.DstLen),Table:rawString(record.Table),FirewallMark:rawString(record.FwMark),InputInterface:record.IIF,OutputInterface:record.OIF}) } }
+	for _,family:=range families { out,err:=h.runner.Run(ctx,"ip",family.args...); if err!=nil { snapshot.Warnings=append(snapshot.Warnings,family.name+" policy-rule inventory is unavailable"); continue }; var records []ipRuleRecord; if json.Unmarshal(out,&records)!=nil { snapshot.Warnings=append(snapshot.Warnings,family.name+" policy-rule inventory returned invalid JSON"); continue }; for _,record:=range records { snapshot.Rules=append(snapshot.Rules,RoutingRule{Family:family.name,Priority:rawString(record.Priority),Source:ruleSelector(record.Src,record.SrcLen),Destination:ruleSelector(record.Dst,record.DstLen),Table:rawString(record.Table),FirewallMark:rawString(record.FwMark),FirewallMarkMask:rawString(record.FwMask),Inverted:record.Not,InputInterface:record.IIF,OutputInterface:record.OIF}) } }
 	sort.Slice(snapshot.Rules,func(i,j int)bool{if snapshot.Rules[i].Family!=snapshot.Rules[j].Family{return snapshot.Rules[i].Family<snapshot.Rules[j].Family};return snapshot.Rules[i].Priority<snapshot.Rules[j].Priority})
 }
 
 func (h hostInspector) inspectListeners(ctx context.Context, snapshot *HostSnapshot) {
+	snapshot.ListenerInventoryComplete = true
 	for _, entry := range []struct { protocol Protocol; args []string }{
 		{ProtocolTCP, []string{"-H", "-ltn"}},
 		{ProtocolUDP, []string{"-H", "-lun"}},
 	} {
 		out, err := h.runner.Run(ctx, "ss", entry.args...)
-		if err != nil { snapshot.Warnings = append(snapshot.Warnings, "host "+string(entry.protocol)+" listeners could not be inventoried"); continue }
+		if err != nil { snapshot.ListenerInventoryComplete = false; snapshot.Warnings = append(snapshot.Warnings, "host "+string(entry.protocol)+" listeners could not be inventoried"); continue }
 		snapshot.Listeners = append(snapshot.Listeners, parseSSListeners(out, entry.protocol)... )
 	}
 	sort.Slice(snapshot.Listeners, func(i, j int) bool {

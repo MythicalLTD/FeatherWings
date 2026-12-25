@@ -120,13 +120,36 @@ func ValidateTransition(previous, desired Contract, allowedRemovals []string) er
 	return nil
 }
 
-func validateEffectiveReservationOverlaps(reservations []Reservation) error {
-	for i, reservation := range reservations {
-		for _, existing := range reservations[:i] {
-			if reservationsOverlap(existing, reservation) && !sameBuiltInListenerFamily(existing, reservation) {
-				return fmt.Errorf("protected ports %q and %q overlap", existing.Name, reservation.Name)
+func validateEffectiveReservationOverlaps(reservations []Reservation, localNodeID ...string) error {
+	type listenerKey struct { protocol Protocol; port int }
+	exact:=make(map[listenerKey]map[string][]Reservation);wild4:=make(map[listenerKey][]Reservation);wild6:=make(map[listenerKey][]Reservation);wildAny:=make(map[listenerKey][]Reservation)
+	addressesFor:=func(r Reservation)[]string{out:=[]string{normalizeAddress(r.Address)};for _,a:=range r.ResolvedAddresses{out=append(out,normalizeAddress(a))};return out}
+	nodeID:="";if len(localNodeID)>0{nodeID=strings.TrimSpace(localNodeID[0])}
+	check:=func(current,existing Reservation)error{
+		if current.Owner=="featherproxy"&&existing.Owner=="featherproxy"&&current.NodeID!=""&&existing.NodeID!=""&&current.NodeID!=existing.NodeID{return nil}
+		if nodeID==""&&((current.Owner=="featherproxy"&&existing.Owner!="featherproxy")||(existing.Owner=="featherproxy"&&current.Owner!="featherproxy")){return nil}
+		if reservationsOverlap(existing,current)&&!sameBuiltInListenerFamily(existing,current){return fmt.Errorf("protected ports %q and %q overlap",existing.Name,current.Name)};return nil
+	}
+	for _,current:=range reservations{
+		key:=listenerKey{protocol:current.Protocol,port:current.Port};if exact[key]==nil{exact[key]=make(map[string][]Reservation)}
+		for _,address:=range addressesFor(current){
+			candidates:=make([]Reservation,0,8);candidates=append(candidates,exact[key][address]...);parsed,parseErr:=netip.ParseAddr(address)
+			switch{
+			case address=="0.0.0.0":
+				candidates=append(candidates,wild4[key]...);candidates=append(candidates,wild6[key]...);candidates=append(candidates,wildAny[key]...)
+				for known,entries:=range exact[key]{if ip,err:=netip.ParseAddr(known);err==nil&&ip.Is4(){candidates=append(candidates,entries...)}}
+			case address=="::"||address=="*":
+				candidates=append(candidates,wild4[key]...);candidates=append(candidates,wild6[key]...);candidates=append(candidates,wildAny[key]...)
+				for _,entries:=range exact[key]{candidates=append(candidates,entries...)}
+			case parseErr==nil&&parsed.Is4():candidates=append(candidates,wild4[key]...);candidates=append(candidates,wild6[key]...);candidates=append(candidates,wildAny[key]...)
+			case parseErr==nil&&parsed.Is6():candidates=append(candidates,wild6[key]...);candidates=append(candidates,wildAny[key]...)
+			default:candidates=append(candidates,wild4[key]...);candidates=append(candidates,wild6[key]...);candidates=append(candidates,wildAny[key]...)
 			}
+			if address=="localhost"{candidates=append(candidates,exact[key]["127.0.0.1"]...);candidates=append(candidates,exact[key]["::1"]...)}
+			if address=="127.0.0.1"||address=="::1"{candidates=append(candidates,exact[key]["localhost"]...)}
+			for _,existing:=range candidates{if err:=check(current,existing);err!=nil{return err}}
 		}
+		for _,address:=range addressesFor(current){exact[key][address]=append(exact[key][address],current);switch address{case "0.0.0.0":wild4[key]=append(wild4[key],current);case "::":wild6[key]=append(wild6[key],current);case "*":wildAny[key]=append(wildAny[key],current)}}
 	}
 	return nil
 }
@@ -243,31 +266,29 @@ func reservationHasExactAddress(reservation Reservation, address string) bool {
 // recording every concrete address used by allocation conflict checks.
 func resolveReservationAddresses(ctx context.Context, reservations []Reservation) ([]Reservation, error) {
 	resolved := append([]Reservation(nil), reservations...)
+	historicalBuiltins:=make(map[string]struct{})
+	for _,reservation:=range reservations{if marker:=strings.Index(reservation.Name,"-config-");marker>0{baseName:=reservation.Name[:marker];if isBuiltInWingsName(baseName){historicalBuiltins[baseName]=struct{}{}}}}
 	for i := range resolved {
 		host := strings.TrimSpace(resolved[i].Address)
 		if _, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil || isWildcard(host) { continue }
-		answers, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-		if err != nil { return nil, fmt.Errorf("resolve protected listener %q address %q: %w", resolved[i].Name, host, err) }
-		addresses := make([]string, 0, len(answers))
-		seen := make(map[string]struct{}, len(answers))
-		for _, answer := range answers {
-			address := normalizeAddress(answer.String())
-			if _, exists := seen[address]; exists { continue }
-			seen[address] = struct{}{}
-			addresses = append(addresses, address)
-		}
-		if len(addresses) == 0 { return nil, fmt.Errorf("protected listener %q hostname %q resolved to no addresses", resolved[i].Name, host) }
-		sort.Strings(addresses)
-		resolved[i].ResolvedAddresses = addresses
+		addresses:=append([]string(nil),resolved[i].ResolvedAddresses...);seen:=make(map[string]struct{},len(addresses)+2);for _,a:=range addresses{seen[normalizeAddress(a)]=struct{}{}}
+		answers,err:=net.DefaultResolver.LookupIPAddr(ctx,host)
+		if err!=nil{if ctxErr:=ctx.Err();ctxErr!=nil{return nil,ctxErr};if len(addresses)==0{if _,historical:=historicalBuiltins[resolved[i].Name];historical{resolved[i].ResolutionWarning=fmt.Sprintf("historical listener %q hostname %q no longer resolves; retaining its hostname reservation",resolved[i].Name,host);continue};return nil,fmt.Errorf("resolve protected listener %q address %q: %w",resolved[i].Name,host,err)};continue}
+		for _,answer:=range answers{address:=normalizeAddress(answer.String());if _,exists:=seen[address];exists{continue};seen[address]=struct{}{};addresses=append(addresses,address)}
+		if len(addresses)==0{return nil,fmt.Errorf("protected listener %q hostname %q resolved to no addresses",resolved[i].Name,host)}
+		sort.Strings(addresses);resolved[i].ResolvedAddresses=addresses
 	}
 	return resolved, nil
 }
 
-func sameReservation(left, right Reservation) bool {
-	return strings.TrimSpace(left.Name) == strings.TrimSpace(right.Name) &&
-		normalizeAddress(left.Address) == normalizeAddress(right.Address) &&
-		left.Port == right.Port && left.Protocol == right.Protocol && equalStrings(left.ResolvedAddresses, right.ResolvedAddresses)
+func preserveReservationResolutions(previous,candidate []Reservation)[]Reservation{
+	out:=append([]Reservation(nil),candidate...)
+	for i:=range out{for _,old:=range previous{if old.Name==out[i].Name&&old.Address==out[i].Address&&old.Port==out[i].Port&&old.Protocol==out[i].Protocol&&old.Owner==out[i].Owner&&old.NodeID==out[i].NodeID{
+		seen:=make(map[string]struct{},len(out[i].ResolvedAddresses)+len(old.ResolvedAddresses));for _,a:=range out[i].ResolvedAddresses{seen[normalizeAddress(a)]=struct{}{}}
+		for _,a:=range old.ResolvedAddresses{k:=normalizeAddress(a);if _,ok:=seen[k];ok{continue};seen[k]=struct{}{};out[i].ResolvedAddresses=append(out[i].ResolvedAddresses,k)};break
+	}}};return out
 }
+func sameReservation(left,right Reservation)bool{return strings.TrimSpace(left.Name)==strings.TrimSpace(right.Name)&&normalizeAddress(left.Address)==normalizeAddress(right.Address)&&left.Port==right.Port&&left.Protocol==right.Protocol&&left.Owner==right.Owner&&left.NodeID==right.NodeID&&equalStrings(left.ResolvedAddresses,right.ResolvedAddresses)}
 
 func sameIdentity(left, right EndpointIdentity) bool {
 	return normalizeAddress(left.Address) == normalizeAddress(right.Address) &&

@@ -309,6 +309,7 @@ func featherProxyReservationsFromTopology(topology featherProxyTopology, nodeID 
 			Port: listener.port,
 			Protocol: Protocol(strings.ToLower(proxy.Protocol)),
 			Owner: "featherproxy",
+			NodeID: proxy.NodeID,
 		})
 	}
 	return reservations, nil
@@ -350,6 +351,8 @@ func EffectiveReservations(contract Contract, localNodeID ...string) ([]Reservat
 	}
 	proxies, err := featherProxyReservationsForContract(contract, localNodeID...)
 	if err != nil { return nil, err }
+	nodeID := ""
+	if len(localNodeID)>0 { nodeID=strings.TrimSpace(localNodeID[0]) }
 	// The topology decoder has already checked proxy-to-proxy overlaps within
 	// each node. Compare each proxy only with reservations from other sources,
 	// then use a compact address index for the no-local-identity case where
@@ -360,11 +363,11 @@ func EffectiveReservations(contract Contract, localNodeID ...string) ([]Reservat
 	for _, proxy := range proxies {
 		for _, existing := range reservations[:explicitReservationCount] {
 			if existing.Name == proxy.Name { return nil, fmt.Errorf("FeatherProxy listener name %q is already reserved", proxy.Name) }
-			if reservationOverlaps(existing, proxy.Address, proxy.Port, proxy.Protocol) {
+			if nodeID != "" && reservationOverlaps(existing, proxy.Address, proxy.Port, proxy.Protocol) {
 				return nil, fmt.Errorf("FeatherProxy listener %q conflicts with protected port %q", proxy.Name, existing.Name)
 			}
 		}
-		key := featherProxyListenerKey{protocol: strings.ToLower(string(proxy.Protocol)), port: proxy.Port}
+		key := featherProxyListenerKey{nodeID: proxy.NodeID, protocol: strings.ToLower(string(proxy.Protocol)), port: proxy.Port}
 		host := normalizeAddress(proxy.Address)
 		hosts := proxyListeners[key]
 		if existing, found := hosts[host]; found {
