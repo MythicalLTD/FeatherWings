@@ -327,7 +327,7 @@ func (s *Server) Sync() error {
 					}
 					if incoming.Build.DiskSpace > 0 {
 						requestedLimit := incoming.Build.DiskSpace * 1024 * 1024
-						if currentLimit := s.DiskSpace()
+						currentLimit := s.DiskSpace()
 						if currentLimit == 0 || requestedLimit < currentLimit {
 							if limitErr := s.syncDiskLimitTo(requestedLimit); limitErr != nil {
 								s.Log().WithField("error", limitErr).Warn("failed to apply reduced disk limit while rejecting conflicting allocations")
