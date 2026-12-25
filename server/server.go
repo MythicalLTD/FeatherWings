@@ -327,16 +327,20 @@ func (s *Server) Sync() error {
 					}
 					if incoming.Build.DiskSpace > 0 {
 						requestedLimit := incoming.Build.DiskSpace * 1024 * 1024
+						s.diskLimitMu.Lock()
 						currentLimit := s.DiskSpace()
 						if currentLimit == 0 || requestedLimit < currentLimit {
-							if limitErr := s.syncDiskLimitTo(requestedLimit); limitErr != nil {
+							if limitErr := s.syncDiskLimitLocked(requestedLimit); limitErr != nil {
 								s.Log().WithField("error", limitErr).Warn("failed to apply reduced disk limit while rejecting conflicting allocations")
 							} else {
 								s.cfg.mu.Lock()
-								if incoming.Build.DiskSpace < s.cfg.Build.DiskSpace { s.cfg.Build.DiskSpace = incoming.Build.DiskSpace }
+								if s.cfg.Build.DiskSpace == 0 || incoming.Build.DiskSpace < s.cfg.Build.DiskSpace {
+									s.cfg.Build.DiskSpace = incoming.Build.DiskSpace
+								}
 								s.cfg.mu.Unlock()
 							}
 						}
+						s.diskLimitMu.Unlock()
 					}
 				}
 				return &networkmanager.AllocationConflictError{Conflicts: conflicts}
