@@ -505,7 +505,13 @@ func (m *Manager) refreshProxyProtection(ctx context.Context, host HostSnapshot)
 	defer unlockAllocations()
 	if err := waitForContextLock(ctx, m.mu.TryLock); err != nil { return err }
 	defer m.mu.Unlock()
-	freshHost,freshErr:=inspectFresh(m.inspector,ctx);if freshErr!=nil{m.proxyBaselineUnavailable=true;return fmt.Errorf("refresh host inventory under allocation admission: %w",freshErr)};host=freshHost
+	freshHost, freshErr := inspectFresh(m.inspector, ctx)
+	if freshErr != nil { m.proxyBaselineUnavailable = true; return fmt.Errorf("refresh host inventory under allocation admission: %w", freshErr) }
+	if freshHost.FeatherProxy == nil || !freshHost.FeatherProxy.Enabled || !freshHost.FeatherProxy.Available {
+		m.proxyBaselineUnavailable = true
+		return fmt.Errorf("FeatherProxy agent became unavailable while refreshing listener protection")
+	}
+	host = freshHost
 	base := cloneContract(m.contract)
 	live := cloneContract(base)
 	live.FeatherProxyTopology = append([]byte(nil), host.FeatherProxy.Topology...)
@@ -623,15 +629,23 @@ func unavailableAllocationConflicts(bindings []AllocationBinding) []PortConflict
 
 func appendUniqueReservations(existing, additions []Reservation) []Reservation {
 	out := append([]Reservation(nil), existing...)
-	seen := make(map[string]struct{}, len(out)+len(additions))
-	for _, reservation := range out {
-		key := fmt.Sprintf("%s|%s|%d|%s|%s", reservation.Name, reservation.Address, reservation.Port, reservation.Protocol, strings.Join(reservation.ResolvedAddresses, ","))
-		seen[key] = struct{}{}
-	}
+	index := make(map[string]int, len(out)+len(additions))
+	keyFor := func(r Reservation) string { return fmt.Sprintf("%s|%s|%d|%s|%s|%s", r.Name, r.Address, r.Port, r.Protocol, r.Owner, r.NodeID) }
+	for i, reservation := range out { index[keyFor(reservation)] = i }
 	for _, reservation := range additions {
-		key := fmt.Sprintf("%s|%s|%d|%s|%s", reservation.Name, reservation.Address, reservation.Port, reservation.Protocol, strings.Join(reservation.ResolvedAddresses, ","))
-		if _, ok := seen[key]; ok { continue }
-		seen[key] = struct{}{}
+		key := keyFor(reservation)
+		if i, ok := index[key]; ok {
+			seen := make(map[string]struct{}, len(out[i].ResolvedAddresses)+len(reservation.ResolvedAddresses))
+			for _, address := range out[i].ResolvedAddresses { seen[normalizeAddress(address)] = struct{}{} }
+			for _, address := range reservation.ResolvedAddresses {
+				normalized := normalizeAddress(address)
+				if _, exists := seen[normalized]; exists { continue }
+				seen[normalized] = struct{}{}
+				out[i].ResolvedAddresses = append(out[i].ResolvedAddresses, normalized)
+			}
+			continue
+		}
+		index[key] = len(out)
 		out = append(out, reservation)
 	}
 	return out
