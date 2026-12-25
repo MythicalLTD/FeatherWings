@@ -11,24 +11,41 @@ import (
 // the override was set, so a change takes effect on open connections without
 // waiting for the token to expire.
 type PermissionOverride struct {
-	Permissions  []string
+	Permissions []string
+	SetAt       time.Time
+	// IgnoredFiles only counts when IgnoredSetAt is set: the Panel leaves the
+	// patterns out when just the permissions changed.
 	IgnoredFiles []string
-	SetAt        time.Time
+	IgnoredSetAt time.Time
 }
 
-var permissionOverrides sync.Map
+var (
+	permissionOverrides sync.Map
+	// pushMu keeps concurrent pushes from dropping each other's patterns.
+	pushMu sync.Mutex
+)
 
 func overrideKey(server, user string) string {
 	return server + ":" + user
 }
 
-// SetPushedPermissions stores the permissions for the user on the server.
+// SetPushedPermissions stores the permissions for the user on the server. A nil
+// ignoredFiles keeps the patterns that apply now; an empty list removes them.
 func SetPushedPermissions(server, user string, permissions, ignoredFiles []string) {
-	permissionOverrides.Store(overrideKey(server, user), &PermissionOverride{
-		Permissions:  append([]string(nil), permissions...),
-		IgnoredFiles: append([]string(nil), ignoredFiles...),
-		SetAt:        time.Now(),
-	})
+	pushMu.Lock()
+	defer pushMu.Unlock()
+
+	o := &PermissionOverride{
+		Permissions: append([]string(nil), permissions...),
+		SetAt:       time.Now(),
+	}
+	if ignoredFiles != nil {
+		o.IgnoredFiles = append([]string(nil), ignoredFiles...)
+		o.IgnoredSetAt = o.SetAt
+	} else if prev, ok := GetPushedPermissions(server, user); ok {
+		o.IgnoredFiles, o.IgnoredSetAt = prev.IgnoredFiles, prev.IgnoredSetAt
+	}
+	permissionOverrides.Store(overrideKey(server, user), o)
 }
 
 // GetPushedPermissions returns the pushed permissions for the user on the
@@ -81,8 +98,8 @@ func ClearPushedPermissionsForUser(user string) {
 // patterns carried by the token itself.
 func EffectiveIgnoredFiles(server, user string, issuedAt time.Time, own []string) []string {
 	if server != "" && user != "" {
-		if o, ok := GetPushedPermissions(server, user); ok {
-			if issuedAt.IsZero() || !issuedAt.After(o.SetAt) {
+		if o, ok := GetPushedPermissions(server, user); ok && !o.IgnoredSetAt.IsZero() {
+			if issuedAt.IsZero() || !issuedAt.After(o.IgnoredSetAt) {
 				return o.IgnoredFiles
 			}
 		}

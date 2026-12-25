@@ -201,6 +201,9 @@ func (s *Server) ReconcileRuntime(ctx context.Context) (ReconcileResult, error) 
 	}
 
 	state := s.Environment.State()
+	// Environment.Start sets "starting" before it re-creates and starts the container.
+	// Check the lock before the inspect, as the start can finish while it runs.
+	startInProgress := state == environment.ProcessStartingState && s.ExecutingPowerAction()
 	inspectCtx, cancel := context.WithTimeout(ctx, timeout)
 	running, err := s.Environment.IsRunning(inspectCtx)
 	cancel()
@@ -229,6 +232,13 @@ func (s *Server) ReconcileRuntime(ctx context.Context) (ReconcileResult, error) 
 
 	// Container missing while Wings thinks it is online.
 	if client.IsErrNotFound(err) || (err == nil && !running) {
+		if startInProgress {
+			// The start sets the server offline itself when it fails. It can pull an image for
+			// longer than stuckStarting, so that time only counts once the container runs.
+			s.noteStateEntered()
+			s.setRuntimeStatus(RuntimeStatusOK, "")
+			return ReconcileResult{Action: "noop", Status: RuntimeStatusOK}, nil
+		}
 		if state == environment.ProcessRunningState || state == environment.ProcessStartingState {
 			msg := "tracked as online but container is not running"
 			s.setRuntimeStatus(RuntimeStatusDesynced, msg)

@@ -391,6 +391,23 @@ func TestWSPermissionsAndInvalidate(t *testing.T) {
 	require.Equal(t, []string{"websocket.connect", "control.console"}, o.Permissions)
 	require.Equal(t, []string{"/x"}, o.IgnoredFiles)
 
+	// Leaving ignored_files out keeps the patterns, an empty list removes them,
+	// and either way open SFTP sessions end.
+	old := time.Now().Add(-time.Minute)
+	for _, tc := range []struct {
+		push map[string]any
+		want []string
+	}{
+		{map[string]any{"user": user, "permissions": []string{"websocket.connect"}}, []string{"/x"}},
+		{map[string]any{"user": user, "permissions": []string{"websocket.connect"}, "ignored_files": []string{}}, nil},
+	} {
+		sftp := d.server.Sftp().Context(user)
+		status, body = d.do(t, http.MethodPost, d.api("/ws/permissions"), map[string]any{"user_permissions": []map[string]any{tc.push}})
+		require.Equal(t, http.StatusOK, status, string(body))
+		require.Equal(t, tc.want, tokens.EffectiveIgnoredFiles(denylistTestServerUuid, user, old, []string{"/own"}))
+		require.Error(t, sftp.Err())
+	}
+
 	status, _ = d.do(t, http.MethodPost, d.api("/ws/permissions"), map[string]any{"user_permissions": []map[string]any{{"permissions": []string{}}}})
 	require.Equal(t, http.StatusBadRequest, status)
 

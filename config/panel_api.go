@@ -83,13 +83,12 @@ type CreatePanelNodeRequest struct {
 	SFTPSubdomain      *string `json:"sftp_subdomain"`
 }
 
-// PanelAPIClientInfo is returned by POST /api/user/api-clients/validate.
+// PanelAPIClientInfo describes an API key and the user it belongs to.
 type PanelAPIClientInfo struct {
-	Valid      bool   `json:"valid"`
-	ID         int    `json:"id"`
-	Name       string `json:"name"`
-	Username   string `json:"-"`
-	UserEmail  string `json:"-"`
+	ID        int
+	Name      string
+	Username  string
+	UserEmail string
 }
 
 // OAuth2DeviceStartResponse is returned by POST /api/user/api-clients/oauth2/device.
@@ -183,70 +182,74 @@ func newPanelHTTPClient(allowInsecure bool) *http.Client {
 	}
 }
 
-// ValidateAPIClient checks that an API key is valid via POST /api/user/api-clients/validate.
-func ValidateAPIClient(ctx context.Context, baseURL, publicKey string, allowInsecure bool) (*PanelAPIClientInfo, error) {
-	body, err := json.Marshal(map[string]string{"public_key": publicKey})
-	if err != nil {
-		return nil, err
-	}
-
-	client := newPanelHTTPClient(allowInsecure)
-	req, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodPost,
-		NormalizePanelURL(baseURL)+"/api/user/api-clients/validate",
-		bytes.NewReader(body),
-	)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-
-	res, err := client.Do(req)
-	if err != nil {
-		return nil, errors.Wrap(err, "panel: failed to validate API key")
-	}
-	defer res.Body.Close()
-
-	raw, err := io.ReadAll(res.Body)
-	if err != nil {
-		return nil, errors.Wrap(err, "panel: failed to read validate response")
-	}
-
-	var envelope panelEnvelope
-	if err := json.Unmarshal(raw, &envelope); err != nil {
-		return nil, errors.Wrap(err, "panel: invalid validate response")
-	}
-	if !envelope.Success {
-		return nil, panelAPIError(envelope, "panel rejected the API key")
-	}
-
-	var data struct {
-		Valid     bool `json:"valid"`
-		APIClient struct {
-			ID   int    `json:"id"`
-			Name string `json:"name"`
-		} `json:"api_client"`
+// ResolveAPIClient checks the API key against the panel and returns who it
+// belongs to. publicKey identifies the key's own entry, so it can be deleted
+// once it is no longer needed. The ID is 0 when that entry was not found.
+func (api *PanelAPI) ResolveAPIClient(ctx context.Context, publicKey string) (*PanelAPIClientInfo, error) {
+	var session struct {
 		User struct {
 			Username string `json:"username"`
 			Email    string `json:"email"`
-		} `json:"user"`
+		} `json:"user_info"`
 	}
-	if err := json.Unmarshal(envelope.Data, &data); err != nil {
-		return nil, errors.Wrap(err, "panel: invalid validate payload")
-	}
-	if !data.Valid {
-		return nil, errors.New("panel: API key is not valid")
+	if err := api.getJSON(ctx, "/api/user/session", &session); err != nil {
+		return nil, err
 	}
 
-	return &PanelAPIClientInfo{
-		Valid:     true,
-		ID:        data.APIClient.ID,
-		Name:      data.APIClient.Name,
-		Username:  data.User.Username,
-		UserEmail: data.User.Email,
-	}, nil
+	info := &PanelAPIClientInfo{
+		Username:  session.User.Username,
+		UserEmail: session.User.Email,
+	}
+	// The key works at this point. Failing to find its entry only means it
+	// cannot be cleaned up automatically, which the caller reports.
+	if id, name, err := api.findAPIClient(ctx, publicKey); err == nil {
+		info.ID, info.Name = id, name
+	}
+	return info, nil
+}
+
+// findAPIClient returns the ID and name of the user's API client with the
+// given public key. The list only contains a preview of each key, so matches
+// are confirmed against the full entry.
+func (api *PanelAPI) findAPIClient(ctx context.Context, publicKey string) (int, string, error) {
+	publicKey = strings.TrimSpace(publicKey)
+	if publicKey == "" {
+		return 0, "", errors.New("panel: no public key to look up")
+	}
+	for page := 1; ; page++ {
+		var list struct {
+			Clients []struct {
+				ID      int    `json:"id"`
+				Preview string `json:"public_key_preview"`
+			} `json:"api_clients"`
+			Pagination struct {
+				HasNext bool `json:"has_next"`
+			} `json:"pagination"`
+		}
+		if err := api.getJSON(ctx, fmt.Sprintf("/api/user/api-clients?page=%d&limit=100", page), &list); err != nil {
+			return 0, "", err
+		}
+		for _, c := range list.Clients {
+			// Panels before v1.6.0 do not send a preview.
+			if !strings.HasPrefix(publicKey, c.Preview) {
+				continue
+			}
+			var client struct {
+				ID        int    `json:"id"`
+				Name      string `json:"name"`
+				PublicKey string `json:"public_key"`
+			}
+			if err := api.getJSON(ctx, fmt.Sprintf("/api/user/api-clients/%d", c.ID), &client); err != nil {
+				return 0, "", err
+			}
+			if client.PublicKey == publicKey {
+				return client.ID, client.Name, nil
+			}
+		}
+		if !list.Pagination.HasNext || len(list.Clients) == 0 {
+			return 0, "", errors.New("panel: API client not found")
+		}
+	}
 }
 
 // StartOAuth2Device starts the callback-less OAuth2 device authorization flow.

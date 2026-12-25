@@ -37,13 +37,12 @@ func resolveJoinDataViaOAuth() (string, error) {
 		return "", err
 	}
 
-	apiKey := credentials.PublicKey
-	if apiKey == "" {
-		apiKey = credentials.PrivateKey
-	}
+	// The private key is the credential; panels since v1.6.0 reject the public
+	// key as a Bearer token.
+	panel := config.NewPanelAPI(panelURL, credentials.PrivateKey, configureFlags.AllowInsecure)
 
 	validateCtx, validateCancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	clientInfo, err := config.ValidateAPIClient(validateCtx, panelURL, credentials.PublicKey, configureFlags.AllowInsecure)
+	clientInfo, err := panel.ResolveAPIClient(validateCtx, credentials.PublicKey)
 	validateCancel()
 	if err != nil {
 		return "", err
@@ -51,7 +50,6 @@ func resolveJoinDataViaOAuth() (string, error) {
 
 	fmt.Printf("%s Authorized as %s\n\n", lipConfigureOK().Render("✓"), clientInfo.Username)
 
-	panel := config.NewPanelAPI(panelURL, apiKey, configureFlags.AllowInsecure)
 	nodeInput, err := promptConfigureNodeDetails(context.Background(), panel, callbackHost.Host, clientInfo)
 	if err != nil {
 		return "", err
@@ -266,8 +264,11 @@ func promptConfigureNodeDetails(ctx context.Context, panel *config.PanelAPI, nod
 }
 
 func maybeRevokeOAuthAPIKey(ctx context.Context, panel *config.PanelAPI, clientInfo *config.PanelAPIClientInfo) error {
-	if clientInfo == nil || clientInfo.ID <= 0 {
+	if configureFlags.KeepOAuthKey {
 		return nil
+	}
+	if clientInfo == nil || clientInfo.ID <= 0 {
+		return fmt.Errorf("could not find the temporary OAuth API key on the panel; delete it under Account > API Keys")
 	}
 
 	revoke, err := promptRevokeOAuthAPIKey(clientInfo.Name)
