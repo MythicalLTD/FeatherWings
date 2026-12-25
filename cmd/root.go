@@ -289,7 +289,7 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 	}
 	if config.Get().System.FastDL.Enabled {
 		protectedPorts = append(protectedPorts, networkmanager.Reservation{
-			Name: "wings-fastdl", Address: "0.0.0.0", Port: config.Get().System.FastDL.Port, Protocol: networkmanager.ProtocolTCP, Owner: "featherwings",
+			Name: "wings-fastdl", Address: "::", Port: config.Get().System.FastDL.Port, Protocol: networkmanager.ProtocolTCP, Owner: "featherwings",
 		})
 	}
 	metrics := config.Get().Metrics
@@ -333,24 +333,18 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 		AllocationFirewall: allocReconciler,
 		Store: contractStore,
 		Drivers: []networkmanager.Driver{networkmanager.NewFeatherProxyTopologyDriver(nil)},
-		Allocations: func() []networkmanager.AllocationBinding {
-			servers := manager.All()
-			out := make([]networkmanager.AllocationBinding, 0)
-			for _, serv := range servers {
-				allocation := serv.Config().AllocationsSnapshot()
-				out = append(out, networkmanager.BindingsFromAllocations(serv.ID(), allocation)...)
-				if published, ok := serv.Environment.(interface { PublishedPortBindings(context.Context) ([]environment.PublishedPortBinding, error) }); ok {
-					bindings, inspectErr := published.PublishedPortBindings(cmd.Context())
-					if inspectErr != nil {
-						log.WithFields(log.Fields{"server": serv.ID(), "error": inspectErr}).Warn("failed to inspect effective Docker port bindings for allocation inventory")
-					} else {
-						for _, binding := range bindings {
-							out = append(out, networkmanager.AllocationBinding{ServerID: serv.ID(), Address: binding.Address, Port: binding.Port, Protocol: networkmanager.Protocol(binding.Protocol)})
-						}
-					}
+		AllocationInventory: func(ctx context.Context) ([]networkmanager.AllocationBinding, error) {
+			servers:=manager.All();out:=make([]networkmanager.AllocationBinding,0)
+			for _,serv:=range servers {
+				allocation:=serv.Config().AllocationsSnapshot()
+				out=append(out,networkmanager.BindingsFromAllocations(serv.ID(),allocation)...)
+				if published,ok:=serv.Environment.(interface{PublishedPortBindings(context.Context)([]environment.PublishedPortBinding,error)});ok{
+					bindings,inspectErr:=published.PublishedPortBindings(ctx)
+					if inspectErr!=nil{return nil,fmt.Errorf("inspect effective Docker port bindings for server %s: %w",serv.ID(),inspectErr)}
+					for _,binding:=range bindings{out=append(out,networkmanager.AllocationBinding{ServerID:serv.ID(),Address:binding.Address,Port:binding.Port,Protocol:networkmanager.Protocol(binding.Protocol)})}
 				}
 			}
-			return out
+			return out,nil
 		},
 	})
 	if err != nil {

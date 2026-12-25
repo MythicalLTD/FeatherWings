@@ -62,13 +62,10 @@ func (d *featherProxyTopologyDriver) Plan(ctx context.Context, previous, desired
 	plan.featherProxyClient = client
 	system,err:=client.System(ctx);if err!=nil{return DriverPlan{},&FeatherProxyAgentError{Err:err}}
 	plan.featherProxyNodeID = strings.TrimSpace(system.NodeID)
-	if plan.featherProxyNodeID != "" {
-		if _, exists := desiredTopology.peersByID[plan.featherProxyNodeID]; !exists { return DriverPlan{}, fmt.Errorf("FeatherProxy agent node %q is not present in the desired topology", plan.featherProxyNodeID) }
-	}
 	if !system.Capabilities["private_networks"]{return DriverPlan{},fmt.Errorf("FeatherProxy agent does not advertise private_networks capability")}
 	currentRaw,err:=readFeatherProxyTopology(ctx,client);if err!=nil{return DriverPlan{},&FeatherProxyAgentError{Err:err}}
-	currentTopology,err:=decodeFeatherProxyTopology(currentRaw);if err!=nil{return DriverPlan{},fmt.Errorf("current FeatherProxy topology is invalid: %w",err)}
-	if system.Revision!=currentTopology.Revision{return DriverPlan{},fmt.Errorf("FeatherProxy reports revision %d but topology endpoint reports %d",system.Revision,currentTopology.Revision)}
+	currentTopology,err:=decodeFeatherProxyTopology(currentRaw);if err!=nil{return DriverPlan{},&FeatherProxyAgentError{Err:fmt.Errorf("current FeatherProxy topology is invalid: %w",err)}}
+	if system.Revision!=currentTopology.Revision{return DriverPlan{},&FeatherProxyAgentError{Err:fmt.Errorf("FeatherProxy reports revision %d but topology endpoint reports %d",system.Revision,currentTopology.Revision)}}
 if len(previous.FeatherProxyTopology)>0 {
 		storedTopology,decodeErr:=topologyForContract(previous);if decodeErr!=nil{return DriverPlan{},fmt.Errorf("stored FeatherProxy topology is invalid: %w",decodeErr)}
 		// A rollback can restore the exact stored topology content at a newer,
@@ -83,6 +80,7 @@ if desiredTopology.Revision < currentTopology.Revision {
 		if sameFeatherProxyTopologyContent(desiredTopology, currentTopology) { return DriverPlan{}, &FeatherProxyTopologyStaleError{Current:currentTopology.Revision, Desired:desiredTopology.Revision} }
 		return DriverPlan{}, &FeatherProxyTopologyRebaseError{Current:currentTopology.Revision, Desired:desiredTopology.Revision}
 	}
+	if plan.featherProxyNodeID!="" { if _,exists:=desiredTopology.peersByID[plan.featherProxyNodeID];!exists{return DriverPlan{},fmt.Errorf("FeatherProxy agent node %q is not present in the desired topology",plan.featherProxyNodeID)} }
 	if err := validateFeatherProxyTopologyTransition(currentTopology, desiredTopology, desired.allowedRemovals); err != nil { return DriverPlan{}, err }
 	if desiredTopology.Revision == currentTopology.Revision {
 		if equalJSON(currentRaw,desired.FeatherProxyTopology) {
@@ -235,10 +233,8 @@ func putFeatherProxyTopology(ctx context.Context,client FeatherProxyTopologyClie
 }
 
 func equalJSON(left,right []byte)bool{
-	var leftValue,rightValue any
-	if err:=json.Unmarshal(left,&leftValue);err!=nil{return false}
-	if err:=json.Unmarshal(right,&rightValue);err!=nil{return false}
-	leftCanonical,err:=json.Marshal(leftValue);if err!=nil{return false}
-	rightCanonical,err:=json.Marshal(rightValue);if err!=nil{return false}
+	decode:=func(raw []byte)(any,error){decoder:=json.NewDecoder(bytes.NewReader(raw));decoder.UseNumber();var value any;if err:=decoder.Decode(&value);err!=nil{return nil,err};return value,nil}
+	leftValue,err:=decode(left);if err!=nil{return false};rightValue,err:=decode(right);if err!=nil{return false}
+	leftCanonical,err:=json.Marshal(leftValue);if err!=nil{return false};rightCanonical,err:=json.Marshal(rightValue);if err!=nil{return false}
 	return bytes.Equal(leftCanonical,rightCanonical)
 }

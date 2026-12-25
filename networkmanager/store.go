@@ -83,7 +83,11 @@ func (s *FileContractStore) Save(ctx context.Context,contract Contract)error{
 	if err:=ctx.Err();err!=nil{return err}
 	if err:=ValidateContract(contract);err!=nil{return err}
 	document:=contractDocument{Version:contractSchemaVersion,Contract:cloneContract(contract)}
-	data,err:=json.Marshal(document);if err!=nil{return fmt.Errorf("encode network contract: %w",err)}
+	var encoded bytes.Buffer
+	encoder:=json.NewEncoder(&encoded);encoder.SetEscapeHTML(false)
+	if err:=encoder.Encode(document);err!=nil{return fmt.Errorf("encode network contract: %w",err)}
+	data:=bytes.TrimSuffix(encoded.Bytes(),[]byte("\n"))
+	if len(document.Contract.FeatherProxyTopology)>maxFeatherProxyTopologySize{return fmt.Errorf("FeatherProxy topology exceeds %d bytes after serialization",maxFeatherProxyTopologySize)}
 	if len(data)>maxContractFileSize{return fmt.Errorf("network contract exceeds %d bytes",maxContractFileSize)}
 	s.mu.Lock();defer s.mu.Unlock()
 	directory:=filepath.Dir(s.path)

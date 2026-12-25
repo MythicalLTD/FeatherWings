@@ -87,6 +87,7 @@ func (c *Coordinator) Prepare(ctx context.Context, previous, desired Contract, a
 	if err := cacheContractTopology(&desired); err != nil { return PreparedTransaction{}, fmt.Errorf("validate desired FeatherProxy topology: %w", err) }
 	id := make([]byte, 16)
 	if _, err := rand.Read(id); err != nil { return PreparedTransaction{}, fmt.Errorf("generate network transaction ID: %w", err) }
+	desired.allowedRemovals = append([]string(nil), allowedRemovals...)
 	transaction := PreparedTransaction{ID: hex.EncodeToString(id), Previous: cloneContract(previous), Desired: cloneContract(desired), DriverPlans: []DriverPlan{}, Changes: []Change{}, Warnings: []string{}}
 	for _, driver := range c.drivers {
 		if err := ctx.Err(); err != nil { return PreparedTransaction{}, err }

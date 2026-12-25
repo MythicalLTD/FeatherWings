@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -84,6 +85,11 @@ func New(base, token string, timeout time.Duration) (*Client, error) {
 	u, err := url.Parse(strings.TrimRight(base, "/"))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, errors.Errorf("featherproxy: invalid url %q", base)
+	}
+	if u.Scheme == "http" {
+		host:=strings.Trim(strings.ToLower(u.Hostname()),"[]");ip:=net.ParseIP(host)
+		local:=host=="localhost"||strings.HasSuffix(host,".localhost")||(ip!=nil&&ip.IsLoopback())
+		if !local{return nil,errors.New("featherproxy: HTTPS is required for non-loopback agent URLs")}
 	}
 	if token == "" {
 		return nil, errors.New("featherproxy: no API token configured")
