@@ -657,16 +657,18 @@ func completeIncomingTransfer(manager *server.Manager, trnsfr *transfer.Transfer
 		if err := firewall.NewManager().DeleteAllRulesForServer(trnsfr.Server.ID()); err != nil {
 			trnsfr.Log().WithError(err).Warn("failed to delete firewall rules for failed transfer")
 		}
+		unlockAllocations := networkmanager.LockAllocationMutation()
 		manager.Remove(func(match *server.Server) bool {
 			return match == trnsfr.Server
 		})
 		trnsfr.Server.CleanupForDestroy()
 		// Remove the partial copy before telling the Panel, so a retry cannot race
-		// the cleanup.
+		// the cleanup or delete a replacement server's quota project.
 		if !cleanupFailedIncomingTransfer(trnsfr, written) {
 			cleanedUp = false
 			trnsfr.Log().Error("could not remove everything a failed transfer left on this node; new transfers of this server are refused until Wings is restarted")
 		}
+		unlockAllocations()
 	}
 
 	// Clear the transferring flag before telling the Panel, so the Panel can send

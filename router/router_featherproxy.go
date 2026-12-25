@@ -115,6 +115,8 @@ func proxyFeatherProxy(c *gin.Context) {
 			var rebaseErr *networkmanager.FeatherProxyTopologyRebaseError
 			var conflictErr *networkmanager.FeatherProxyTopologyConflictError
 			switch {
+			case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+				abortWithError(c, http.StatusGatewayTimeout, "Network Manager admission timed out; retry the request")
 			case errors.As(err, &validationErr):
 				abortWithError(c, http.StatusBadRequest, validationErr.Error())
 			case errors.As(err, &applyErr):

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -312,6 +314,11 @@ func postCreateServer(c *gin.Context) {
 	}
 
 	quotaExisted := config.Get().System.Quotas.Enabled && quotas.HasQuotaProject(details.UUID)
+	dataDir := filepath.Join(config.Get().System.Data, details.UUID)
+	dataDirExisted := false
+	if _, statErr := os.Lstat(dataDir); statErr == nil { dataDirExisted = true } else if !errors.Is(statErr, os.ErrNotExist) {
+		middleware.CaptureAndAbort(c, fmt.Errorf("inspect server data directory before registration: %w", statErr)); return
+	}
 
 	install, err := installer.New(c.Request.Context(), manager, details)
 	if err != nil {
@@ -326,17 +333,23 @@ func postCreateServer(c *gin.Context) {
 		return
 	}
 
+	cleanupRejectedRegistration := func() {
+		install.Server().CleanupForDestroy()
+		if fs := install.Server().Filesystem(); fs != nil { if ufs := fs.UnixFS(); ufs != nil { _ = ufs.Close() } }
+		if !dataDirExisted {
+			if cleanupErr := os.RemoveAll(dataDir); cleanupErr != nil { log.WithFields(log.Fields{"server":install.Server().ID(),"path":dataDir,"error":cleanupErr}).Error("failed to remove data directory created by rejected server registration") }
+		}
+		if config.Get().System.Quotas.Enabled && !quotaExisted {
+			if quotaErr := quotas.DelQuota(install.Server().ID()); quotaErr != nil { log.WithFields(log.Fields{"server":install.Server().ID(),"error":quotaErr}).Error("failed to remove quota project after rejected server registration") }
+		}
+	}
+
 	// Reject new server allocations that would claim a reserved FeatherWings infrastructure listener.
 	// Existing servers are not retroactively blocked; this preflight only runs for a new registration.
 	if network := networkmanager.Default(); network != nil {
 		bindings := networkmanager.BindingsFromAllocations(install.Server().ID(), install.Server().Config().AllocationsSnapshot())
 		if conflicts := network.CheckAllocationBindings(bindings); len(conflicts) > 0 {
-			install.Server().CleanupForDestroy()
-			if config.Get().System.Quotas.Enabled && !quotaExisted {
-				if quotaErr := quotas.DelQuota(install.Server().ID()); quotaErr != nil {
-					log.WithFields(log.Fields{"server": install.Server().ID(), "error": quotaErr}).Error("failed to remove quota project after rejected server registration")
-				}
-			}
+			cleanupRejectedRegistration()
 			c.AbortWithStatusJSON(http.StatusConflict, gin.H{
 				"error": "The requested server allocations conflict with protected FeatherWings infrastructure ports.",
 				"conflicts": conflicts,
@@ -348,12 +361,7 @@ func postCreateServer(c *gin.Context) {
 	// Plop that server instance onto the request so that it can be referenced in
 	// requests from here-on out.
 	if !manager.AddIfMissing(install.Server()) {
-		install.Server().CleanupForDestroy()
-		if config.Get().System.Quotas.Enabled && !quotaExisted {
-			if quotaErr := quotas.DelQuota(install.Server().ID()); quotaErr != nil {
-				log.WithFields(log.Fields{"server": install.Server().ID(), "error": quotaErr}).Error("failed to remove quota project after duplicate server registration")
-			}
-		}
+		cleanupRejectedRegistration()
 		c.AbortWithStatusJSON(http.StatusConflict, gin.H{
 			"error": "A server with this identifier already exists on this instance.",
 		})

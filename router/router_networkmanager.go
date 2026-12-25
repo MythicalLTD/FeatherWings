@@ -8,6 +8,8 @@ import (
 	"github.com/mythicalltd/featherwings/networkmanager"
 )
 
+type networkManagerAllocationFirewallPlan = allocfw.Plan
+
 // getNetworkManagerStatus returns a read-only host inventory and protected listener registry.
 // @Summary Network Manager status
 // @Description Returns detected network interfaces, available networking tools, and protected FeatherWings infrastructure listeners. The endpoint does not change host networking.
@@ -37,8 +39,8 @@ func getNetworkManagerStatus(c *gin.Context) {
 // @Tags Network
 // @Produce json
 // @Param dry_run query bool false "Only report the changes"
-// @Success 200 {object} allocfw.Plan
-// @Failure 500 {object} allocfw.Plan
+// @Success 200 {object} networkManagerAllocationFirewallPlan
+// @Failure 500 {object} networkManagerAllocationFirewallPlan
 // @Failure 503 {object} ErrorResponse
 // @Security NodeToken
 // @Router /api/network/manager/reconcile [post]
