@@ -41,6 +41,7 @@ type Options struct {
 	ProtectedPorts []Reservation
 	AllocationFirewall *allocfw.Reconciler
 	Allocations func() []AllocationBinding
+	AllocationInventory func(context.Context) ([]AllocationBinding, error)
 	Store ContractStore
 	Drivers []Driver
 }
@@ -82,6 +83,7 @@ type Manager struct {
 	protected []Reservation
 	allocationFirewall *allocfw.Reconciler
 	allocations func() []AllocationBinding
+	allocationInventory func(context.Context) ([]AllocationBinding, error)
 	store ContractStore
 	mu sync.RWMutex
 	contract Contract
@@ -97,6 +99,7 @@ func New(options Options) (*Manager, error) {
 	protected:=append([]Reservation(nil),options.ProtectedPorts...)
 	if err:=ValidateContract(Contract{Reservations:protected});err!=nil{return nil,fmt.Errorf("invalid protected port configuration: %w",err)}
 	current:=Contract{Reservations:protected}
+	persistMergedReservations := false
 	var coordinator *Coordinator
 	if len(options.Drivers)>0 {
 		configuredCoordinator,err:=NewCoordinator(options.Drivers...)
@@ -111,7 +114,7 @@ func New(options Options) (*Manager, error) {
 		if err:=cacheContractTopology(&current);err!=nil{return nil,fmt.Errorf("validate current FeatherProxy topology: %w",err)}
 		if err:=ValidateContract(current);err!=nil{return nil,fmt.Errorf("stored network contract conflicts with current configuration: %w",err)}
 		if err:=ValidateTransition(stored,current,nil);err!=nil{return nil,fmt.Errorf("network contract migration is required: %w",err)}
-		if len(merged)>len(stored.Reservations) { if err:=options.Store.Save(context.Background(),current);err!=nil{return nil,fmt.Errorf("persist protected network listeners: %w",err)} }
+		persistMergedReservations = len(merged) > len(stored.Reservations)
 	}
 	localNodeID := ""
 	provisionalNodeID := ""
@@ -167,8 +170,9 @@ func New(options Options) (*Manager, error) {
 	}
 	effective, err = resolveReservationAddresses(context.Background(), effective)
 	if err != nil { return nil, fmt.Errorf("resolve protected network listeners: %w", err) }
-	if err := validateEffectiveReservationOverlaps(effective); err != nil { return nil, fmt.Errorf("resolved protected network listeners conflict: %w", err) }
-	return &Manager{inspector:inspector,protected:effective,allocationFirewall:options.AllocationFirewall,allocations:options.Allocations,store:options.Store,contract:cloneContract(current),coordinator:coordinator,localNodeID:localNodeID,provisionalNodeID:provisionalNodeID,proxyBaselineUnavailable:proxyBaselineUnavailable},nil
+	if err := validateEffectiveReservationOverlaps(effective, reservationNodeID); err != nil { return nil, fmt.Errorf("resolved protected network listeners conflict: %w", err) }
+	if persistMergedReservations && options.Store != nil { if err := options.Store.Save(context.Background(), current); err != nil { return nil, fmt.Errorf("persist protected network listeners: %w", err) } }
+	return &Manager{inspector:inspector,protected:effective,allocationFirewall:options.AllocationFirewall,allocations:options.Allocations,allocationInventory:options.AllocationInventory,store:options.Store,contract:cloneContract(current),coordinator:coordinator,localNodeID:localNodeID,provisionalNodeID:provisionalNodeID,proxyBaselineUnavailable:proxyBaselineUnavailable},nil
 }
 
 func inspectFresh(inspector Inspector, ctx context.Context) (HostSnapshot, error) {
@@ -181,10 +185,11 @@ func inspectFresh(inspector Inspector, ctx context.Context) (HostSnapshot, error
 
 func (m *Manager) Status(ctx context.Context)(Status,error){
 	if m==nil||m.inspector==nil{return Status{},fmt.Errorf("network manager is not initialized")}
-	host,err:=inspectFresh(m.inspector,ctx);if err!=nil{return Status{},err}
+	host,err:=m.inspector.Inspect(ctx);if err!=nil{return Status{},err}
 	m.mu.RLock();contract:=cloneContract(m.contract);protected:=append([]Reservation(nil),m.protected...);m.mu.RUnlock()
 	status:=Status{Ready:true,DiscoveryReadOnly:true,ProtectedPorts:protected,Host:host,Contract:contract,Warnings:[]string{}}
 	status.Warnings = append(status.Warnings, host.Warnings...)
+	for _, reservation := range protected { if reservation.ResolutionWarning != "" { status.Warnings = append(status.Warnings, reservation.ResolutionWarning) } }
 	m.mu.RLock()
 	baselineUnavailable := m.proxyBaselineUnavailable
 	persistencePending := m.persistencePending
@@ -192,7 +197,8 @@ func (m *Manager) Status(ctx context.Context)(Status,error){
 	if baselineUnavailable { status.Warnings = append(status.Warnings, "FeatherProxy listener baseline is unavailable; new allocation admission is deferred until a live topology can be loaded") }
 	if persistencePending { status.Warnings = append(status.Warnings, "network contract persistence is pending; the last confirmed baseline will be retried before the next topology mutation") }
 	if len(host.Interfaces)==0{status.Warnings=append(status.Warnings,"no network interfaces were discovered")}
-	status.AllocationConflicts=m.CheckAllocationConflicts()
+	status.AllocationConflicts, err = m.CheckAllocationConflictsContext(ctx)
+	if err != nil { status.Warnings = append(status.Warnings, "server allocation inventory is incomplete: "+err.Error()) }
 	if len(status.AllocationConflicts)>0{status.Warnings=append(status.Warnings,fmt.Sprintf("%d server allocation(s) conflict with protected infrastructure ports",len(status.AllocationConflicts)))}
 	if m.allocationFirewall!=nil{firewallStatus:=m.allocationFirewall.Status(ctx);status.AllocationFirewall=&firewallStatus}
 	if status.Host.FeatherProxy != nil && status.Host.FeatherProxy.Enabled && status.Host.FeatherProxy.Available {
@@ -243,11 +249,16 @@ func (m *Manager) CheckAllocationChanges(current, proposed []AllocationBinding) 
 	return FindNewAllocationConflicts(protected, current, proposed)
 }
 
-func (m *Manager) CheckAllocationConflicts()[]PortConflict{
-	if m==nil||m.allocations==nil{return []PortConflict{}}
+func (m *Manager) allocationSnapshot(ctx context.Context) ([]AllocationBinding, error) {
+	if m==nil{return []AllocationBinding{},nil};if m.allocationInventory!=nil{return m.allocationInventory(ctx)};if m.allocations!=nil{return m.allocations(),nil};return []AllocationBinding{},nil
+}
+func (m *Manager) CheckAllocationConflictsContext(ctx context.Context) ([]PortConflict,error) {
+	if m==nil{return []PortConflict{},nil};bindings,err:=m.allocationSnapshot(ctx);if err!=nil{return nil,err}
 	m.mu.RLock();protected:=append([]Reservation(nil),m.protected...);unavailable:=m.proxyBaselineUnavailable;m.mu.RUnlock()
-	if unavailable { return unavailableAllocationConflicts(m.allocations()) }
-	return FindAllocationConflicts(protected,m.allocations())
+	if unavailable{return unavailableAllocationConflicts(bindings),nil};return FindAllocationConflicts(protected,bindings),nil
+}
+func (m *Manager) CheckAllocationConflicts() []PortConflict {
+	conflicts,err:=m.CheckAllocationConflictsContext(context.Background());if err!=nil{return unavailableAllocationConflicts(nil)};return conflicts
 }
 
 // ApplyContract requires transactional drivers; contract persistence happens only after every driver passes health checks.
@@ -285,13 +296,7 @@ func (m *Manager) applyContractLocked(ctx context.Context, coordinator *Coordina
 			identityConfirmed = localNodeID != ""
 		}
 		if localNodeID == "" { localNodeID = m.provisionalNodeID }
-		if localNodeID == "" {
-			topology, decodeErr := topologyForContract(desired)
-			if decodeErr != nil { return TransactionResult{}, decodeErr }
-			if len(topology.Peers) == 1 { localNodeID = topology.Peers[0].ID } else {
-				return TransactionResult{}, fmt.Errorf("cannot determine this node's FeatherProxy identity for a multi-node topology")
-			}
-		}
+		if localNodeID == "" { topology,decodeErr:=topologyForContract(desired);if decodeErr!=nil{return TransactionResult{},decodeErr};if len(topology.Peers)==1{localNodeID=topology.Peers[0].ID} }
 	}
 	transaction,err:=coordinator.Prepare(ctx,previous,desired,allowedRemovals);if err!=nil{return TransactionResult{},err}
 	for _, plan := range transaction.DriverPlans {
@@ -300,9 +305,11 @@ func (m *Manager) applyContractLocked(ctx context.Context, coordinator *Coordina
 		localNodeID = plan.featherProxyNodeID
 		identityConfirmed = true
 	}
+	if len(desired.FeatherProxyTopology)>0&&localNodeID==""{return TransactionResult{},fmt.Errorf("cannot determine this node's FeatherProxy identity for a multi-node topology")}
 	effective,err:=EffectiveReservations(desired, localNodeID);if err!=nil{return TransactionResult{},err}
+	effective=preserveReservationResolutions(m.protected,effective)
 	effective,err=resolveReservationAddresses(ctx,effective);if err!=nil{return TransactionResult{},fmt.Errorf("resolve effective protected listeners: %w",err)}
-	if err:=validateEffectiveReservationOverlaps(effective);err!=nil{return TransactionResult{},fmt.Errorf("resolved protected listeners conflict: %w",err)}
+	if err:=validateEffectiveReservationOverlaps(effective, localNodeID);err!=nil{return TransactionResult{},fmt.Errorf("resolved protected listeners conflict: %w",err)}
 	previousByName:=make(map[string][]Reservation,len(m.protected))
 	proxyScopeKnownFromManager := m.localNodeID != "" || (m.provisionalNodeID != "" && !identityConfirmed)
 	for _,reservation:=range m.protected {
@@ -337,12 +344,14 @@ func (m *Manager) applyContractLocked(ctx context.Context, coordinator *Coordina
 			if reservation.Owner=="featherproxy"{newProxyListeners=append(newProxyListeners,reservation)}
 		}
 	}
-	if m.allocations!=nil { if conflicts:=FindAllocationConflicts(newReservations,m.allocations());len(conflicts)>0{return TransactionResult{},fmt.Errorf("new public listeners conflict with existing server allocations: %v",conflicts)} }
+	if m.allocations!=nil||m.allocationInventory!=nil {
+		bindings,inventoryErr:=m.allocationSnapshot(ctx);if inventoryErr!=nil{return TransactionResult{},fmt.Errorf("inspect existing server allocation inventory before topology mutation: %w",inventoryErr)}
+		if conflicts:=FindAllocationConflicts(newReservations,bindings);len(conflicts)>0{return TransactionResult{},fmt.Errorf("new public listeners conflict with existing server allocations: %v",conflicts)}
+	}
 	if len(newProxyListeners)>0 && m.inspector!=nil {
 		host,inspectErr:=inspectFresh(m.inspector,ctx);if inspectErr!=nil{return TransactionResult{},fmt.Errorf("inspect host listeners before FeatherProxy update: %w",inspectErr)}
-		ssAvailable:=false;for _,tool:=range host.Tools{if tool.Name=="ss"&&tool.Path!=""{ssAvailable=true;break}}
-		if ssAvailable {
-			var knownProxyReservations []Reservation
+		if !host.ListenerInventoryComplete{return TransactionResult{},fmt.Errorf("host listener inventory is incomplete; refusing to mutate FeatherProxy topology")}
+		var knownProxyReservations []Reservation
 			var knownErr error
 			if len(previous.FeatherProxyTopology) > 0 {
 				var previousTopologySnapshot featherProxyTopology
@@ -354,11 +363,13 @@ func (m *Manager) applyContractLocked(ctx context.Context, coordinator *Coordina
 			}
 			if knownErr!=nil{return TransactionResult{},knownErr}
 			if conflicts:=FindListenerConflicts(newProxyListeners,host.Listeners,knownProxyReservations);len(conflicts)>0{return TransactionResult{},fmt.Errorf("new FeatherProxy listeners are already bound by unmanaged host services: %v",conflicts)}
-		}
 	}
 	result,err:=coordinator.ExecuteAndCommit(ctx,transaction,func(commitCtx context.Context)error{
 		if m.store!=nil{if err:=m.store.Save(commitCtx,desired);err!=nil{return fmt.Errorf("persist committed network contract: %w",err)}}
-		m.contract=cloneContract(desired);m.protected=append([]Reservation(nil),effective...);if identityConfirmed { m.localNodeID=localNodeID; m.provisionalNodeID="" } else if localNodeID != "" && m.provisionalNodeID == "" { m.provisionalNodeID=localNodeID };return nil
+		m.contract=cloneContract(desired);m.protected=append([]Reservation(nil),effective...)
+		if len(desired.FeatherProxyTopology)>0&&identityConfirmed{m.proxyBaselineUnavailable=false}
+		if identityConfirmed{m.localNodeID=localNodeID;m.provisionalNodeID=""}else if localNodeID!=""&&m.provisionalNodeID==""{m.provisionalNodeID=localNodeID}
+		return nil
 	})
 	if err != nil {
 		var publishedSaveErr *ContractStoreSaveError
@@ -391,10 +402,10 @@ func (m *Manager) applyContractLocked(ctx context.Context, coordinator *Coordina
 			if effectiveRecovered, effectiveErr := EffectiveReservations(recovered, localNodeID); effectiveErr != nil {
 				m.proxyBaselineUnavailable = true
 				err = fmt.Errorf("%w; restored contract has invalid protected listeners: %v", err, effectiveErr)
-			} else if effectiveRecovered, effectiveErr = resolveReservationAddresses(context.WithoutCancel(ctx), effectiveRecovered); effectiveErr != nil {
+			} else if effectiveRecovered, effectiveErr = resolveReservationAddresses(context.WithoutCancel(ctx), preserveReservationResolutions(m.protected,effectiveRecovered)); effectiveErr != nil {
 				m.proxyBaselineUnavailable = true
 				err = fmt.Errorf("%w; restored contract listeners could not be resolved: %v", err, effectiveErr)
-			} else if effectiveErr = validateEffectiveReservationOverlaps(effectiveRecovered); effectiveErr != nil {
+			} else if effectiveErr = validateEffectiveReservationOverlaps(effectiveRecovered, localNodeID); effectiveErr != nil {
 				m.proxyBaselineUnavailable = true
 				err = fmt.Errorf("%w; restored contract listeners overlap: %v", err, effectiveErr)
 			} else {
@@ -494,7 +505,7 @@ func (m *Manager) refreshProxyProtection(ctx context.Context, host HostSnapshot)
 	defer unlockAllocations()
 	if err := waitForContextLock(ctx, m.mu.TryLock); err != nil { return err }
 	defer m.mu.Unlock()
-
+	freshHost,freshErr:=inspectFresh(m.inspector,ctx);if freshErr!=nil{m.proxyBaselineUnavailable=true;return fmt.Errorf("refresh host inventory under allocation admission: %w",freshErr)};host=freshHost
 	base := cloneContract(m.contract)
 	live := cloneContract(base)
 	live.FeatherProxyTopology = append([]byte(nil), host.FeatherProxy.Topology...)
@@ -513,9 +524,10 @@ func (m *Manager) refreshProxyProtection(ctx context.Context, host HostSnapshot)
 	}
 	if currentErr != nil { m.proxyBaselineUnavailable = true; return fmt.Errorf("derive live FeatherProxy listener baseline: %w", currentErr) }
 	reservations = appendUniqueReservations(reservations, current)
+	reservations = preserveReservationResolutions(m.protected, reservations)
 	reservations, err = resolveReservationAddresses(ctx, reservations)
 	if err != nil { m.proxyBaselineUnavailable = true; return fmt.Errorf("resolve live protected listeners: %w", err) }
-	if err := validateEffectiveReservationOverlaps(reservations); err != nil { m.proxyBaselineUnavailable = true; return fmt.Errorf("validate refreshed protected listeners: %w", err) }
+	if err := validateEffectiveReservationOverlaps(reservations, nodeID); err != nil { m.proxyBaselineUnavailable = true; return fmt.Errorf("validate refreshed protected listeners: %w", err) }
 
 	m.protected = reservations
 	m.localNodeID = nodeID
@@ -534,6 +546,7 @@ func (m *Manager) Monitor(ctx context.Context, interval time.Duration, onChange 
 	var previous string
 	inspect := func() {
 		inspectCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
 		status, err := m.Status(inspectCtx)
 		if err != nil {
 			cancel()
@@ -543,7 +556,6 @@ func (m *Manager) Monitor(ctx context.Context, interval time.Duration, onChange 
 			return
 		}
 		refreshErr := m.refreshProxyProtection(inspectCtx, status.Host)
-		cancel()
 		if refreshErr != nil {
 			m.markProxyBaselineUnavailable()
 			status.Warnings = append(status.Warnings, "FeatherProxy listener protection refresh failed: "+refreshErr.Error())
@@ -557,7 +569,8 @@ func (m *Manager) Monitor(ctx context.Context, interval time.Duration, onChange 
 		filteredWarnings := status.Warnings[:0]
 		for _, warning := range status.Warnings { if warning != baselineWarning { filteredWarnings = append(filteredWarnings, warning) } }
 		status.Warnings = filteredWarnings
-		status.AllocationConflicts = m.CheckAllocationConflicts()
+		status.AllocationConflicts, err = m.CheckAllocationConflictsContext(inspectCtx)
+		if err != nil { status.Warnings = append(status.Warnings, "server allocation inventory is incomplete: "+err.Error()) }
 		if baselineUnavailable { status.Warnings = append(status.Warnings, baselineWarning) }
 		status.Host.CapturedAt = time.Time{}
 		if status.AllocationFirewall != nil { status.AllocationFirewall.LastReconcileAt = nil; status.AllocationFirewall.LastChangeAt = nil }
