@@ -23,6 +23,15 @@ func TestPortsOverlapTreatsLocalhostAsLoopback(t*testing.T) {
 	if !portsOverlap("localhost",8080,ProtocolTCP,"::1",8080,ProtocolTCP) { t.Fatal("localhost must collide with IPv6 loopback") }
 }
 
+func TestEffectiveReservationOverlapsScopesUnknownMeshListenersByNode(t *testing.T) {
+	reservations:=[]Reservation{
+		{Name:"wings-api",Address:"0.0.0.0",Port:8080,Protocol:ProtocolTCP,Owner:"featherwings"},
+		{Name:"featherproxy:proxy-a",Address:"0.0.0.0",Port:8080,Protocol:ProtocolTCP,Owner:"featherproxy",NodeID:"node-a"},
+		{Name:"featherproxy:proxy-b",Address:"0.0.0.0",Port:8080,Protocol:ProtocolTCP,Owner:"featherproxy",NodeID:"node-b"},
+	}
+	if err:=validateEffectiveReservationOverlaps(reservations);err!=nil{t.Fatalf("unknown local identity should keep remote node reservations without cross-host collision: %v",err)}
+	if err:=validateEffectiveReservationOverlaps(reservations,"node-a");err==nil{t.Fatal("confirmed local proxy listener must still conflict with Wings API")}
+}
 func TestMergeProtectedReservationsAllowsBuiltInListenerRebind(t *testing.T) {
 	previous := []Reservation{{Name: "wings-api", Address: "0.0.0.0", Port: 8080, Protocol: ProtocolTCP, Owner: "featherwings"}}
 	configured := []Reservation{{Name: "wings-api", Address: "127.0.0.1", Port: 8080, Protocol: ProtocolTCP, Owner: "featherwings"}}

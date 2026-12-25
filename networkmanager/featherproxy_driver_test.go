@@ -236,7 +236,7 @@ func TestManagerRejectsNewProxyListenerAlreadyBoundByUnmanagedHostService(t *tes
 	desiredText := strings.Replace(string(desired), `"proxies":[{"id":"proxy-a","node_id":"node-a","protocol":"tcp","listen":"203.0.113.10:25566","target":"10.20.0.10:25565"}]`, `"proxies":[{"id":"proxy-a","node_id":"node-a","protocol":"tcp","listen":"203.0.113.10:25566","target":"10.20.0.10:25565"},{"id":"proxy-b","node_id":"node-a","protocol":"tcp","listen":"203.0.113.10:25565","target":"10.20.0.10:25565"}]`, 1)
 	desired = []byte(desiredText)
 	agent := &fakeTopologyAgent{raw: initial}
-	inspector := fakeInspector{snapshot: HostSnapshot{OS:"linux", Arch:"amd64", Tools:[]Tool{{Name:"ss",Path:"/usr/bin/ss"}}, Listeners:[]Listener{{Address:"0.0.0.0",Port:25565,Protocol:ProtocolTCP,State:"listen"}}, FeatherProxy:&FeatherProxySnapshot{Enabled:true,Available:true,Topology:initial}}}
+	inspector := fakeInspector{snapshot: HostSnapshot{OS:"linux", Arch:"amd64", Tools:[]Tool{{Name:"ss",Path:"/usr/bin/ss"}}, ListenerInventoryComplete:true, Listeners:[]Listener{{Address:"0.0.0.0",Port:25565,Protocol:ProtocolTCP,State:"listen"}}, FeatherProxy:&FeatherProxySnapshot{Enabled:true,Available:true,Topology:initial}}}
 	manager, err := New(Options{Inspector:inspector, Drivers:[]Driver{NewFeatherProxyTopologyDriver(agent)}}); if err != nil { t.Fatal(err) }
 	if _, err := manager.ApplyFeatherProxyTopology(context.Background(), desired); err == nil { t.Fatal("expected new proxy listener to conflict with an unmanaged host socket") }
 	if agent.puts != 0 { t.Fatalf("unmanaged host socket conflict must prevent agent update, got %d writes", agent.puts) }
@@ -399,6 +399,11 @@ func TestContractTopologyCacheIsDigestBoundAndReusesIndexes(t *testing.T) {
 	}
 }
 
+func TestEqualJSONPreservesUint64Precision(t *testing.T) {
+	left:=[]byte(`{"revision":9007199254740992}`);right:=[]byte(`{"revision":9007199254740993}`)
+	if equalJSON(left,right){t.Fatal("distinct uint64 revisions must not collapse through float64")}
+	if !equalJSON(left,[]byte("{ \"revision\" : 9007199254740992 }")){t.Fatal("JSON formatting differences should not affect equality")}
+}
 func TestValidatedTopologyIndexesAreNodeProtocolPortScoped(t *testing.T) {
 	raw := []byte(`{
 		"revision":1,

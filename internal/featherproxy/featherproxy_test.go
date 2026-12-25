@@ -83,9 +83,9 @@ func TestClient(t *testing.T) {
 }
 
 func TestNewValidates(t *testing.T) {
-	if _, err := New("ftp://x", "t", 0); err == nil {
-		t.Fatal("expected invalid scheme error")
-	}
+	if _, err := New("ftp://x", "t", 0); err == nil { t.Fatal("expected invalid scheme error") }
+	if _, err := New("http://192.0.2.10:8443", "t", 0); err == nil { t.Fatal("non-loopback agent URLs must require HTTPS") }
+	if _, err := New("https://agent.example:8443", "t", 0); err != nil { t.Fatalf("HTTPS remote agent URL should be accepted: %v", err) }
 	if _, err := New("http://127.0.0.1:8443", "", 0); err == nil {
 		t.Fatal("expected missing token error")
 	}

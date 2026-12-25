@@ -60,6 +60,7 @@ type Server struct {
 	Environment environment.ProcessEnvironment `json:"-"`
 
 	fs *filesystem.Filesystem
+	diskLimitMu sync.Mutex
 
 	// Events emitted by the server instance.
 	emitter *events.Bus
@@ -326,7 +327,8 @@ func (s *Server) Sync() error {
 					}
 					if incoming.Build.DiskSpace > 0 {
 						requestedLimit := incoming.Build.DiskSpace * 1024 * 1024
-						if requestedLimit < s.DiskSpace() {
+						if currentLimit := s.DiskSpace()
+						if currentLimit == 0 || requestedLimit < currentLimit {
 							if limitErr := s.syncDiskLimitTo(requestedLimit); limitErr != nil {
 								s.Log().WithField("error", limitErr).Warn("failed to apply reduced disk limit while rejecting conflicting allocations")
 							} else {
@@ -474,10 +476,16 @@ var (
 // quota can't be applied and a reinstall, which is the way to restore the
 // directory, would fail before it gets to make it.
 func (s *Server) syncDiskLimit() error {
-	return s.syncDiskLimitTo(s.DiskSpace())
+	s.diskLimitMu.Lock()
+	defer s.diskLimitMu.Unlock()
+	return s.syncDiskLimitLocked(s.DiskSpace())
 }
-
 func (s *Server) syncDiskLimitTo(limit int64) error {
+	s.diskLimitMu.Lock()
+	defer s.diskLimitMu.Unlock()
+	return s.syncDiskLimitLocked(limit)
+}
+func (s *Server) syncDiskLimitLocked(limit int64) error {
 	if !config.Get().System.Quotas.Enabled {
 		s.fs.SetDiskLimit(limit)
 		return nil
