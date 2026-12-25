@@ -32,6 +32,13 @@ func TestEffectiveReservationOverlapsScopesUnknownMeshListenersByNode(t *testing
 	if err:=validateEffectiveReservationOverlaps(reservations);err!=nil{t.Fatalf("unknown local identity should keep remote node reservations without cross-host collision: %v",err)}
 	if err:=validateEffectiveReservationOverlaps(reservations,"node-a");err==nil{t.Fatal("confirmed local proxy listener must still conflict with Wings API")}
 }
+func TestFindAllocationConflictsResolvesHostnameReservations(t *testing.T) {
+	reservations := []Reservation{{Name:"wings-api",Address:"node.example.test",Port:8080,Protocol:ProtocolTCP,Owner:"featherwings",ResolvedAddresses:[]string{"192.0.2.10"}}}
+	allocations := []AllocationBinding{{ServerID:"server-a",Address:"192.0.2.10",Port:8080,Protocol:ProtocolTCP}}
+	conflicts := FindAllocationConflicts(reservations, allocations)
+	if len(conflicts) != 1 { t.Fatalf("expected hostname-resolved allocation conflict, got %#v", conflicts) }
+}
+
 func TestMergeProtectedReservationsAllowsBuiltInListenerRebind(t *testing.T) {
 	previous := []Reservation{{Name: "wings-api", Address: "0.0.0.0", Port: 8080, Protocol: ProtocolTCP, Owner: "featherwings"}}
 	configured := []Reservation{{Name: "wings-api", Address: "127.0.0.1", Port: 8080, Protocol: ProtocolTCP, Owner: "featherwings"}}

@@ -233,7 +233,14 @@ func putFeatherProxyTopology(ctx context.Context,client FeatherProxyTopologyClie
 }
 
 func equalJSON(left,right []byte)bool{
-	decode:=func(raw []byte)(any,error){decoder:=json.NewDecoder(bytes.NewReader(raw));decoder.UseNumber();var value any;if err:=decoder.Decode(&value);err!=nil{return nil,err};return value,nil}
+	decode:=func(raw []byte)(any,error){
+		decoder:=json.NewDecoder(bytes.NewReader(raw));decoder.UseNumber()
+		var value any
+		if err:=decoder.Decode(&value);err!=nil{return nil,err}
+		var trailing any
+		if err:=decoder.Decode(&trailing);err!=io.EOF{return nil,fmt.Errorf("JSON contains trailing data")}
+		return value,nil
+	}
 	leftValue,err:=decode(left);if err!=nil{return false};rightValue,err:=decode(right);if err!=nil{return false}
 	leftCanonical,err:=json.Marshal(leftValue);if err!=nil{return false};rightCanonical,err:=json.Marshal(rightValue);if err!=nil{return false}
 	return bytes.Equal(leftCanonical,rightCanonical)
