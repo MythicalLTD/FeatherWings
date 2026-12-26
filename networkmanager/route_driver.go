@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/netip"
 	"runtime"
 	"sort"
@@ -46,6 +47,9 @@ func (d *IPRouteDriver) Preflight(ctx context.Context,plan DriverPlan)error{
 	if len(plan.Changes)==0{return nil}
 	if runtime.GOOS!="linux"{return fmt.Errorf("managed routes and policy rules are supported only on Linux")}
 	ipPath,err:=d.runner.LookPath("ip");if err!=nil{return fmt.Errorf("iproute2 is required for managed routes and policy rules: %w",err)}
+	for _,route:=range payload.Desired.Routes{
+		if _,linkErr:=net.InterfaceByName(route.Device);linkErr!=nil{return fmt.Errorf("managed route %q references unavailable interface %q: %w",route.ID,route.Device,linkErr)}
+	}
 	live,err:=d.inspectManagedState(ctx,ipPath);if err!=nil{return fmt.Errorf("inspect existing managed routes and rules: %w",err)}
 	if !sameRouteDriverState(live,payload.Previous){return fmt.Errorf("managed routing state drifted from the persisted contract; refusing to overwrite unmanaged or externally changed routes/rules")}
 	return nil
@@ -60,12 +64,16 @@ func (d *IPRouteDriver) Apply(ctx context.Context,plan DriverPlan)(RollbackToken
 	return RollbackToken(token),nil
 }
 func (d *IPRouteDriver) HealthCheck(ctx context.Context,desired Contract)error{
-	state:=routeStateFromContract(desired);if len(state.Routes)==0&&len(state.Rules)==0{return nil}
-	if runtime.GOOS!="linux"{return fmt.Errorf("managed routes and policy rules are supported only on Linux")}
+	state:=routeStateFromContract(desired)
+	if runtime.GOOS!="linux"{if len(state.Routes)==0&&len(state.Rules)==0{return nil};return fmt.Errorf("managed routes and policy rules are supported only on Linux")}
 	ipPath,err:=d.runner.LookPath("ip");if err!=nil{return fmt.Errorf("locate iproute2 for health check: %w",err)}
 	live,err:=d.inspectManagedState(ctx,ipPath);if err!=nil{return err}
 	if !sameRouteDriverState(live,state){return fmt.Errorf("managed routes or policy rules do not match desired contract")}
 	return nil
+}
+func (d *IPRouteDriver) HealthCheckPlan(ctx context.Context,desired Contract,plan DriverPlan)error{
+	if len(plan.Changes)==0{return nil}
+	return d.HealthCheck(ctx,desired)
 }
 func (d *IPRouteDriver) Rollback(ctx context.Context,_ DriverPlan,token RollbackToken)error{
 	if len(token)==0{return nil}

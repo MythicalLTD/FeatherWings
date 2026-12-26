@@ -251,6 +251,9 @@ func sameManagedDockerNetworkSpec(a,b ManagedDockerNetwork)bool{
 }
 func sameManagedDockerAttachment(a,b ManagedDockerAttachment)bool{return a.ID==b.ID&&a.NetworkID==b.NetworkID&&a.ContainerID==b.ContainerID&&normalizeIPString(a.IPv4)==normalizeIPString(b.IPv4)&&normalizeIPString(a.IPv6)==normalizeIPString(b.IPv6)}
 func sameDockerIPAMConfig(a,b []ManagedDockerIPAMConfig)bool{
+	// An empty requested IPAM list delegates subnet allocation to Docker. The
+	// daemon may then report an automatically assigned subnet in inspect output.
+	if len(b)==0{return true}
 	if len(a)!=len(b){return false}
 	normalize:=func(items []ManagedDockerIPAMConfig)[]string{out:=make([]string,0,len(items));for _,v:=range items{out=append(out,canonicalPrefix(v.Subnet)+"|"+canonicalOptionalPrefix(v.IPRange)+"|"+normalizeIPString(v.Gateway))};sort.Strings(out);return out}
 	x,y:=normalize(a),normalize(b);for i:=range x{if x[i]!=y[i]{return false}};return true

@@ -41,3 +41,8 @@ func TestManagedDockerAttachmentRemovalRequiresApproval(t *testing.T) {
 	if err:=ValidateTransition(previous,Contract{ManagedDockerNetworks:previous.ManagedDockerNetworks},nil);err==nil||!strings.Contains(err.Error(),"docker-attachment:server-a"){t.Fatalf("expected attachment removal approval, got %v",err)}
 	if err:=ValidateTransition(previous,Contract{ManagedDockerNetworks:previous.ManagedDockerNetworks},[]string{"docker-attachment:server-a"});err!=nil{t.Fatalf("approved attachment removal rejected: %v",err)}
 }
+
+func TestDockerAutoAssignedIPAMIsAccepted(t *testing.T) {
+	actual:=[]ManagedDockerIPAMConfig{{Subnet:"172.28.0.0/16",Gateway:"172.28.0.1"}}
+	if !sameDockerIPAMConfig(actual,nil){t.Fatal("expected Docker auto-assigned subnet to be accepted when no subnet is declared")}
+}
