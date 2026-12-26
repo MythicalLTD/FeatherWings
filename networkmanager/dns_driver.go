@@ -529,7 +529,12 @@ func (d *DNSDriver) ownedDNSRecords(records []DNSProviderRecord, id string) []DN
 	prefix := d.ownershipPrefix(id)
 	out := make([]DNSProviderRecord, 0, 1)
 	for _, record := range records {
-		if strings.HasPrefix(record.Comment, prefix) { out = append(out, record) }
+		owned := strings.HasPrefix(record.Comment, prefix)
+		if d == nil || d.ownerID == "" || d.ownerID == "legacy" {
+			legacy := dnsOwnershipComment(id)
+			owned = record.Comment == legacy || strings.HasPrefix(record.Comment, legacy+":")
+		}
+		if owned { out = append(out, record) }
 	}
 	return out
 }
