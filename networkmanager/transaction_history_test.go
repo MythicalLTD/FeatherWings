@@ -12,6 +12,26 @@ import (
 )
 
 
+
+func TestHistoricalRollbackOfInitialTopologyCreatesEmptyBaseline(t *testing.T) {
+	currentRaw := topologyFixture(2,"100.96.0.1","node-key","203.0.113.10:25565","10.20.0.10:25565")
+	current := Contract{FeatherProxyTopology:currentRaw}
+	previous := Contract{}
+	restored, approvals, err := buildHistoricalFeatherProxyRollback(current,previous)
+	if err != nil { t.Fatal(err) }
+	var topology featherProxyTopology
+	if err := json.Unmarshal(restored,&topology); err != nil { t.Fatal(err) }
+	if topology.Revision != 3 || len(topology.Peers)!=0 || len(topology.Networks)!=0 || len(topology.Proxies)!=0 {
+		t.Fatalf("expected an empty topology baseline at fresh revision 3, got %#v",topology)
+	}
+	expected := map[string]bool{"featherproxy:peer:node-a":false,"featherproxy:network:private-a":false,"featherproxy:proxy:proxy-a":false}
+	for _, approval := range approvals { if _,ok:=expected[approval];ok { expected[approval]=true } }
+	for approval, found := range expected { if !found { t.Errorf("missing approval %q in %#v",approval,approvals) } }
+	liveTopology, err := decodeFeatherProxyTopology(currentRaw); if err != nil { t.Fatal(err) }
+	restoredTopology, err := decodeFeatherProxyTopology(restored); if err != nil { t.Fatal(err) }
+	if err := validateFeatherProxyTopologyTransition(liveTopology,restoredTopology,approvals); err != nil { t.Fatalf("initial topology rollback approvals rejected: %v",err) }
+}
+
 func TestHistoricalFeatherProxyRollbackUsesFreshRevisionAndNamespacedApprovals(t *testing.T) {
 	previousRaw := topologyFixture(1,"100.96.0.1","node-key","203.0.113.10:25565","10.20.0.10:25565")
 	var live featherProxyTopology
