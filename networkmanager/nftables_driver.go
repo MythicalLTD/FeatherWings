@@ -141,10 +141,33 @@ func (d *NFTablesDriver) HealthCheck(ctx context.Context, desired Contract) erro
 }
 func (d *NFTablesDriver) HealthCheckPlan(ctx context.Context, desired Contract, plan DriverPlan) error {
 	if len(plan.Changes) == 0 { return nil }
-	if _, err := d.runner.LookPath("nft"); err != nil {
-		return fmt.Errorf("nftables is unavailable; cannot verify a transaction that changed firewall/NAT state: %w", err)
+	path, err := d.runner.LookPath("nft")
+	if err != nil { return fmt.Errorf("nftables is unavailable; cannot verify a transaction that changed firewall/NAT state: %w", err) }
+	if err := d.verifyTable(ctx, path, desired); err == nil { return nil }
+	snapshot, structureErr := d.verifyTableStructure(ctx, path, desired)
+	if structureErr != nil || snapshot.StoredSemanticFingerprint != "pending" { return d.verifyTable(ctx, path, desired) }
+	if err := d.sealSemanticFingerprint(ctx, path); err != nil { return fmt.Errorf("complete interrupted nftables semantic seal: %w", err) }
+	return d.verifyTable(ctx, path, desired)
+}
+
+func (d *NFTablesDriver) RecoveryCheckPlan(ctx context.Context, previous Contract, plan DriverPlan) error {
+	if len(plan.Changes) == 0 { return d.HealthCheck(ctx, previous) }
+	payload, err := decodeNFTPlan(plan)
+	if err != nil { return err }
+	path, err := d.runner.LookPath("nft")
+	if err != nil { return fmt.Errorf("locate nftables for recovery: %w", err) }
+	if err := d.verifyTable(ctx, path, previous); err == nil { return nil }
+	if err := d.verifyTable(ctx, path, payload.Desired); err != nil {
+		snapshot, structureErr := d.verifyTableStructure(ctx, path, payload.Desired)
+		if structureErr != nil || snapshot.StoredSemanticFingerprint != "pending" {
+			return fmt.Errorf("nftables state is neither the previous baseline nor the interrupted desired state: %w", err)
+		}
+		if err := d.sealSemanticFingerprint(ctx, path); err != nil { return fmt.Errorf("seal interrupted nftables state before rollback: %w", err) }
 	}
-	return d.HealthCheck(ctx, desired)
+	token, err := json.Marshal(nftRollbackToken{Previous: cloneContract(payload.Previous), Desired: cloneContract(payload.Desired)})
+	if err != nil { return fmt.Errorf("encode nftables recovery rollback token: %w", err) }
+	if err := d.Rollback(ctx, plan, RollbackToken(token)); err != nil { return fmt.Errorf("restore previous nftables state during recovery: %w", err) }
+	return d.verifyTable(ctx, path, previous)
 }
 
 func (d *NFTablesDriver) Rollback(ctx context.Context, _ DriverPlan, token RollbackToken) error {
@@ -154,7 +177,12 @@ func (d *NFTablesDriver) Rollback(ctx context.Context, _ DriverPlan, token Rollb
 	path, err := d.runner.LookPath("nft")
 	if err != nil { return fmt.Errorf("locate nftables for rollback: %w", err) }
 	if err := d.verifyTable(ctx, path, rollback.Desired); err != nil {
-		return fmt.Errorf("refusing nftables rollback because managed state drifted: %w", err)
+		snapshot, structureErr := d.verifyTableStructure(ctx, path, rollback.Desired)
+		if structureErr != nil || snapshot.StoredSemanticFingerprint != "pending" {
+			return fmt.Errorf("refusing nftables rollback because managed state drifted: %w", err)
+		}
+		if sealErr := d.sealSemanticFingerprint(ctx, path); sealErr != nil { return fmt.Errorf("seal interrupted nftables state before rollback: %w", sealErr) }
+		if sealErr := d.verifyTable(ctx, path, rollback.Desired); sealErr != nil { return fmt.Errorf("refusing nftables rollback because semantic verification failed: %w", sealErr) }
 	}
 	script, err := d.buildScript(ctx, path, rollback.Desired, rollback.Previous)
 	if err != nil { return err }
@@ -399,47 +427,54 @@ func parseNFTPriority(raw json.RawMessage)(int,error){
 	}
 }
 
-func (d *NFTablesDriver) verifyTable(ctx context.Context,path string,expected Contract)error{
-	snapshot,err:=d.readTable(ctx,path)
-	if err!=nil{
-		if isMissingNFTTable(err){
-			if len(expected.ManagedFirewallRules)==0&&len(expected.ManagedNATRules)==0&&len(expected.ManagedSNATRules)==0{return nil}
-			return fmt.Errorf("expected managed nftables table is missing")
+func (d *NFTablesDriver) verifyTableStructure(ctx context.Context, path string, expected Contract) (nftTableSnapshot, error) {
+	snapshot, err := d.readTable(ctx, path)
+	if err != nil {
+		if isMissingNFTTable(err) {
+			if len(expected.ManagedFirewallRules)==0 && len(expected.ManagedNATRules)==0 && len(expected.ManagedSNATRules)==0 { return nftTableSnapshot{}, nil }
+			return nftTableSnapshot{}, fmt.Errorf("expected managed nftables table is missing")
 		}
-		return err
+		return nftTableSnapshot{}, err
 	}
-	if !isOwnedNFTTableComment(snapshot.Comment){return fmt.Errorf("nftables table exists but is not owned by FeatherWings Network Manager")}
-	fingerprint,err:=nftContractFingerprint(expected);if err!=nil{return err}
-	if snapshot.Comment!=networkManagerNFTMarker+fingerprint && snapshot.Comment!=networkManagerNFTLegacyMarker+fingerprint{return fmt.Errorf("nftables table fingerprint does not match the persisted contract")}
-	expectedChains:=[]nftChainSnapshot{
+	if !isOwnedNFTTableComment(snapshot.Comment) { return nftTableSnapshot{}, fmt.Errorf("nftables table exists but is not owned by FeatherWings Network Manager") }
+	fingerprint, err := nftContractFingerprint(expected)
+	if err != nil { return nftTableSnapshot{}, err }
+	if snapshot.Comment != networkManagerNFTMarker+fingerprint && snapshot.Comment != networkManagerNFTLegacyMarker+fingerprint {
+		return nftTableSnapshot{}, fmt.Errorf("nftables table fingerprint does not match the persisted contract")
+	}
+	expectedChains := []nftChainSnapshot{
 		{Name:"forward",Type:"filter",Hook:"forward",Priority:0,Policy:"accept"},
 		{Name:"input",Type:"filter",Hook:"input",Priority:0,Policy:"accept"},
 		{Name:"output",Type:"filter",Hook:"output",Priority:0,Policy:"accept"},
 		{Name:"prerouting",Type:"nat",Hook:"prerouting",Priority:-100,Policy:"accept"},
 	}
-	if len(expected.ManagedSNATRules)>0{expectedChains=append(expectedChains,nftChainSnapshot{Name:"postrouting",Type:"nat",Hook:"postrouting",Priority:100,Policy:"accept"})}
+	if len(expected.ManagedSNATRules)>0 { expectedChains=append(expectedChains,nftChainSnapshot{Name:"postrouting",Type:"nat",Hook:"postrouting",Priority:100,Policy:"accept"}) }
 	sort.Slice(snapshot.Chains,func(i,j int)bool{return snapshot.Chains[i].Name<snapshot.Chains[j].Name})
 	sort.Slice(expectedChains,func(i,j int)bool{return expectedChains[i].Name<expectedChains[j].Name})
-	if len(snapshot.Chains)!=len(expectedChains){return fmt.Errorf("nftables table has unexpected chain inventory")}
-	for i:=range expectedChains{
-		actual,expected:=snapshot.Chains[i],expectedChains[i]
-		if actual.Name!=expected.Name||actual.Type!=expected.Type||actual.Hook!=expected.Hook||actual.Priority!=expected.Priority||actual.Policy!=expected.Policy{
-			return fmt.Errorf("nftables chain %q configuration does not match the Network Manager contract",actual.Name)
+	if len(snapshot.Chains)!=len(expectedChains) { return nftTableSnapshot{}, fmt.Errorf("nftables table has unexpected chain inventory") }
+	for i:=range expectedChains {
+		actual,want:=snapshot.Chains[i],expectedChains[i]
+		if actual.Name!=want.Name||actual.Type!=want.Type||actual.Hook!=want.Hook||actual.Priority!=want.Priority||actual.Policy!=want.Policy {
+			return nftTableSnapshot{}, fmt.Errorf("nftables chain %q configuration does not match the Network Manager contract",actual.Name)
 		}
 	}
 	expectedComments:=expectedNFTComments(expected)
 	sort.Strings(snapshot.RuleComments);sort.Strings(expectedComments)
-	if len(snapshot.RuleComments)!=len(expectedComments){return fmt.Errorf("nftables table has unexpected rule count")}
-	for i:=range expectedComments{if snapshot.RuleComments[i]!=expectedComments[i]{return fmt.Errorf("nftables table rule inventory does not match the contract")}}
-	semanticFingerprint := nftRuleSemanticFingerprint(snapshot.RuleSemantics)
-	if snapshot.StoredSemanticFingerprint == "" {
-		// v1 tables predate the durable semantic seal. Their contract fingerprint,
-		// chain configuration, and rule comments are still checked above; the
-		// first mutating transaction replaces them with a sealed v2 table.
-		if strings.HasPrefix(snapshot.Comment, networkManagerNFTLegacyMarker) { return nil }
+	if len(snapshot.RuleComments)!=len(expectedComments) { return nftTableSnapshot{}, fmt.Errorf("nftables table has unexpected rule count") }
+	for i:=range expectedComments { if snapshot.RuleComments[i]!=expectedComments[i] { return nftTableSnapshot{}, fmt.Errorf("nftables table rule inventory does not match the contract") } }
+	return snapshot,nil
+}
+
+func (d *NFTablesDriver) verifyTable(ctx context.Context, path string, expected Contract) error {
+	snapshot,err:=d.verifyTableStructure(ctx,path,expected)
+	if err!=nil{return err}
+	if !snapshot.Exists{return nil}
+	semanticFingerprint:=nftRuleSemanticFingerprint(snapshot.RuleSemantics)
+	if snapshot.StoredSemanticFingerprint=="" {
+		if strings.HasPrefix(snapshot.Comment,networkManagerNFTLegacyMarker){return nil}
 		return fmt.Errorf("nftables semantic seal is missing from a v2 Network Manager table")
 	}
-	if snapshot.StoredSemanticFingerprint == "pending" || snapshot.StoredSemanticFingerprint != semanticFingerprint {
+	if snapshot.StoredSemanticFingerprint=="pending"||snapshot.StoredSemanticFingerprint!=semanticFingerprint {
 		return fmt.Errorf("nftables rule expressions, chain membership, or evaluation order drifted from the sealed table snapshot")
 	}
 	return nil
