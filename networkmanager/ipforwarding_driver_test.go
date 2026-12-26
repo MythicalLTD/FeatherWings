@@ -3,6 +3,7 @@ package networkmanager
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -26,6 +27,7 @@ func (f *forwardingFakeRunner) Run(_ context.Context,_ string,args ...string)([]
 func boolPointer(value bool)*bool{return &value}
 
 func TestIPForwardingDriverApplyHealthAndRollback(t *testing.T){
+	if runtime.GOOS!="linux" { t.Skip("kernel sysctl driver tests are Linux-only") }
 	runner:=newForwardingFakeRunner()
 	driver:=NewIPForwardingDriver(runner)
 	desired:=Contract{ManagedForwarding:&ManagedForwardingPolicy{IPv4:boolPointer(true),IPv6:boolPointer(true)}}
@@ -40,6 +42,7 @@ func TestIPForwardingDriverApplyHealthAndRollback(t *testing.T){
 }
 
 func TestIPForwardingDriverFailsClosedOnDrift(t *testing.T){
+	if runtime.GOOS!="linux" { t.Skip("kernel sysctl driver tests are Linux-only") }
 	runner:=newForwardingFakeRunner()
 	driver:=NewIPForwardingDriver(runner)
 	desired:=Contract{ManagedForwarding:&ManagedForwardingPolicy{IPv4:boolPointer(true)}}

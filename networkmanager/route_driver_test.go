@@ -1,5 +1,6 @@
 
 func TestIPRouteDriverApplyHealthAndRollback(t *testing.T) {
+	if runtime.GOOS!="linux" { t.Skip("iproute2 driver mutation tests are Linux-only") }
 	runner:=newFakeIPCommandRunner()
 	driver:=NewIPRouteDriver(runner)
 	previous:=Contract{}
