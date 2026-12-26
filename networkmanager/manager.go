@@ -688,7 +688,7 @@ func (m *Manager) refreshProxyProtection(ctx context.Context, host HostSnapshot)
 	defer m.mu.Unlock()
 	freshHost, freshErr := inspectFresh(m.inspector, ctx)
 	if freshErr != nil { m.proxyBaselineUnavailable = true; return fmt.Errorf("refresh host inventory under allocation admission: %w", freshErr) }
-	if freshHost.FeatherProxy == nil || !freshHost.FeatherProxy.Enabled || !freshHost.FeatherProxy.Available {
+	if freshHost.FeatherProxy == nil || !freshHost.FeatherProxy.Enabled || !freshHost.FeatherProxy.Available || (freshHost.FeatherProxy.Revision > 0 && len(freshHost.FeatherProxy.Topology) == 0) {
 		m.proxyBaselineUnavailable = true
 		return fmt.Errorf("FeatherProxy agent became unavailable while refreshing listener protection")
 	}
