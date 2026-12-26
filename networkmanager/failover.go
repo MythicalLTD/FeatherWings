@@ -64,6 +64,7 @@ func validateManagedFailoverGroup(group ManagedFailoverGroup,routes map[string]M
 	target,err:=netip.ParseAddr(group.ProbeTarget)
 	if err!=nil||target.IsUnspecified()||target.IsMulticast(){return fmt.Errorf("failover group %q probe_target must be a unicast IP address",group.ID)}
 	if target.Is4()!=primaryPrefix.Addr().Is4(){return fmt.Errorf("failover group %q probe target family does not match the routes",group.ID)}
+	if !primaryPrefix.Contains(target){return fmt.Errorf("failover group %q probe target must be inside the managed route destination",group.ID)}
 	if group.IntervalSeconds<5||group.IntervalSeconds>300{return fmt.Errorf("failover group %q interval_seconds must be in range 5-300",group.ID)}
 	if group.TimeoutSeconds<1||group.TimeoutSeconds>3{return fmt.Errorf("failover group %q timeout_seconds must be in range 1-3",group.ID)}
 	if group.ProbeCount<1||group.ProbeCount>3{return fmt.Errorf("failover group %q probe_count must be in range 1-3",group.ID)}

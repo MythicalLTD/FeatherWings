@@ -50,3 +50,12 @@ func TestFailoverGroupRemovalRequiresApproval(t *testing.T) {
 	if err:=ValidateTransition(previous,desired,nil);err==nil||!strings.Contains(err.Error(),"failover:wan"){t.Fatalf("expected explicit failover approval, got %v",err)}
 	if err:=ValidateTransition(previous,desired,[]string{"failover:wan"});err!=nil{t.Fatalf("approved failover removal rejected: %v",err)}
 }
+
+func TestFailoverProbeTargetMustUseManagedRoute(t *testing.T) {
+	routes:=map[string]ManagedRoute{
+		"primary":{ID:"primary",Destination:"10.0.0.0/8",Device:"eth0",Gateway:"10.0.0.1",Table:10080,Metric:100},
+		"backup":{ID:"backup",Destination:"10.0.0.0/8",Device:"eth1",Gateway:"10.0.0.2",Table:10080,Metric:200},
+	}
+	group:=ManagedFailoverGroup{ID:"wan",PrimaryRouteID:"primary",BackupRouteID:"backup",ProbeTarget:"203.0.113.1",IntervalSeconds:15,TimeoutSeconds:2,ProbeCount:2,MaxLossPercent:20,FailureThreshold:3,RecoveryThreshold:4,PreferredMetric:100,StandbyMetric:200}
+	if err:=validateManagedFailoverGroup(group,routes);err==nil||!strings.Contains(err.Error(),"inside the managed route"){t.Fatalf("expected out-of-route probe target rejection, got %v",err)}
+}
