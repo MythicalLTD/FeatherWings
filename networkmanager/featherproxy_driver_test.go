@@ -19,10 +19,10 @@ import (
 )
 
 
-func completeProxyInspector(raw []byte) fakeInspector {
+func completeProxyInspector() fakeInspector {
 	return fakeInspector{snapshot: HostSnapshot{
 		ListenerInventoryComplete: true,
-		FeatherProxy: &FeatherProxySnapshot{Enabled: true, Available: true, Revision: 1, Topology: json.RawMessage(append([]byte(nil), raw...))},
+		FeatherProxy: &FeatherProxySnapshot{Enabled: true, Available: true},
 	}}
 }
 
@@ -101,7 +101,7 @@ func TestFeatherProxyDriverAcceptsRecoveredBaselineAtNewerRevision(t *testing.T)
 func TestManagerRetainsInferredNodeIdentityOnlyAfterSuccessfulCommit(t *testing.T) {
 	initial := topologyFixture(1, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565")
 	agent := &fakeTopologyAgent{raw: initial}
-	manager, err := New(Options{Inspector: completeProxyInspector(initial), Drivers: []Driver{NewFeatherProxyTopologyDriver(agent)}})
+	manager, err := New(Options{Inspector: completeProxyInspector(), Drivers: []Driver{NewFeatherProxyTopologyDriver(agent)}})
 	if err != nil { t.Fatal(err) }
 	if manager.provisionalNodeID != "" { t.Fatalf("identity should not be inferred before a topology transaction: %q", manager.provisionalNodeID) }
 	desired := topologyFixture(2, "100.96.0.2", "node-key", "203.0.113.10:25565", "10.20.0.11:25565")
@@ -140,7 +140,7 @@ func TestFeatherProxyTopologyDriverRollbackUsesNewRevisionAndRecoversContract(t 
 	agent := &fakeTopologyAgent{raw: initial, failSystemCall: 3}
 	driver := NewFeatherProxyTopologyDriver(agent)
 	store, err := NewFileContractStore(filepath.Join(t.TempDir(), "contract.json")); if err != nil { t.Fatal(err) }
-	manager, err := New(Options{Inspector: completeProxyInspector(initial), Store: store, Drivers: []Driver{driver}}); if err != nil { t.Fatal(err) }
+	manager, err := New(Options{Inspector: completeProxyInspector(), Store: store, Drivers: []Driver{driver}}); if err != nil { t.Fatal(err) }
 	_, err = manager.ApplyFeatherProxyTopology(context.Background(), desiredRaw)
 	if err == nil { t.Fatal("expected injected post-apply health check failure") }
 	current, err := decodeFeatherProxyTopology(agent.raw); if err != nil { t.Fatal(err) }
@@ -160,7 +160,7 @@ func TestFeatherProxyTopologyRevisionOnlyRollbackAdvancesRecoveryRevision(t *tes
 	desired := topologyFixture(2, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565")
 	agent := &fakeTopologyAgent{raw: initial, failSystemCall: 3}
 	driver := NewFeatherProxyTopologyDriver(agent)
-	manager, err := New(Options{Inspector: completeProxyInspector(initial), Drivers: []Driver{driver}})
+	manager, err := New(Options{Inspector: completeProxyInspector(), Drivers: []Driver{driver}})
 	if err != nil { t.Fatal(err) }
 	if _, err := manager.ApplyFeatherProxyTopology(context.Background(), desired); err == nil {
 		t.Fatal("expected injected post-apply health check failure")
@@ -212,7 +212,7 @@ func TestFeatherProxyFailedPutWithoutMutationRecoversLiveBaseline(t *testing.T) 
 	desired := topologyFixture(2, "100.96.0.2", "node-key", "203.0.113.10:25565", "10.20.0.11:25565")
 	agent := &fakeTopologyAgent{raw: initial, putStatus: http.StatusConflict}
 	store, err := NewFileContractStore(filepath.Join(t.TempDir(), "contract.json")); if err != nil { t.Fatal(err) }
-	manager, err := New(Options{Inspector: completeProxyInspector(initial), Store: store, Drivers: []Driver{NewFeatherProxyTopologyDriver(agent)}}); if err != nil { t.Fatal(err) }
+	manager, err := New(Options{Inspector: completeProxyInspector(), Store: store, Drivers: []Driver{NewFeatherProxyTopologyDriver(agent)}}); if err != nil { t.Fatal(err) }
 	if _, err := manager.ApplyFeatherProxyTopology(context.Background(), desired); err == nil { t.Fatal("expected agent PUT rejection") }
 	current, err := decodeFeatherProxyTopology(manager.CurrentContract().FeatherProxyTopology); if err != nil { t.Fatal(err) }
 	if current.Revision != 1 { t.Fatalf("failed no-op apply should persist live baseline revision 1, got %d", current.Revision) }
@@ -322,7 +322,7 @@ func TestManagerRequiresApprovalWhenFirstBaselineOmitsLiveProxy(t *testing.T) {
 	initial := topologyFixture(1, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565")
 	desiredRaw := []byte(strings.Replace(string(topologyFixture(2, "100.96.0.2", "node-key", "203.0.113.10:25565", "10.20.0.11:25565")), `"proxies":[{"id":"proxy-a","node_id":"node-a","protocol":"tcp","listen":"203.0.113.10:25565","target":"10.20.0.11:25565"}]`, `"proxies":[]`, 1))
 	agent := &fakeTopologyAgent{raw: initial}
-	manager, err := New(Options{Inspector: completeProxyInspector(initial), Drivers: []Driver{NewFeatherProxyTopologyDriver(agent)}})
+	manager, err := New(Options{Inspector: completeProxyInspector(), Drivers: []Driver{NewFeatherProxyTopologyDriver(agent)}})
 	if err != nil { t.Fatal(err) }
 	if _, err := manager.ApplyFeatherProxyTopology(context.Background(), desiredRaw); err == nil {
 		t.Fatal("expected removal from an untracked live baseline to require approval")
