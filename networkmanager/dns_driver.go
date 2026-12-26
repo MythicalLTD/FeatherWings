@@ -3,7 +3,9 @@ package networkmanager
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -57,7 +59,7 @@ func NewCloudflareDNSProvider(zoneID, token string, client *http.Client) (*Cloud
 		return nil, fmt.Errorf("Cloudflare DNS requires both zone_id and api_token")
 	}
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}}
 	}
 	return &CloudflareDNSProvider{zoneID: zoneID, token: token, client: client, baseURL: cloudflareDNSAPI}, nil
 }
@@ -452,65 +454,55 @@ func (d *DNSDriver) HealthCheckPlan(ctx context.Context, desired Contract, plan 
 }
 
 func (d *DNSDriver) Rollback(ctx context.Context, _ DriverPlan, token RollbackToken) error {
-	if len(token) == 0 {
-		return nil
-	}
-	if d == nil || d.provider == nil {
-		return fmt.Errorf("managed DNS records require a configured DNS provider")
-	}
+	if len(token) == 0 { return nil }
+	if d == nil || d.provider == nil { return fmt.Errorf("managed DNS records require a configured DNS provider") }
 	var state dnsDriverPlan
-	if err := json.Unmarshal(token, &state); err != nil {
-		return fmt.Errorf("decode DNS rollback token: %w", err)
-	}
-	for i := len(state.Operations) - 1; i >= 0; i-- {
+	if err := json.Unmarshal(token, &state); err != nil { return fmt.Errorf("decode DNS rollback token: %w", err) }
+	var rollbackErrors []error
+	for i := len(state.Operations)-1; i >= 0; i-- {
 		op := state.Operations[i]
 		live, err := d.provider.List(ctx, op.Name, op.Type)
-		if err != nil {
-			return err
-		}
+		if err != nil { rollbackErrors = append(rollbackErrors, fmt.Errorf("inspect DNS record %q during rollback: %w", op.ID, err)); continue }
 		owned := ownedDNSRecords(live, op.ID)
 		if len(owned) > 1 || (len(owned) == 1 && len(live) != 1) {
-			return fmt.Errorf("cannot roll back DNS record %q: duplicate provider records exist", op.ID)
+			rollbackErrors = append(rollbackErrors, fmt.Errorf("cannot roll back DNS record %q: duplicate provider records exist", op.ID)); continue
 		}
 		if op.Before == nil {
 			if len(live) > 1 {
-				return fmt.Errorf("cannot roll back newly created DNS record %q: name/type is ambiguous", op.ID)
+				rollbackErrors = append(rollbackErrors, fmt.Errorf("cannot roll back newly created DNS record %q: name/type is ambiguous", op.ID)); continue
 			}
 			if len(owned) == 1 {
 				if op.Desired == nil || !sameDNSProviderRecord(owned[0], *op.Desired, dnsOwnershipComment(op.ID)) {
-					return fmt.Errorf("cannot remove DNS record %q during rollback because it drifted after apply", op.ID)
+					rollbackErrors = append(rollbackErrors, fmt.Errorf("cannot remove DNS record %q during rollback because it drifted after apply", op.ID)); continue
 				}
 				if err := d.provider.Delete(ctx, owned[0].ID); err != nil {
-					return fmt.Errorf("remove newly created DNS record %q during rollback: %w", op.ID, err)
+					rollbackErrors = append(rollbackErrors, fmt.Errorf("remove newly created DNS record %q during rollback: %w", op.ID, err))
 				}
 			} else if len(live) != 0 {
-				return fmt.Errorf("cannot roll back DNS record %q: an unowned record now occupies its name and type", op.ID)
+				rollbackErrors = append(rollbackErrors, fmt.Errorf("cannot roll back DNS record %q: an unowned record now occupies its name and type", op.ID))
 			}
 			continue
 		}
 		previous := ManagedDNSRecord{ID: op.ID, Name: op.Before.Name, Type: op.Before.Type, Content: op.Before.Content, TTL: op.Before.TTL, Proxied: op.Before.Proxied}
 		if len(owned) == 0 {
 			if len(live) != 0 {
-				return fmt.Errorf("cannot restore DNS record %q because an unowned record now occupies its name and type", op.ID)
+				rollbackErrors = append(rollbackErrors, fmt.Errorf("cannot restore DNS record %q because an unowned record now occupies its name and type", op.ID)); continue
 			}
 			if _, err := d.provider.Create(ctx, previous, dnsOwnershipComment(op.ID)); err != nil {
-				return fmt.Errorf("restore deleted DNS record %q: %w", op.ID, err)
+				rollbackErrors = append(rollbackErrors, fmt.Errorf("restore deleted DNS record %q: %w", op.ID, err))
 			}
 			continue
 		}
-		if sameDNSProviderSnapshot(owned[0], *op.Before) {
-			continue
-		} // operation had not run yet
+		if sameDNSProviderSnapshot(owned[0], *op.Before) { continue }
 		if op.Desired == nil || !sameDNSProviderRecord(owned[0], *op.Desired, dnsOwnershipComment(op.ID)) {
-			return fmt.Errorf("cannot restore DNS record %q: provider state drifted after apply", op.ID)
+			rollbackErrors = append(rollbackErrors, fmt.Errorf("cannot restore DNS record %q: provider state drifted after apply", op.ID)); continue
 		}
 		if _, err := d.provider.Update(ctx, owned[0].ID, previous, dnsOwnershipComment(op.ID)); err != nil {
-			return fmt.Errorf("restore DNS record %q: %w", op.ID, err)
+			rollbackErrors = append(rollbackErrors, fmt.Errorf("restore DNS record %q: %w", op.ID, err))
 		}
 	}
-	return nil
+	return errors.Join(rollbackErrors...)
 }
-
 func dnsOwnershipComment(id string) string { return dnsOwnershipPrefix + id }
 
 func ownedDNSRecords(records []DNSProviderRecord, id string) []DNSProviderRecord {
@@ -540,7 +532,9 @@ func validateManagedDNSRecord(record ManagedDNSRecord) error {
 		return fmt.Errorf("managed DNS record ID %q is invalid", record.ID)
 	}
 	name := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(record.Name)), ".")
-	if !validDNSName(name) {
+	validName := validDNSName(name)
+	if record.Type == "TXT" { validName = validDNSRecordOwnerName(name) }
+	if !validName {
 		return fmt.Errorf("managed DNS record %q has an invalid DNS name", record.ID)
 	}
 	if record.Name != name {
@@ -575,6 +569,17 @@ func validateManagedDNSRecord(record ManagedDNSRecord) error {
 		return fmt.Errorf("managed DNS record %q cannot proxy record type %s", record.ID, record.Type)
 	}
 	return nil
+}
+
+func validDNSRecordOwnerName(name string) bool {
+	if len(name) == 0 || len(name) > 253 || strings.ContainsAny(name, " /:@") { return false }
+	for _, label := range strings.Split(name, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' { return false }
+		for _, char := range label {
+			if (char < 'a' || char > 'z') && (char < '0' || char > '9') && char != '-' && char != '_' { return false }
+		}
+	}
+	return true
 }
 
 func validDNSName(name string) bool {

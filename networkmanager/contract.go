@@ -19,6 +19,7 @@ func firewallFamilyMayMatchReservation(family int,reservation Reservation)bool{
 	for _,address:=range addresses{
 		ip,err:=netip.ParseAddr(strings.Trim(strings.TrimSpace(address),"[]"))
 		if err!=nil{continue}
+		ip = ip.Unmap()
 		knownAny=true
 		if ip.Is6()&&ip.IsUnspecified(){return true}
 		if familyForAddr(ip)==family{return true}
@@ -37,9 +38,10 @@ func firewallDestinationMayMatchReservation(destination string,reservation Reser
 	for _,address:=range addresses{
 		ip,err:=netip.ParseAddr(strings.Trim(strings.TrimSpace(address),"[]"))
 		if err!=nil{continue}
+		ip = ip.Unmap()
 		knownAny=true
 		if ip.Is6()&&ip.IsUnspecified(){return true}
-		if ip.Is4()!=prefix.Addr().Is4(){continue}
+		if ip.Is4()!=prefix.Addr().Unmap().Is4(){continue}
 		if ip.IsUnspecified()||prefix.Contains(ip){return true}
 	}
 	return !knownAny

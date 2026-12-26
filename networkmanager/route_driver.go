@@ -348,6 +348,7 @@ func validateManagedRoute(r ManagedRoute)error{
 	if !validInterfaceName(r.Device){return fmt.Errorf("managed route %q device is invalid",r.ID)}
 	if r.Table<managedRouteTableMin||r.Table>managedRouteTableMax{return fmt.Errorf("managed route %q table must be in reserved range %d-%d",r.ID,managedRouteTableMin,managedRouteTableMax)}
 	if r.Metric<0||uint64(r.Metric)>uint64(^uint32(0)){return fmt.Errorf("managed route %q metric is outside valid range",r.ID)}
+	if p.Addr().Is6() && r.Metric == 0 { return fmt.Errorf("managed IPv6 route %q metric must be positive because the kernel normalizes metric zero", r.ID) }
 	return nil
 }
 func validateManagedRule(r ManagedRule)error{

@@ -164,18 +164,59 @@ func (m *Manager) RunFailoverMonitor(ctx context.Context,options FailoverMonitor
 				if b.err!=nil{if status.LastError!=""{status.LastError+="; "};status.LastError+="backup: "+b.err.Error()}
 				var applyErr error
 				if nextActive!=active{
-					desired:=cloneContract(contract)
-					for i:=range desired.FailoverGroups{if desired.FailoverGroups[i].ID==group.ID{desired.FailoverGroups[i].ActiveRouteID=nextActive}}
-					pm,bm:=group.PreferredMetric,group.StandbyMetric
-					if nextActive==group.BackupRouteID{pm,bm=bm,pm}
-					for i:=range desired.ManagedRoutes{switch desired.ManagedRoutes[i].ID{case group.PrimaryRouteID:desired.ManagedRoutes[i].Metric=pm;case group.BackupRouteID:desired.ManagedRoutes[i].Metric=bm}}
-					if _,applyErr=m.ApplyContract(ctx,nil,desired,nil);applyErr!=nil{status.LastError=fmt.Sprintf("route failover to %s failed: %v",nextActive,applyErr)}else{status.ActiveRouteID=nextActive;status.Switched=true}
+					if applyErr=m.applyFailoverSwitch(ctx,contract,group,active,nextActive);applyErr!=nil{status.LastError=fmt.Sprintf("route failover to %s failed: %v",nextActive,applyErr)}else{status.ActiveRouteID=nextActive;status.Switched=true}
 				}
 				states[group.ID]=state;m.publishFailoverStatus(status)
 				if options.OnUpdate!=nil{options.OnUpdate(status,applyErr)}
 			}
 		}
 	}
+}
+
+
+// applyFailoverSwitch rebases a monitor decision onto the current contract while
+// holding the same locks used by operator mutations. Unrelated operator changes
+// are retained; changes to the probed group or either path make the decision stale.
+func (m *Manager) applyFailoverSwitch(ctx context.Context, observed Contract, observedGroup ManagedFailoverGroup, expectedActive, nextActive string) error {
+	unlockAllocations, err := LockAllocationMutationContext(ctx)
+	if err != nil { return err }
+	defer unlockAllocations()
+	if err := waitForContextLock(ctx, m.mu.TryLock); err != nil { return err }
+	defer m.mu.Unlock()
+	current := cloneContract(m.contract)
+	var currentGroup *ManagedFailoverGroup
+	for i := range current.FailoverGroups {
+		if current.FailoverGroups[i].ID == observedGroup.ID { currentGroup = &current.FailoverGroups[i]; break }
+	}
+	if currentGroup == nil || !sameManagedFailoverConfig(*currentGroup, observedGroup) {
+		return fmt.Errorf("failover group %q changed while its paths were being probed", observedGroup.ID)
+	}
+	currentActive := currentGroup.ActiveRouteID
+	if currentActive == "" { currentActive = currentGroup.PrimaryRouteID }
+	if currentActive != expectedActive {
+		return fmt.Errorf("failover group %q active route changed from %q to %q while probing", observedGroup.ID, expectedActive, currentActive)
+	}
+	for _, routeID := range []string{observedGroup.PrimaryRouteID, observedGroup.BackupRouteID} {
+		liveRoute, liveOK := findManagedRoute(current.ManagedRoutes, routeID)
+		observedRoute, observedOK := findManagedRoute(observed.ManagedRoutes, routeID)
+		if !liveOK || !observedOK || !sameManagedRouteConfig(liveRoute, observedRoute) {
+			return fmt.Errorf("failover route %q changed while its path was being probed", routeID)
+		}
+	}
+	desired := cloneContract(current)
+	for i := range desired.FailoverGroups {
+		if desired.FailoverGroups[i].ID == observedGroup.ID { desired.FailoverGroups[i].ActiveRouteID = nextActive }
+	}
+	preferred, standby := observedGroup.PreferredMetric, observedGroup.StandbyMetric
+	if nextActive == observedGroup.BackupRouteID { preferred, standby = standby, preferred }
+	for i := range desired.ManagedRoutes {
+		switch desired.ManagedRoutes[i].ID {
+		case observedGroup.PrimaryRouteID: desired.ManagedRoutes[i].Metric = preferred
+		case observedGroup.BackupRouteID: desired.ManagedRoutes[i].Metric = standby
+		}
+	}
+	_, err = m.applyContractLocked(ctx, nil, desired, nil)
+	return err
 }
 
 func (m *Manager) contractSnapshot()Contract{m.mu.RLock();defer m.mu.RUnlock();return cloneContract(m.contract)}
