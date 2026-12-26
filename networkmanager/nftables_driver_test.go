@@ -37,7 +37,7 @@ func TestFirewallAndNATRemovalRequireApproval(t *testing.T) {
 func TestNFTablesRenderingUsesDedicatedTableAndOwnedRuleIDs(t *testing.T) {
 	rule:=ManagedFirewallRule{ID:"ssh-admin",Family:4,Direction:"input",Action:"accept",Protocol:ProtocolTCP,DestinationPort:22,Source:"192.0.2.0/24"}
 	line,err:=renderNFTFirewallRule(rule);if err!=nil{t.Fatal(err)}
-	if !strings.Contains(line,"input ip saddr 192.0.2.0/24 tcp dport 22 accept")||!strings.Contains(line,"fw-nm:firewall:ssh-admin"){t.Fatalf("unexpected rendered rule: %s",line)}
+	if !strings.Contains(line,"input meta nfproto ipv4 ip saddr 192.0.2.0/24 tcp dport 22 accept")||!strings.Contains(line,"fw-nm:firewall:ssh-admin"){t.Fatalf("unexpected rendered rule: %s",line)}
 	nat:=ManagedNATRule{ID:"game",Protocol:ProtocolUDP,PublicAddress:"203.0.113.10",PublicPort:27015,TargetAddress:"10.80.0.10",TargetPort:27015}
 	pre,forward,err:=renderNFTNATRule(nat);if err!=nil{t.Fatal(err)}
 	if !strings.Contains(pre,"prerouting ip daddr 203.0.113.10 udp dport 27015 dnat to 10.80.0.10:27015"){t.Fatalf("unexpected NAT rule: %s",pre)}
@@ -118,11 +118,15 @@ type nftTestRunner struct {
 var nftTestCommentPattern=regexp.MustCompile(`comment "([^"]+)"`)
 
 func (r *nftTestRunner) LookPath(name string)(string,error){
-	if name!="nft"{return "",errors.New("not found")}
-	return "/usr/sbin/nft",nil
+	switch name {
+	case "nft": return "/usr/sbin/nft",nil
+	case "sysctl": return "/sbin/sysctl",nil
+	default: return "",errors.New("not found")
+	}
 }
 
-func (r *nftTestRunner) Run(_ context.Context,_ string,args ...string)([]byte,error){
+func (r *nftTestRunner) Run(_ context.Context,path string,args ...string)([]byte,error){
+	if path=="/sbin/sysctl" && len(args)==2 && args[0]=="-n" && args[1]==ipv4ForwardingSysctl { return []byte("1"),nil }
 	if len(args)==5&&args[0]=="-j"&&args[1]=="list"&&args[2]=="table"&&args[3]==networkManagerNFTFamily&&args[4]==networkManagerNFTTable{
 		if !r.exists{return nil,errors.New("No such file or directory")}
 		return append([]byte(nil),r.tableJSON...),nil
