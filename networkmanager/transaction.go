@@ -104,9 +104,19 @@ func (c *Coordinator) Prepare(ctx context.Context, previous, desired Contract, a
 		transaction.Changes = append(transaction.Changes, plan.Changes...)
 		transaction.Warnings = append(transaction.Warnings, plan.Warnings...)
 	}
+	// Use the FeatherProxy agent's confirmed node identity when validating
+	// host-local firewall and DNAT rules against effective proxy listeners.
+	localNodeID := ""
+	for _, plan := range transaction.DriverPlans {
+		if plan.featherProxyNodeID == "" { continue }
+		if localNodeID != "" && localNodeID != plan.featherProxyNodeID {
+			return PreparedTransaction{}, fmt.Errorf("FeatherProxy drivers reported inconsistent node identities %q and %q", localNodeID, plan.featherProxyNodeID)
+		}
+		localNodeID = plan.featherProxyNodeID
+	}
 	// Let the FeatherProxy planner classify stale revisions before removal
 	// approvals are evaluated; newer revisions still pass the full transition checks.
-	if err := ValidateTransition(previous, desired, allowedRemovals); err != nil { return PreparedTransaction{}, err }
+	if err := ValidateTransition(previous, desired, allowedRemovals, localNodeID); err != nil { return PreparedTransaction{}, err }
 	return transaction, nil
 }
 
