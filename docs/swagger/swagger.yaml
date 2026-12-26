@@ -115,16 +115,16 @@ definitions:
     type: object
   backup.AdapterType:
     enum:
-    - kopia
     - restic
+    - kopia
     - wings
     - s3
     - pbs
     - resumable
     type: string
     x-enum-varnames:
-    - KopiaAdapter
     - ResticAdapter
+    - KopiaAdapter
     - LocalBackupAdapter
     - S3BackupAdapter
     - PBSBackupAdapter
@@ -6227,6 +6227,8 @@ paths:
           description: Not Found
           schema:
             $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
       summary: Delete a daemon schedule
       tags:
       - Server Schedules
@@ -6254,6 +6256,8 @@ paths:
           description: Conflict
           schema:
             $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
       summary: Abort a daemon schedule run
       tags:
       - Server Schedules

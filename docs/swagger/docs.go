@@ -4725,6 +4725,11 @@ const docTemplate = `{
         },
         "/api/servers/{server}/schedules/{schedule}": {
             "delete": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "tags": [
                     "Server Schedules"
                 ],
@@ -4760,6 +4765,11 @@ const docTemplate = `{
         },
         "/api/servers/{server}/schedules/{schedule}/abort": {
             "post": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "tags": [
                     "Server Schedules"
                 ],
@@ -6466,16 +6476,16 @@ const docTemplate = `{
         "backup.AdapterType": {
             "type": "string",
             "enum": [
-                "kopia",
                 "restic",
+                "kopia",
                 "wings",
                 "s3",
                 "pbs",
                 "resumable"
             ],
             "x-enum-varnames": [
-                "KopiaAdapter",
                 "ResticAdapter",
+                "KopiaAdapter",
                 "LocalBackupAdapter",
                 "S3BackupAdapter",
                 "PBSBackupAdapter",
