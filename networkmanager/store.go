@@ -108,9 +108,29 @@ func (s *FileContractStore) Save(ctx context.Context,contract Contract)error{
 	return nil
 }
 
+func cloneManagedDockerNetworks(networks []ManagedDockerNetwork)[]ManagedDockerNetwork{
+	out:=append([]ManagedDockerNetwork(nil),networks...)
+	for i:=range out{
+		out[i].Options=cloneStringMap(out[i].Options)
+		out[i].Labels=cloneStringMap(out[i].Labels)
+		out[i].IPAMOptions=cloneStringMap(out[i].IPAMOptions)
+		out[i].IPAM=append([]ManagedDockerIPAMConfig(nil),out[i].IPAM...)
+	}
+	return out
+}
+
+func cloneStringMap(values map[string]string)map[string]string{
+	if values==nil{return nil}
+	out:=make(map[string]string,len(values))
+	for key,value:=range values{out[key]=value}
+	return out
+}
+
 func cloneContract(contract Contract)Contract{
 	reservations := append([]Reservation(nil), contract.Reservations...)
 	for i := range reservations { reservations[i].ResolvedAddresses = append([]string(nil), reservations[i].ResolvedAddresses...) }
-	cloned:=Contract{Reservations:reservations,Endpoints:append([]Endpoint(nil),contract.Endpoints...),ManagedRoutes:append([]ManagedRoute(nil),contract.ManagedRoutes...),ManagedRules:append([]ManagedRule(nil),contract.ManagedRules...),FeatherProxyTopology:append([]byte(nil),contract.FeatherProxyTopology...),allowedRemovals:append([]string(nil),contract.allowedRemovals...),validatedTopology:contract.validatedTopology}
+	dockerNetworks:=cloneManagedDockerNetworks(contract.ManagedDockerNetworks)
+	dockerAttachments:=append([]ManagedDockerAttachment(nil),contract.ManagedDockerAttachments...)
+	cloned:=Contract{Reservations:reservations,Endpoints:append([]Endpoint(nil),contract.Endpoints...),ManagedRoutes:append([]ManagedRoute(nil),contract.ManagedRoutes...),ManagedRules:append([]ManagedRule(nil),contract.ManagedRules...),ManagedDockerNetworks:dockerNetworks,ManagedDockerAttachments:dockerAttachments,FeatherProxyTopology:append([]byte(nil),contract.FeatherProxyTopology...),allowedRemovals:append([]string(nil),contract.allowedRemovals...),validatedTopology:contract.validatedTopology}
 	return cloned
 }

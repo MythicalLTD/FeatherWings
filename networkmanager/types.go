@@ -46,6 +46,8 @@ type Contract struct {
 	Endpoints []Endpoint `json:"endpoints,omitempty"`
 	ManagedRoutes []ManagedRoute `json:"managed_routes,omitempty"`
 	ManagedRules []ManagedRule `json:"managed_rules,omitempty"`
+	ManagedDockerNetworks []ManagedDockerNetwork `json:"managed_docker_networks,omitempty"`
+	ManagedDockerAttachments []ManagedDockerAttachment `json:"managed_docker_attachments,omitempty"`
 	FeatherProxyTopology json.RawMessage `json:"featherproxy_topology,omitempty"`
 	allowedRemovals []string
 	validatedTopology *featherProxyTopology
@@ -71,6 +73,36 @@ type ManagedRule struct {
 	MarkMask uint32 `json:"mark_mask,omitempty"`
 	InputInterface string `json:"input_interface,omitempty"`
 	OutputInterface string `json:"output_interface,omitempty"`
+}
+
+// ManagedDockerNetwork is a Docker Engine network that FeatherWings explicitly owns.
+type ManagedDockerNetwork struct {
+	ID string `json:"id"`
+	Name string `json:"name"`
+	Driver string `json:"driver"`
+	EnableIPv6 bool `json:"enable_ipv6,omitempty"`
+	Internal bool `json:"internal,omitempty"`
+	Attachable bool `json:"attachable,omitempty"`
+	IPAMDriver string `json:"ipam_driver,omitempty"`
+	IPAMOptions map[string]string `json:"ipam_options,omitempty"`
+	IPAM []ManagedDockerIPAMConfig `json:"ipam,omitempty"`
+	Options map[string]string `json:"options,omitempty"`
+	Labels map[string]string `json:"labels,omitempty"`
+}
+
+type ManagedDockerIPAMConfig struct {
+	Subnet string `json:"subnet"`
+	IPRange string `json:"ip_range,omitempty"`
+	Gateway string `json:"gateway,omitempty"`
+}
+
+// ManagedDockerAttachment is a static container attachment to a managed network.
+type ManagedDockerAttachment struct {
+	ID string `json:"id"`
+	NetworkID string `json:"network_id"`
+	ContainerID string `json:"container_id"`
+	IPv4 string `json:"ipv4,omitempty"`
+	IPv6 string `json:"ipv6,omitempty"`
 }
 
 type Interface struct {

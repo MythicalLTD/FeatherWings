@@ -70,6 +70,32 @@ func ValidateContract(contract Contract) error {
 		if existing,ok:=rulePriorities[key];ok{return fmt.Errorf("managed routing rules %q and %q share a family and priority",existing,rule.ID)}
 		rulePriorities[key]=rule.ID
 	}
+
+	dockerNetworkIDs:=make(map[string]ManagedDockerNetwork,len(contract.ManagedDockerNetworks))
+	dockerNetworkNames:=make(map[string]string,len(contract.ManagedDockerNetworks))
+	for _,network:=range contract.ManagedDockerNetworks{
+		if err:=validateManagedDockerNetwork(network);err!=nil{return err}
+		if _,ok:=dockerNetworkIDs[network.ID];ok{return fmt.Errorf("duplicate managed Docker network ID %q",network.ID)}
+		if existing,ok:=dockerNetworkNames[network.Name];ok{return fmt.Errorf("managed Docker networks %q and %q share a name",existing,network.ID)}
+		dockerNetworkIDs[network.ID]=network
+		dockerNetworkNames[network.Name]=network.ID
+	}
+	dockerAttachmentIDs:=make(map[string]struct{},len(contract.ManagedDockerAttachments))
+	dockerAttachmentAddresses:=make(map[string]string,len(contract.ManagedDockerAttachments))
+	for _,attachment:=range contract.ManagedDockerAttachments{
+		if err:=validateManagedDockerAttachment(attachment);err!=nil{return err}
+		if _,ok:=dockerAttachmentIDs[attachment.ID];ok{return fmt.Errorf("duplicate managed Docker attachment ID %q",attachment.ID)}
+		dockerAttachmentIDs[attachment.ID]=struct{}{}
+		if _,ok:=dockerNetworkIDs[attachment.NetworkID];!ok{return fmt.Errorf("Docker attachment %q references unknown managed network %q",attachment.ID,attachment.NetworkID)}
+		for _,address:=range []string{attachment.IPv4,attachment.IPv6}{
+			if address==""{continue}
+			key:=attachment.NetworkID+"|"+normalizeIPString(address)
+			if existing,ok:=dockerAttachmentAddresses[key];ok{return fmt.Errorf("Docker attachments %q and %q use the same static IP",existing,attachment.ID)}
+			dockerAttachmentAddresses[key]=attachment.ID
+			parsed,_:=netip.ParseAddr(address)
+			if parsed.Is4()&&attachment.IPv4=="" || parsed.Is6()&&attachment.IPv6==""{return fmt.Errorf("Docker attachment %q uses the wrong address family",attachment.ID)}
+		}
+	}
 	if len(contract.FeatherProxyTopology) > 0 {
 		if _, err := topologyForContract(contract); err != nil { return fmt.Errorf("invalid FeatherProxy topology: %w", err) }
 		// Proxy listeners are node-scoped. Their conflicts with host reservations are checked by EffectiveReservations with the local node identity.
@@ -133,6 +159,23 @@ func ValidateTransition(previous, desired Contract, allowedRemovals []string) er
 	desiredRules:=make(map[string]struct{},len(desired.ManagedRules))
 	for _,rule:=range desired.ManagedRules{desiredRules[rule.ID]=struct{}{}}
 	for _,rule:=range previous.ManagedRules{if _,ok:=desiredRules[rule.ID];!ok{if _,approved:=allowed["rule:"+rule.ID];!approved{return fmt.Errorf("managed routing rule %q cannot be removed without explicit approval (approve rule:%s)",rule.ID,rule.ID)}}}
+
+	desiredDockerNetworks:=make(map[string]ManagedDockerNetwork,len(desired.ManagedDockerNetworks))
+	for _,network:=range desired.ManagedDockerNetworks{desiredDockerNetworks[network.ID]=network}
+	for _,network:=range previous.ManagedDockerNetworks{
+		next,exists:=desiredDockerNetworks[network.ID]
+		if !exists||!sameManagedDockerNetworkSpec(network,next){
+			if _,approved:=allowed["docker-network:"+network.ID];!approved{return fmt.Errorf("managed Docker network %q cannot be removed or replaced without explicit approval (approve docker-network:%s)",network.ID,network.ID)}
+		}
+	}
+	desiredDockerAttachments:=make(map[string]ManagedDockerAttachment,len(desired.ManagedDockerAttachments))
+	for _,attachment:=range desired.ManagedDockerAttachments{desiredDockerAttachments[attachment.ID]=attachment}
+	for _,attachment:=range previous.ManagedDockerAttachments{
+		next,exists:=desiredDockerAttachments[attachment.ID]
+		if !exists||!sameManagedDockerAttachment(attachment,next){
+			if _,approved:=allowed["docker-attachment:"+attachment.ID];!approved{return fmt.Errorf("managed Docker attachment %q cannot be removed or changed without explicit approval (approve docker-attachment:%s)",attachment.ID,attachment.ID)}
+		}
+	}
 	if len(previous.FeatherProxyTopology) > 0 && len(desired.FeatherProxyTopology) == 0 {
 		return fmt.Errorf("FeatherProxy topology cannot be cleared implicitly")
 	}

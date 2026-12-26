@@ -156,6 +156,16 @@ func (m *Manager) RollbackTransaction(ctx context.Context,id string)(Transaction
   for _,oldRule:=range record.Previous.ManagedRules { if oldRule.ID==rule.ID { retained=true;break } }
   if !retained { allowed=append(allowed,"rule:"+rule.ID) }
  }
+ for _,dockerNetwork:=range current.ManagedDockerNetworks {
+  var oldNetwork *ManagedDockerNetwork
+  for i:=range record.Previous.ManagedDockerNetworks { if record.Previous.ManagedDockerNetworks[i].ID==dockerNetwork.ID { oldNetwork=&record.Previous.ManagedDockerNetworks[i];break } }
+  if oldNetwork==nil||!sameManagedDockerNetworkSpec(*oldNetwork,dockerNetwork){allowed=append(allowed,"docker-network:"+dockerNetwork.ID)}
+ }
+ for _,attachment:=range current.ManagedDockerAttachments {
+  var oldAttachment *ManagedDockerAttachment
+  for i:=range record.Previous.ManagedDockerAttachments { if record.Previous.ManagedDockerAttachments[i].ID==attachment.ID { oldAttachment=&record.Previous.ManagedDockerAttachments[i];break } }
+  if oldAttachment==nil||!sameManagedDockerAttachment(*oldAttachment,attachment){allowed=append(allowed,"docker-attachment:"+attachment.ID)}
+ }
  oldTopology,oldErr:=topologyForContract(record.Previous)
  liveTopology,liveErr:=topologyForContract(current)
  if oldErr==nil&&liveErr==nil {
