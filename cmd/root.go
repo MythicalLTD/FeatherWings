@@ -326,11 +326,6 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 	if err != nil { log.WithError(err).Fatal("failed to initialize network contract store"); return }
 	historyStore, err := networkmanager.NewFileTransactionHistoryStore(filepath.Join(config.Get().System.RootDirectory, "network-transactions.json"))
 	if err != nil { log.WithError(err).Fatal("failed to initialize network transaction history"); return }
-	if err != nil {
-		log.WithError(err).Fatal("failed to initialize network contract store")
-		return
-	}
-
 	networkManager, err := networkmanager.New(networkmanager.Options{
 		ProtectedPorts: protectedPorts,
 		AllocationFirewall: allocReconciler,

@@ -119,21 +119,34 @@ func (m *Manager) appendTransactionRecord(ctx context.Context,record Transaction
 // RollbackTransaction restores the previous contract only if no later change has
 // altered the managed contract. Calling this endpoint is explicit approval.
 func (m *Manager) RollbackTransaction(ctx context.Context,id string)(TransactionResult,error){
- record,found,err:=m.GetTransaction(ctx,id);if err!=nil{return TransactionResult{},err}
- if !found{return TransactionResult{},fmt.Errorf("network transaction %q not found",id)}
- if !record.Result.Committed{return TransactionResult{},fmt.Errorf("network transaction %q did not commit",id)}
- current:=m.CurrentContract()
+ if ctx==nil { ctx=context.Background() }
+ if m==nil { return TransactionResult{},fmt.Errorf("network manager is not initialized") }
+ unlockAllocations,err:=LockAllocationMutationContext(ctx)
+ if err!=nil { return TransactionResult{},err }
+ defer unlockAllocations()
+ if err:=waitForContextLock(ctx,m.mu.TryLock);err!=nil { return TransactionResult{},err }
+ defer m.mu.Unlock()
+ if m.historyStore==nil { return TransactionResult{},fmt.Errorf("network transaction history is not configured") }
+ records,err:=m.historyStore.Load(ctx)
+ if err!=nil { return TransactionResult{},err }
+ var record TransactionRecord
+ found:=false
+ for _,candidate:=range records { if candidate.ID==id { record=candidate;found=true;break } }
+ if !found { return TransactionResult{},fmt.Errorf("network transaction %q not found",id) }
+ if !record.Result.Committed { return TransactionResult{},fmt.Errorf("network transaction %q did not commit",id) }
+ current:=cloneContract(m.contract)
  currentJSON,_:=json.Marshal(current);desiredJSON,_:=json.Marshal(record.Desired)
- if !bytes.Equal(currentJSON,desiredJSON){return TransactionResult{},fmt.Errorf("network contract changed since transaction %q; refusing stale rollback",id)}
+ if !bytes.Equal(currentJSON,desiredJSON) { return TransactionResult{},fmt.Errorf("network contract changed since transaction %q; refusing stale rollback",id) }
  oldIDs:=make(map[string]struct{},len(record.Previous.Endpoints))
- for _,endpoint:=range record.Previous.Endpoints{oldIDs[endpoint.ID]=struct{}{}}
+ for _,endpoint:=range record.Previous.Endpoints { oldIDs[endpoint.ID]=struct{}{} }
  allowed:=make([]string,0)
- for _,endpoint:=range current.Endpoints{if _,ok:=oldIDs[endpoint.ID];!ok{allowed=append(allowed,endpoint.ID)}}
- oldTopology,oldErr:=topologyForContract(record.Previous);liveTopology,liveErr:=topologyForContract(current)
- if oldErr==nil&&liveErr==nil{
+ for _,endpoint:=range current.Endpoints { if _,ok:=oldIDs[endpoint.ID];!ok { allowed=append(allowed,endpoint.ID) } }
+ oldTopology,oldErr:=topologyForContract(record.Previous)
+ liveTopology,liveErr:=topologyForContract(current)
+ if oldErr==nil&&liveErr==nil {
   oldPeers:=make(map[string]struct{},len(oldTopology.Peers))
-  for _,peer:=range oldTopology.Peers{oldPeers[peer.ID]=struct{}{}}
-  for _,peer:=range liveTopology.Peers{if _,ok:=oldPeers[peer.ID];!ok{allowed=append(allowed,peer.ID)}}
+  for _,peer:=range oldTopology.Peers { oldPeers[peer.ID]=struct{}{} }
+  for _,peer:=range liveTopology.Peers { if _,ok:=oldPeers[peer.ID];!ok { allowed=append(allowed,peer.ID) } }
  }
- return m.ApplyContract(ctx,nil,record.Previous,allowed)
+ return m.applyContractLocked(ctx,nil,record.Previous,allowed)
 }
