@@ -178,12 +178,13 @@ func (d *IPForwardingDriver) HealthCheckPlan(ctx context.Context, desired Contra
 
 func (d *IPForwardingDriver) HealthCheck(ctx context.Context,desired Contract)error{
 	target:=forwardingTargets(desired.ManagedForwarding)
-	if len(target)==0{return nil}
-	if runtime.GOOS!="linux"{return fmt.Errorf("managed IP forwarding is supported only on Linux")}
-	path,err:=d.runner.LookPath("sysctl");if err!=nil{return fmt.Errorf("locate sysctl for forwarding health check: %w",err)}
-	for key,want:=range target{
-		got,err:=d.readValue(ctx,path,key);if err!=nil{return err}
-		if got!=want{return fmt.Errorf("%s is %t; the managed contract requires %t",key,got,want)}
+	if len(target)>0 {
+		if runtime.GOOS!="linux"{return fmt.Errorf("managed IP forwarding is supported only on Linux")}
+		path,err:=d.runner.LookPath("sysctl");if err!=nil{return fmt.Errorf("locate sysctl for forwarding health check: %w",err)}
+		for key,want:=range target{
+			got,err:=d.readValue(ctx,path,key);if err!=nil{return err}
+			if got!=want{return fmt.Errorf("%s is %t; the managed contract requires %t",key,got,want)}
+		}
 	}
 	if d.configPath != "" && runtime.GOOS == "linux" {
 		want := renderForwardingConfig(target)
@@ -230,10 +231,8 @@ func renderForwardingConfig(target map[string]bool) []byte {
 	for key := range target { keys = append(keys, key) }
 	sort.Strings(keys)
 	var builder strings.Builder
-	builder.WriteString(forwardingConfigMarker + "
-")
-	for _, key := range keys { builder.WriteString(key + " = " + boolToSysctl(target[key]) + "
-") }
+	builder.WriteString(forwardingConfigMarker + "\n")
+	for _, key := range keys { builder.WriteString(key + " = " + boolToSysctl(target[key]) + "\n") }
 	return []byte(builder.String())
 }
 
@@ -262,8 +261,7 @@ func verifyForwardingConfigBaseline(state forwardingState) error {
 
 func writeForwardingConfig(path string, content, expected []byte, expectedExists bool) error {
 	if err := verifyForwardingConfigValue(path, expected, expectedExists); err != nil { return err }
-	if len(content) == 0 || !bytes.HasPrefix(content, []byte(forwardingConfigMarker+"
-")) { return fmt.Errorf("refusing to write an invalid or unowned persistent forwarding configuration") }
+	if len(content) == 0 || !bytes.HasPrefix(content, []byte(forwardingConfigMarker+"\n")) { return fmt.Errorf("refusing to write an invalid or unowned persistent forwarding configuration") }
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil { return fmt.Errorf("create sysctl configuration directory: %w", err) }
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".featherwings-forwarding-*.tmp")
 	if err != nil { return fmt.Errorf("create temporary forwarding configuration: %w", err) }
@@ -280,8 +278,7 @@ func writeForwardingConfig(path string, content, expected []byte, expectedExists
 func removeForwardingConfig(path string, expected []byte, expectedExists bool) error {
 	if !expectedExists { return verifyForwardingConfigValue(path, nil, false) }
 	if err := verifyForwardingConfigValue(path, expected, true); err != nil { return err }
-	if !bytes.HasPrefix(expected, []byte(forwardingConfigMarker+"
-")) { return fmt.Errorf("refusing to remove unowned persistent forwarding file %s", path) }
+	if !bytes.HasPrefix(expected, []byte(forwardingConfigMarker+"\n")) { return fmt.Errorf("refusing to remove unowned persistent forwarding file %s", path) }
 	if err := os.Remove(path); err != nil { return fmt.Errorf("remove persistent forwarding configuration: %w", err) }
 	return syncForwardingDirectory(filepath.Dir(path))
 }
