@@ -140,6 +140,10 @@ func ValidateContract(contract Contract) error {
 			if existing,exists:=failoverRoutes[routeID];exists{return fmt.Errorf("managed route %q is already assigned to failover group %q",routeID,existing)}
 			failoverRoutes[routeID]=group.ID
 		}
+		table:=routeByID[group.PrimaryRouteID].Table
+		hasSelector:=false
+		for _,rule:=range contract.ManagedRules{if rule.Table==table{hasSelector=true;break}}
+		if !hasSelector{return fmt.Errorf("failover group %q uses routing table %d but no managed policy rule selects that table",group.ID,table)}
 	}
 
 	dockerNetworkIDs:=make(map[string]ManagedDockerNetwork,len(contract.ManagedDockerNetworks))
