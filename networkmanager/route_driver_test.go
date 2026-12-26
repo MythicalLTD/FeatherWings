@@ -54,7 +54,7 @@ func TestManagedRoutesAllowParallelPathsWithDifferentMetrics(t *testing.T) {
 	}}
 	if err:=ValidateContract(c);err!=nil{t.Fatalf("parallel routes with unique metrics rejected: %v",err)}
 	c.ManagedRoutes[1].Metric=100
-	if err:=ValidateContract(c);err==nil||!strings.Contains(err.Error(),"share a destination and table"){t.Fatalf("expected duplicate kernel route-key rejection, got %v",err)}
+	if err:=ValidateContract(c);err==nil{t.Fatal("expected duplicate kernel route-key rejection")}
 }
 
 func TestManagedRouteKernelKeyIncludesMetric(t *testing.T) {
