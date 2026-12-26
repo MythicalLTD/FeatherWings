@@ -165,6 +165,7 @@ type ManagedDockerAttachment struct {
 // ManagedFirewallRule is a narrowly-scoped rule in the Network Manager nftables table.
 type ManagedFirewallRule struct {
 	ID string `json:"id"`
+	Priority int `json:"priority,omitempty"`
 	Family int `json:"family,omitempty"`
 	Direction string `json:"direction"`
 	Action string `json:"action"`

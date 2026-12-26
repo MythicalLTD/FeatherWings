@@ -187,7 +187,7 @@ func sortedNFTIDs(items map[string]struct{}) []string { out:=make([]string,0,len
 func marshalNFTSummary(value any) string { data,_:=json.Marshal(value); return string(data) }
 
 func sameManagedFirewallRule(a,b ManagedFirewallRule) bool {
-	return a.ID==b.ID && a.Family==b.Family && a.Direction==b.Direction && a.Action==b.Action && a.Protocol==b.Protocol &&
+	return a.ID==b.ID && a.Priority==b.Priority && a.Family==b.Family && a.Direction==b.Direction && a.Action==b.Action && a.Protocol==b.Protocol &&
 		canonicalOptionalPrefix(a.Source)==canonicalOptionalPrefix(b.Source) && canonicalOptionalPrefix(a.Destination)==canonicalOptionalPrefix(b.Destination) &&
 		a.SourcePort==b.SourcePort && a.DestinationPort==b.DestinationPort && a.InputInterface==b.InputInterface && a.OutputInterface==b.OutputInterface
 }
@@ -314,7 +314,14 @@ func expectedNFTComments(contract Contract)[]string{
 	for _,rule:=range contract.ManagedNATRules{out=append(out,"fw-nm:nat:"+rule.ID,"fw-nm:nat-forward:"+rule.ID)}
 	return out
 }
-func sortedFirewallRules(items []ManagedFirewallRule)[]ManagedFirewallRule{out:=append([]ManagedFirewallRule(nil),items...);sort.Slice(out,func(i,j int)bool{return out[i].ID<out[j].ID});return out}
+func sortedFirewallRules(items []ManagedFirewallRule)[]ManagedFirewallRule{
+	out:=append([]ManagedFirewallRule(nil),items...)
+	sort.Slice(out,func(i,j int)bool{
+		if out[i].Priority!=out[j].Priority{return out[i].Priority<out[j].Priority}
+		return out[i].ID<out[j].ID
+	})
+	return out
+}
 func sortedNATRules(items []ManagedNATRule)[]ManagedNATRule{out:=append([]ManagedNATRule(nil),items...);sort.Slice(out,func(i,j int)bool{return out[i].ID<out[j].ID});return out}
 
 func renderNFTFirewallRule(rule ManagedFirewallRule)(string,error){
@@ -344,6 +351,7 @@ func nftAddressKeyword(isIPv4 bool,direction string)string{if isIPv4{return "ip 
 
 func validateManagedFirewallRule(rule ManagedFirewallRule)error{
 	if !validManagedID(rule.ID){return fmt.Errorf("managed firewall rule ID %q is invalid",rule.ID)}
+	if rule.Priority<0||rule.Priority>1000000{return fmt.Errorf("managed firewall rule %q priority must be in range 0-1000000",rule.ID)}
 	if rule.Family!=0&&rule.Family!=4&&rule.Family!=6{return fmt.Errorf("managed firewall rule %q family must be 0, 4, or 6",rule.ID)}
 	if rule.Direction!="input"&&rule.Direction!="forward"&&rule.Direction!="output"{return fmt.Errorf("managed firewall rule %q direction is invalid",rule.ID)}
 	if rule.Action!="accept"&&rule.Action!="drop"&&rule.Action!="reject"{return fmt.Errorf("managed firewall rule %q action is invalid",rule.ID)}

@@ -12,6 +12,35 @@ import (
 )
 
 // ValidateContract rejects invalid, duplicate, or conflicting network entries.
+func firewallFamilyMayMatchReservation(family int,reservation Reservation)bool{
+	check:=func(address string)(bool,bool){
+		ip,err:=netip.ParseAddr(strings.Trim(strings.TrimSpace(address),"[]"))
+		if err!=nil{return false,false}
+		return ip.IsUnspecified()||familyForAddr(ip)==family,true
+	}
+	if match,known:=check(reservation.Address);known{return match}
+	if len(reservation.ResolvedAddresses)==0{return true}
+	for _,address:=range reservation.ResolvedAddresses{if match,known:=check(address);known&&match{return true}}
+	return false
+}
+
+func firewallDestinationMayMatchReservation(destination string,reservation Reservation)bool{
+	if strings.TrimSpace(destination)==""{return true}
+	prefix,err:=netip.ParsePrefix(strings.TrimSpace(destination))
+	if err!=nil{return true}
+	check:=func(address string)(bool,bool){
+		ip,err:=netip.ParseAddr(strings.Trim(strings.TrimSpace(address),"[]"))
+		if err!=nil{return false,false}
+		if ip.Is4()!=prefix.Addr().Is4(){return false,true}
+		if ip.IsUnspecified(){return true,true}
+		return prefix.Contains(ip),true
+	}
+	if match,known:=check(reservation.Address);known{return match}
+	if len(reservation.ResolvedAddresses)==0{return true}
+	for _,address:=range reservation.ResolvedAddresses{if match,known:=check(address);known&&match{return true}}
+	return false
+}
+
 func ValidateContract(contract Contract) error {
 	reservationNames := make(map[string]struct{}, len(contract.Reservations))
 	for i, reservation := range contract.Reservations {
@@ -149,6 +178,16 @@ func ValidateContract(contract Contract) error {
 		if err:=validateManagedFirewallRule(rule);err!=nil{return err}
 		if _,ok:=firewallIDs[rule.ID];ok{return fmt.Errorf("duplicate managed firewall rule ID %q",rule.ID)}
 		firewallIDs[rule.ID]=struct{}{}
+		if rule.Direction=="input"&&(rule.Action=="drop"||rule.Action=="reject"){
+			for _,reservation:=range contract.Reservations{
+				if rule.Protocol!=""&&rule.Protocol!=reservation.Protocol{continue}
+				if rule.DestinationPort>0&&rule.DestinationPort!=reservation.Port{continue}
+				if rule.Family!=0&&!firewallFamilyMayMatchReservation(rule.Family,reservation){continue}
+				if firewallDestinationMayMatchReservation(rule.Destination,reservation){
+					return fmt.Errorf("managed firewall rule %q could block protected listener %q",rule.ID,reservation.Name)
+				}
+			}
+		}
 	}
 	natIDs:=make(map[string]struct{},len(contract.ManagedNATRules))
 	natTuples:=make(map[string]string,len(contract.ManagedNATRules))
@@ -159,6 +198,19 @@ func ValidateContract(contract Contract) error {
 		key:=strings.Join([]string{normalizeIPString(rule.PublicAddress),fmt.Sprint(rule.PublicPort),string(rule.Protocol)},"|")
 		if existing,ok:=natTuples[key];ok{return fmt.Errorf("managed NAT rules %q and %q use the same public listener",existing,rule.ID)}
 		natTuples[key]=rule.ID
+		for _,reservation:=range contract.Reservations{
+			if reservationOverlaps(reservation,rule.PublicAddress,rule.PublicPort,rule.Protocol){
+				return fmt.Errorf("managed NAT rule %q public listener conflicts with protected port %q",rule.ID,reservation.Name)
+			}
+			if reservationOverlaps(reservation,rule.TargetAddress,rule.TargetPort,rule.Protocol){
+				return fmt.Errorf("managed NAT rule %q target conflicts with protected port %q",rule.ID,reservation.Name)
+			}
+		}
+		for _,endpoint:=range contract.Endpoints{
+			if portsOverlap(endpoint.Public.Address,endpoint.Public.Port,endpoint.Public.Protocol,rule.PublicAddress,rule.PublicPort,rule.Protocol){
+				return fmt.Errorf("managed NAT rule %q conflicts with public endpoint %q",rule.ID,endpoint.ID)
+			}
+		}
 	}
 	if len(contract.FeatherProxyTopology) > 0 {
 		if _, err := topologyForContract(contract); err != nil { return fmt.Errorf("invalid FeatherProxy topology: %w", err) }
