@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 )
 
@@ -163,9 +164,9 @@ func TestDNSDriverRollbackRefusesToOverwriteProviderDrift(t *testing.T) {
 }
 
 func TestCloudflareDNSProviderListPaginatesAndAuthenticates(t *testing.T) {
-	requests := 0
+	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
+		requests.Add(1)
 		if r.Header.Get("Authorization") != "Bearer test-token" {
 			t.Errorf("unexpected authorization header: %q", r.Header.Get("Authorization"))
 		}
@@ -198,7 +199,7 @@ func TestCloudflareDNSProviderListPaginatesAndAuthenticates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(records) != 101 || requests != 2 {
+	if len(records) != 101 || requests.Load() != 2 {
 		t.Fatalf("expected 101 records over two pages, got %d records and %d requests", len(records), requests)
 	}
 }
