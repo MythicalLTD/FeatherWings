@@ -80,9 +80,7 @@ func TestPersistentIPForwardingDriverPersistsAndRollsBack(t *testing.T) {
 	if err != nil { t.Fatal(err) }
 	content, err := os.ReadFile(configPath)
 	if err != nil { t.Fatal(err) }
-	expected := forwardingConfigMarker + "
-" + ipv4ForwardingSysctl + " = 1
-"
+	expected := forwardingConfigMarker + "\n" + ipv4ForwardingSysctl + " = 1\n"
 	if string(content) != expected { t.Fatalf("unexpected persistent forwarding config: %q", content) }
 	if err := driver.HealthCheck(context.Background(), desired); err != nil { t.Fatal(err) }
 	if err := driver.Rollback(context.Background(), plan, token); err != nil { t.Fatal(err) }
@@ -94,9 +92,7 @@ func TestPersistentIPForwardingDriverRefusesUnownedFile(t *testing.T) {
 	if runtime.GOOS != "linux" { t.Skip("sysctl persistence is Linux-only") }
 	runner := newForwardingFakeRunner()
 	configPath := t.TempDir() + "/90-featherwings-network-manager.conf"
-	if err := os.WriteFile(configPath, []byte("# administrator managed
-net.ipv4.ip_forward = 1
-"), 0644); err != nil { t.Fatal(err) }
+	if err := os.WriteFile(configPath, []byte("# administrator managed\nnet.ipv4.ip_forward = 1\n"), 0644); err != nil { t.Fatal(err) }
 	driver, err := NewPersistentIPForwardingDriver(runner, configPath)
 	if err != nil { t.Fatal(err) }
 	desired := Contract{ManagedForwarding:&ManagedForwardingPolicy{IPv4:boolPointer(true)}}
@@ -112,8 +108,6 @@ func TestPersistentIPForwardingDriverDetectsFileDrift(t *testing.T) {
 	desired := Contract{ManagedForwarding:&ManagedForwardingPolicy{IPv4:boolPointer(true)}}
 	plan, err := driver.Plan(context.Background(), Contract{}, desired)
 	if err != nil { t.Fatal(err) }
-	if err := os.WriteFile(configPath, []byte(forwardingConfigMarker+"
-net.ipv4.ip_forward = 0
-"), 0644); err != nil { t.Fatal(err) }
+	if err := os.WriteFile(configPath, []byte(forwardingConfigMarker+"\nnet.ipv4.ip_forward = 0\n"), 0644); err != nil { t.Fatal(err) }
 	if err := driver.Preflight(context.Background(), plan); err == nil || !strings.Contains(err.Error(), "changed outside") { t.Fatalf("expected persistent file drift rejection, got %v", err) }
 }
