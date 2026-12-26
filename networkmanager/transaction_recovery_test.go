@@ -20,6 +20,24 @@ func (d *recoveryCheckDriver) Apply(context.Context,DriverPlan)(RollbackToken,er
 func (d *recoveryCheckDriver) HealthCheck(context.Context,Contract)error{d.healthCalls++;return d.healthErr}
 func (d *recoveryCheckDriver) Rollback(context.Context,DriverPlan,RollbackToken)error{return nil}
 
+
+func TestRecoveryContractComparisonIgnoresReconfiguredReservations(t *testing.T) {
+	previous := Contract{Reservations: []Reservation{{Name:"api-old", Address:"127.0.0.1", Port:8080, Protocol:ProtocolTCP}}}
+	current := Contract{Reservations: []Reservation{{Name:"api-new", Address:"127.0.0.1", Port:8081, Protocol:ProtocolTCP}}}
+	if !contractsPersistedEqualIgnoringReservations(current, previous) {
+		t.Fatal("startup listener configuration changes must not invalidate transaction checkpoints")
+	}
+}
+func TestVerifyTransactionDesiredStateRequiresLiveDriverConfirmation(t *testing.T) {
+	driver := &recoveryCheckDriver{name:"recovery-test", healthErr:errors.New("driver was rolled back")}
+	coordinator, err := NewCoordinator(driver)
+	if err != nil { t.Fatal(err) }
+	record := TransactionRecord{Desired:Contract{}, DriverPlans:[]DriverPlan{{Driver:driver.Name()}}}
+	if err := verifyTransactionDesiredState(context.Background(), coordinator, record); err == nil {
+		t.Fatal("persisted desired contract must not be treated as committed when live driver state differs")
+	}
+}
+
 func TestVerifyInterruptedTransactionRequiresEveryDriverToMatchPrevious(t *testing.T){
 	store,err:=NewFileTransactionHistoryStore(t.TempDir()+"/history.json")
 	if err!=nil{t.Fatal(err)}

@@ -302,7 +302,11 @@ func postCreateServer(c *gin.Context) {
 	// Serialize registration with topology commits so allocation preflight and
 	// insertion cannot race a newly protected public listener.
 	unlockAllocations := networkmanager.LockAllocationMutation()
-	defer unlockAllocations()
+	allocationLockHeld := true
+	releaseAllocationLock := func() {
+		if allocationLockHeld { allocationLockHeld = false; unlockAllocations() }
+	}
+	defer releaseAllocationLock()
 
 	// Recheck after acquiring the shared lock; another registration may have
 	// completed between the initial lookup and this critical section.
@@ -334,6 +338,7 @@ func postCreateServer(c *gin.Context) {
 	}
 
 	cleanupRejectedRegistration := func() {
+		releaseAllocationLock()
 		install.Server().CleanupForDestroy()
 		if fs := install.Server().Filesystem(); fs != nil { if ufs := fs.UnixFS(); ufs != nil { _ = ufs.Close() } }
 		if !dataDirExisted {

@@ -22,6 +22,17 @@ func TestManagedRouteValidationAllowsDefaultsOnlyInReservedTables(t *testing.T) 
 	}
 }
 
+
+func TestIPv6ManagedRoutesRejectKernelNormalizedZeroMetric(t *testing.T) {
+	base := ManagedRoute{ID:"v6-default", Destination:"::/0", Device:"wan0", Table:10080, Metric:0}
+	if err := validateManagedRoute(base); err == nil || !strings.Contains(err.Error(), "metric must be positive") {
+		t.Fatalf("expected IPv6 metric zero to be rejected, got %v", err)
+	}
+	base.ID = "v4-default"
+	base.Destination = "0.0.0.0/0"
+	if err := validateManagedRoute(base); err != nil { t.Fatalf("IPv4 metric zero should remain valid: %v", err) }
+}
+
 func TestManagedRuleValidationAndRemovalApproval(t *testing.T) {
 	previous:=Contract{ManagedRules:[]ManagedRule{{
 		ID:"mesh-source",Family:4,Priority:10080,Source:"10.80.0.0/16",Table:10080,

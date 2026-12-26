@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -140,6 +141,72 @@ func TestManagedDNSRecordValidation(t *testing.T) {
 	if err := ValidateContract(invalid); err == nil {
 		t.Fatal("expected invalid A record rejection")
 	}
+}
+
+
+func TestDNSDriverRollbackContinuesAfterUnownedConflict(t *testing.T) {
+	provider := &fakeDNSProvider{}
+	driver := NewDNSDriver(provider)
+	desired := Contract{ManagedDNSRecords: []ManagedDNSRecord{
+		{ID:"a-record", Name:"a.example.com", Type:"A", Content:"203.0.113.10", TTL:300},
+		{ID:"b-record", Name:"b.example.com", Type:"A", Content:"203.0.113.20", TTL:300},
+	}}
+	plan, err := driver.Plan(context.Background(), Contract{}, desired)
+	if err != nil { t.Fatal(err) }
+	token, err := driver.Apply(context.Background(), plan)
+	if err != nil { t.Fatal(err) }
+	provider.records = append(provider.records, DNSProviderRecord{ID:"manual", Name:"a.example.com", Type:"A", Content:"203.0.113.99", TTL:300})
+	if err := driver.Rollback(context.Background(), plan, token); err == nil { t.Fatal("expected the unowned collision to be reported") }
+	for _, record := range provider.records {
+		if record.ID == "b-record" || record.Name == "b.example.com" { t.Fatalf("independent DNS operation was not rolled back: %#v", provider.records) }
+	}
+	if len(provider.records) != 2 { t.Fatalf("expected only the conflicted managed record and unowned record to remain, got %#v", provider.records) }
+}
+
+func TestDNSDriverOwnershipIsNodeScopedAndCreateRollbackUsesExactMarker(t *testing.T) {
+	const ownerA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const ownerB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	provider := &fakeDNSProvider{records: []DNSProviderRecord{{
+		ID:"owned-by-a", Name:"panel.example.com", Type:"A", Content:"203.0.113.10", TTL:300,
+		Comment:dnsOwnershipPrefix + ownerA + ":panel:original",
+	}}}
+	previous := Contract{ManagedDNSRecords: []ManagedDNSRecord{{ID:"panel", Name:"panel.example.com", Type:"A", Content:"203.0.113.10", TTL:300}}}
+	desired := Contract{ManagedDNSRecords: []ManagedDNSRecord{{ID:"panel", Name:"panel.example.com", Type:"A", Content:"203.0.113.20", TTL:300}}}
+	if _, err := NewDNSDriver(provider, ownerB).Plan(context.Background(), previous, desired); err == nil {
+		t.Fatal("a second Wings node must not claim or modify another node's DNS record")
+	}
+
+	emptyProvider := &fakeDNSProvider{}
+	driver := NewDNSDriver(emptyProvider, ownerA)
+	createPlan, err := driver.Plan(context.Background(), Contract{}, Contract{ManagedDNSRecords: []ManagedDNSRecord{{ID:"panel", Name:"panel.example.com", Type:"A", Content:"203.0.113.10", TTL:300}}})
+	if err != nil { t.Fatal(err) }
+	var planned dnsDriverPlan
+	if err := json.Unmarshal(createPlan.Opaque, &planned); err != nil { t.Fatal(err) }
+	if len(planned.Operations) != 1 || !strings.HasPrefix(planned.Operations[0].OwnershipComment, dnsOwnershipPrefix+ownerA+":panel:") {
+		t.Fatalf("create plan has no node-scoped unique ownership marker: %#v", planned.Operations)
+	}
+	// Simulate an equivalent successor written by another operation after the
+	// failed create. It has the same owner prefix but a different nonce.
+	emptyProvider.records = append(emptyProvider.records, DNSProviderRecord{
+		ID:"successor", Name:"panel.example.com", Type:"A", Content:"203.0.113.10", TTL:300,
+		Comment:dnsOwnershipPrefix + ownerA + ":panel:successor",
+	})
+	if err := driver.Rollback(context.Background(), createPlan, RollbackToken(createPlan.Opaque)); err == nil {
+		t.Fatal("rollback must refuse to delete a record without this operation's exact ownership marker")
+	}
+	if len(emptyProvider.records) != 1 || emptyProvider.records[0].ID != "successor" {
+		t.Fatalf("rollback deleted a successor record it did not create: %#v", emptyProvider.records)
+	}
+}
+
+func TestManagedTXTRecordAllowsUnderscoreOwnerLabels(t *testing.T) {
+	contract := Contract{ManagedDNSRecords: []ManagedDNSRecord{{
+		ID:"acme-challenge", Name:"_acme-challenge.example.com", Type:"TXT", Content:"challenge-token", TTL:300,
+	}}}
+	if err := ValidateContract(contract); err != nil { t.Fatalf("valid TXT owner name rejected: %v", err) }
+	contract.ManagedDNSRecords[0].Type = "CNAME"
+	contract.ManagedDNSRecords[0].Content = "_target.example.com"
+	if err := ValidateContract(contract); err == nil { t.Fatal("CNAME target must retain hostname validation") }
 }
 
 func TestDNSDriverRollbackRefusesToOverwriteProviderDrift(t *testing.T) {

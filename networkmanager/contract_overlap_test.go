@@ -37,6 +37,13 @@ func TestValidateContractProtectsEffectiveFeatherProxyListeners(t *testing.T) {
 	})
 }
 
+
+func TestFirewallGuardsUnmapIPv4MappedReservations(t *testing.T) {
+	reservation := Reservation{Name:"mapped-api", Address:"::ffff:127.0.0.1", Port:8080, Protocol:ProtocolTCP}
+	if !firewallFamilyMayMatchReservation(4, reservation) { t.Fatal("mapped IPv4 reservation must match IPv4 firewall rules") }
+	if !firewallDestinationMayMatchReservation("127.0.0.0/8", reservation) { t.Fatal("IPv4 destination prefix must protect a mapped IPv4 reservation") }
+}
+
 func TestPortsOverlapKeepsIPFamiliesDistinct(t *testing.T) {
 	if portsOverlap("0.0.0.0",8080,ProtocolTCP,"2001:db8::1",8080,ProtocolTCP){t.Fatal("IPv4 wildcard must not collide with an IPv6-specific bind")}
 	if !portsOverlap("0.0.0.0",8080,ProtocolTCP,"192.0.2.1",8080,ProtocolTCP){t.Fatal("IPv4 wildcard should collide with an IPv4 bind")}
