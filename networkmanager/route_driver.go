@@ -181,13 +181,13 @@ func (d *IPRouteDriver) inspectManagedState(ctx context.Context,ipPath string)(r
 		for index,record:=range rules{
 			priority:=parseJSONInt(record.Priority)
 			table:=parseJSONInt(record.Table)
-			managed,scopeErr:=validateManagedPolicyRuleScope(priority,table)
+			isManaged,scopeErr:=validateManagedPolicyRuleScope(priority,table)
 			if scopeErr!=nil{return routeDriverState{},scopeErr}
-			if !managed{continue}
+			if !isManaged{continue}
 			if err:=validateManagedKernelRuleRecord(rawRules[index]);err!=nil{return routeDriverState{},fmt.Errorf("reserved policy rule priority %d: %w",priority,err)}
-			managed,err:=managedRuleFromInventory(family,record)
+			managedRule,err:=managedRuleFromInventory(family,record)
 			if err!=nil{return routeDriverState{},err}
-			state.Rules=append(state.Rules,managed)
+			state.Rules=append(state.Rules,managedRule)
 		}
 	}
 	sortRouteDriverState(&state)
