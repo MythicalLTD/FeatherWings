@@ -96,6 +96,7 @@ type Manager struct {
 	persistencePending bool
 	proxyBaselineUnavailable bool
 	historyLoadErr error
+	recoveryPending []TransactionRecord
 	failoverMu sync.RWMutex
 	failoverStatus map[string]FailoverStatus
 }
@@ -180,8 +181,28 @@ func New(options Options) (*Manager, error) {
 	if err := validateEffectiveReservationOverlaps(effective, reservationNodeID); err != nil { return nil, fmt.Errorf("resolved protected network listeners conflict: %w", err) }
 	if persistMergedReservations && options.Store != nil { if err := options.Store.Save(context.Background(), current); err != nil { return nil, fmt.Errorf("persist protected network listeners: %w", err) } }
 	var historyLoadErr error
-	if options.HistoryStore != nil { _, historyLoadErr = options.HistoryStore.Load(context.Background()) }
-	return &Manager{inspector:inspector,protected:effective,allocationFirewall:options.AllocationFirewall,allocations:options.Allocations,allocationInventory:options.AllocationInventory,store:options.Store,historyStore:options.HistoryStore,historyLoadErr:historyLoadErr,contract:cloneContract(current),coordinator:coordinator,localNodeID:localNodeID,provisionalNodeID:provisionalNodeID,proxyBaselineUnavailable:proxyBaselineUnavailable},nil
+	var recoveryPending []TransactionRecord
+	if options.HistoryStore != nil {
+		var records []TransactionRecord
+		records,historyLoadErr=options.HistoryStore.Load(context.Background())
+		if historyLoadErr==nil {
+			for _,record:=range records{
+				if record.Phase!="applying"&&record.Phase!="recovery_required"{continue}
+				if record.Phase=="applying"&&contractsPersistedEqual(current,record.Desired){
+					record.Phase="committed"
+					record.Result.Committed=true
+					record.CompletedAt=time.Now().UTC()
+					record.Error=""
+					if err:=upsertTransactionRecord(context.Background(),options.HistoryStore,record);err!=nil{
+						historyLoadErr=fmt.Errorf("complete interrupted committed transaction history: %w",err)
+					}
+					continue
+				}
+				recoveryPending=append(recoveryPending,record)
+			}
+		}
+	}
+	return &Manager{inspector:inspector,protected:effective,allocationFirewall:options.AllocationFirewall,allocations:options.Allocations,allocationInventory:options.AllocationInventory,store:options.Store,historyStore:options.HistoryStore,historyLoadErr:historyLoadErr,recoveryPending:recoveryPending,contract:cloneContract(current),coordinator:coordinator,localNodeID:localNodeID,provisionalNodeID:provisionalNodeID,proxyBaselineUnavailable:proxyBaselineUnavailable},nil
 }
 
 func inspectFresh(inspector Inspector, ctx context.Context) (HostSnapshot, error) {
@@ -203,10 +224,17 @@ func (m *Manager) Status(ctx context.Context)(Status,error){
 	baselineUnavailable := m.proxyBaselineUnavailable
 	persistencePending := m.persistencePending
 	historyLoadErr := m.historyLoadErr
+	recoveryPending := append([]TransactionRecord(nil),m.recoveryPending...)
 	m.mu.RUnlock()
 	if baselineUnavailable { status.Warnings = append(status.Warnings, "FeatherProxy listener baseline is unavailable; new allocation admission is deferred until a live topology can be loaded") }
 	if persistencePending { status.Warnings = append(status.Warnings, "network contract persistence is pending; the last confirmed baseline will be retried before the next topology mutation") }
 	if historyLoadErr != nil { status.Warnings = append(status.Warnings, "network transaction history is unavailable; transaction listing and rollback may be unavailable until the history file is repaired") }
+	if len(recoveryPending)>0{
+		for _,record:=range recoveryPending{
+			status.RecoveryPending=append(status.RecoveryPending,TransactionRecoveryStatus{TransactionID:record.ID,Phase:record.Phase,StartedAt:record.StartedAt,Error:record.Error})
+		}
+		status.Warnings=append(status.Warnings,fmt.Sprintf("%d interrupted network transaction(s) require host-state verification before further mutations",len(recoveryPending)))
+	}
 	if len(host.Interfaces)==0{status.Warnings=append(status.Warnings,"no network interfaces were discovered")}
 	status.AllocationConflicts, err = m.CheckAllocationConflictsContext(ctx)
 	if err != nil { status.Warnings = append(status.Warnings, "server allocation inventory is incomplete: "+err.Error()) }
@@ -261,6 +289,7 @@ func (m *Manager) Status(ctx context.Context)(Status,error){
  	defer unlockAllocations()
  	if err := waitForContextLock(ctx, m.mu.TryLock); err != nil { return PreparedTransaction{}, err }
  	defer m.mu.Unlock()
+ 	if len(m.recoveryPending)>0{return PreparedTransaction{},fmt.Errorf("network transaction recovery is pending; verify transaction %q before planning new changes",m.recoveryPending[0].ID)}
  	if m.coordinator == nil || len(m.coordinator.drivers) == 0 { return PreparedTransaction{}, fmt.Errorf("a configured transactional network driver is required") }
  	previous := cloneContract(m.contract)
  	desired = cloneContract(desired)
@@ -368,6 +397,7 @@ func (m *Manager) ApplyContract(ctx context.Context, coordinator *Coordinator, d
 
 func (m *Manager) applyContractLocked(ctx context.Context, coordinator *Coordinator, desired Contract, allowedRemovals []string) (TransactionResult, error) {
 	if m == nil { return TransactionResult{}, fmt.Errorf("network manager is not initialized") }
+	if len(m.recoveryPending)>0{return TransactionResult{},fmt.Errorf("network transaction recovery is pending; verify transaction %q before applying changes",m.recoveryPending[0].ID)}
 	if coordinator==nil { coordinator=m.coordinator }
 	if coordinator==nil||len(coordinator.drivers)==0{return TransactionResult{},fmt.Errorf("a configured transactional network driver is required")}
 	if m.persistencePending && m.store != nil {
@@ -458,6 +488,20 @@ func (m *Manager) applyContractLocked(ctx context.Context, coordinator *Coordina
 			if knownErr!=nil{return TransactionResult{},knownErr}
 			if conflicts:=FindListenerConflicts(newProxyListeners,host.Listeners,knownProxyReservations);len(conflicts)>0{return TransactionResult{},fmt.Errorf("new FeatherProxy listeners are already bound by unmanaged host services: %v",conflicts)}
 	}
+	if m.historyStore!=nil{
+		pendingRecord:=TransactionRecord{
+			ID:transaction.ID,
+			Phase:"applying",
+			StartedAt:startedAt,
+			Previous:cloneContract(previous),
+			Desired:cloneContract(desired),
+			DriverPlans:cloneDriverPlans(transaction.DriverPlans),
+			Result:TransactionResult{TransactionID:transaction.ID,AppliedDrivers:[]string{},RolledBackDrivers:[]string{},RollbackErrors:[]string{}},
+		}
+		if err:=m.appendTransactionRecord(ctx,pendingRecord);err!=nil{
+			return TransactionResult{TransactionID:transaction.ID},fmt.Errorf("persist in-flight transaction journal before mutation: %w",err)
+		}
+	}
 	result,err:=coordinator.ExecuteAndCommit(ctx,transaction,func(commitCtx context.Context)error{
 		if m.store!=nil{if err:=m.store.Save(commitCtx,desired);err!=nil{return fmt.Errorf("persist committed network contract: %w",err)}}
 		m.contract=cloneContract(desired);m.protected=append([]Reservation(nil),effective...)
@@ -537,7 +581,12 @@ func (m *Manager) applyContractLocked(ctx context.Context, coordinator *Coordina
 		m.proxyBaselineUnavailable = true
 	}
 	if result.TransactionID == "" { result.TransactionID = transaction.ID }
-	record := TransactionRecord{ID:transaction.ID, StartedAt:startedAt, CompletedAt:time.Now().UTC(), Previous:cloneContract(previous), Desired:cloneContract(desired), Result:result}
+	phase:="committed"
+	if !result.Committed{
+		phase="rolled_back"
+		if len(result.RollbackErrors)>0{phase="recovery_required"}
+	}
+	record := TransactionRecord{ID:transaction.ID,Phase:phase,StartedAt:startedAt,CompletedAt:time.Now().UTC(),Previous:cloneContract(previous),Desired:cloneContract(desired),DriverPlans:cloneDriverPlans(transaction.DriverPlans),Result:result}
 	if err != nil { record.Error = err.Error() }
 	if historyErr := m.appendTransactionRecord(context.WithoutCancel(ctx), record); historyErr != nil {
 		result.Warnings = append(result.Warnings, fmt.Sprintf("transaction history could not be persisted: %v", historyErr))
