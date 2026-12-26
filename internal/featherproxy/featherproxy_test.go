@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -79,6 +80,84 @@ func TestClient(t *testing.T) {
 	bad, _ := New(srv.URL, "wrong", time.Second)
 	if _, err := bad.System(ctx); !errors.As(err, &e) || e.Status != 401 {
 		t.Fatalf("expected 401, got %v", err)
+	}
+}
+
+
+func TestRedirectPolicyRequiresSameOrigin(t *testing.T) {
+	tests := []struct {
+		name string
+		a, b string
+		want bool
+	}{
+		{name: "same origin", a: "https://agent.example:8443", b: "https://agent.example:8443/api/v1/system", want: true},
+		{name: "default port equivalence", a: "https://agent.example", b: "https://agent.example:443/next", want: true},
+		{name: "scheme downgrade", a: "https://agent.example", b: "http://agent.example/next"},
+		{name: "different host", a: "https://agent.example", b: "https://other.example/next"},
+		{name: "different port", a: "https://agent.example:8443", b: "https://agent.example:9443/next"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a, err := url.Parse(tt.a)
+			if err != nil { t.Fatal(err) }
+			b, err := url.Parse(tt.b)
+			if err != nil { t.Fatal(err) }
+			if got := sameOrigin(a, b); got != tt.want {
+				t.Fatalf("sameOrigin(%q, %q) = %v, want %v", tt.a, tt.b, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestClientDoesNotForwardTokenAcrossRedirectOrigin(t *testing.T) {
+	var destinationCalls atomic.Int32
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		destinationCalls.Add(1)
+		if r.Header.Get("Authorization") != "" {
+			t.Errorf("authorization header crossed origin boundary: %q", r.Header.Get("Authorization"))
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer destination.Close()
+
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, destination.URL+"/stolen", http.StatusTemporaryRedirect)
+	}))
+	defer source.Close()
+
+	c, err := New(source.URL, "sensitive-token", time.Second)
+	if err != nil { t.Fatal(err) }
+	if _, err := c.System(context.Background()); err == nil {
+		t.Fatal("expected cross-origin redirect to be rejected")
+	}
+	if got := destinationCalls.Load(); got != 0 {
+		t.Fatalf("redirect destination was contacted %d times; want 0", got)
+	}
+}
+
+func TestClientAllowsSameOriginRedirect(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer secret" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path == "/api/v1/system" {
+			http.Redirect(w, r, "/api/v1/system-final", http.StatusTemporaryRedirect)
+			return
+		}
+		if r.URL.Path != "/api/v1/system-final" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(System{NodeID: "node-a"})
+	}))
+	defer srv.Close()
+
+	c, err := New(srv.URL, "secret", time.Second)
+	if err != nil { t.Fatal(err) }
+	system, err := c.System(context.Background())
+	if err != nil || system.NodeID != "node-a" {
+		t.Fatalf("same-origin redirect failed: system=%+v err=%v", system, err)
 	}
 }
 
