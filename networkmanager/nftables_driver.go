@@ -96,7 +96,7 @@ func (d *NFTablesDriver) Apply(ctx context.Context, plan DriverPlan) (RollbackTo
 	}
 	token, err := json.Marshal(nftRollbackToken{Previous: cloneContract(payload.Previous), Desired: cloneContract(payload.Desired)})
 	if err != nil { return nil, fmt.Errorf("encode nftables rollback token: %w", err) }
-	script, err := d.buildScript(ctx, path, payload.Desired)
+	script, err := d.buildScript(ctx, path, payload.Previous, payload.Desired)
 	if err != nil { return nil, err }
 	input, ok := d.runner.(InputCommandRunner)
 	if !ok { return nil, fmt.Errorf("command runner does not support nftables stdin") }
@@ -289,7 +289,7 @@ func (d *NFTablesDriver) readTable(ctx context.Context, path string) (nftTableSn
 	}
 	var document struct { Nftables []map[string]json.RawMessage }
 	if err := json.Unmarshal(raw, &document); err != nil { return nftTableSnapshot{}, fmt.Errorf("decode nftables table inventory: %w", err) }
-	snapshot := nftTableSnapshot{Exists:true, RuleComments:[]string{}, Chains:[]string{}}
+	snapshot := nftTableSnapshot{Exists:true, RuleComments:[]string{}, Chains:[]nftChainSnapshot{}}
 	for _, entry := range document.Nftables {
 		if rawTable, ok := entry["table"]; ok {
 			var value struct { Family string; Name string; Comment string }
