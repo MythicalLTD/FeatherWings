@@ -161,7 +161,13 @@ func (d *IPRouteDriver) inspectManagedState(ctx context.Context,ipPath string)(r
 		if err:=json.Unmarshal(raw,&rawRules);err!=nil{return routeDriverState{},fmt.Errorf("decode IPv%d raw policy rules: %w",family,err)}
 		for index,record:=range rules{
 			priority:=parseJSONInt(record.Priority)
-			if priority<managedRulePriorityMin||priority>managedRulePriorityMax{continue}
+			table:=parseJSONInt(record.Table)
+			priorityReserved:=priority>=managedRulePriorityMin&&priority<=managedRulePriorityMax
+			tableReserved:=table>=managedRouteTableMin&&table<=managedRouteTableMax
+			if !priorityReserved{
+				if tableReserved{return routeDriverState{},fmt.Errorf("unmanaged policy rule at priority %d references reserved FeatherWings table %d",priority,table)}
+				continue
+			}
 			if err:=validateManagedKernelRuleRecord(rawRules[index]);err!=nil{return routeDriverState{},fmt.Errorf("reserved policy rule priority %d: %w",priority,err)}
 			managed,err:=managedRuleFromInventory(family,record)
 			if err!=nil{return routeDriverState{},err}

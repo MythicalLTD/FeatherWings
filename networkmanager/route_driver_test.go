@@ -62,3 +62,11 @@ func TestManagedRouteKernelKeyIncludesMetric(t *testing.T) {
 	b:=ManagedRoute{Destination:"0.0.0.0/0",Table:10080,Metric:200}
 	if managedRouteKernelKey(a)==managedRouteKernelKey(b){t.Fatal("route metrics must distinguish kernel route keys")}
 }
+
+func TestUnmanagedPolicyRuleCannotReferenceReservedTable(t *testing.T) {
+	priority:=json.RawMessage("1000")
+	table:=json.RawMessage("10080")
+	if priorityValue,tableValue:=parseJSONInt(priority),parseJSONInt(table);priorityValue>=managedRulePriorityMin&&priorityValue<=managedRulePriorityMax||tableValue<managedRouteTableMin||tableValue>managedRouteTableMax {
+		t.Fatal("test fixture does not describe an unmanaged rule pointing at a reserved table")
+	}
+}
