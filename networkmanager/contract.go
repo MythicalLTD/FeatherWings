@@ -87,13 +87,20 @@ func ValidateContract(contract Contract) error {
 		if _,ok:=dockerAttachmentIDs[attachment.ID];ok{return fmt.Errorf("duplicate managed Docker attachment ID %q",attachment.ID)}
 		dockerAttachmentIDs[attachment.ID]=struct{}{}
 		if _,ok:=dockerNetworkIDs[attachment.NetworkID];!ok{return fmt.Errorf("Docker attachment %q references unknown managed network %q",attachment.ID,attachment.NetworkID)}
+		networkSpec:=dockerNetworkIDs[attachment.NetworkID]
 		for _,address:=range []string{attachment.IPv4,attachment.IPv6}{
 			if address==""{continue}
 			key:=attachment.NetworkID+"|"+normalizeIPString(address)
 			if existing,ok:=dockerAttachmentAddresses[key];ok{return fmt.Errorf("Docker attachments %q and %q use the same static IP",existing,attachment.ID)}
 			dockerAttachmentAddresses[key]=attachment.ID
 			parsed,_:=netip.ParseAddr(address)
-			if parsed.Is4()&&attachment.IPv4=="" || parsed.Is6()&&attachment.IPv6==""{return fmt.Errorf("Docker attachment %q uses the wrong address family",attachment.ID)}
+			if parsed.Is6()&&!networkSpec.EnableIPv6{return fmt.Errorf("Docker attachment %q requests IPv6 on a network with IPv6 disabled",attachment.ID)}
+			contained:=false
+			for _,ipam:=range networkSpec.IPAM{
+				subnet,_:=netip.ParsePrefix(ipam.Subnet)
+				if subnet.Addr().Is4()==parsed.Is4()&&subnet.Contains(parsed){contained=true;break}
+			}
+			if !contained{return fmt.Errorf("Docker attachment %q static address %q is outside the network's declared IPAM subnets",attachment.ID,address)}
 		}
 	}
 	if len(contract.FeatherProxyTopology) > 0 {

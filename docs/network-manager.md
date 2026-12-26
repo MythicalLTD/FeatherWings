@@ -51,6 +51,37 @@ Example contract fragment:
 }
 ```
 
+## Managed Docker networks
+
+Docker networks are managed through the shared Docker Engine client already used by Wings. A contract declares each network by a stable manager ID, name, driver, IPv6/internal/attachable flags, IPAM ranges, options, and user labels. Container attachments use full or at least 12-character hexadecimal Docker container IDs and optional static IPv4/IPv6 addresses.
+
+The driver adds reserved ownership labels to every network it creates. It refuses to adopt a same-name network without those labels, detects drift before applying, verifies that every connected container is represented in the contract, and never disconnects an untracked endpoint or force-removes a network. Network configuration changes are replacements because Docker does not provide in-place mutation for those properties; they require explicit approval using `docker-network:<id>`. Removing or changing an attachment requires `docker-attachment:<id>`. Docker Engine errors or missing clients fail closed for changes while leaving read-only inventory available.
+
+Example contract fragment:
+
+```json
+{
+  "managed_docker_networks": [
+    {
+      "id": "game-private",
+      "name": "featherpanel-game-private",
+      "driver": "bridge",
+      "enable_ipv6": false,
+      "internal": true,
+      "ipam": [{"subnet": "10.80.0.0/16", "gateway": "10.80.0.1"}]
+    }
+  ],
+  "managed_docker_attachments": [
+    {
+      "id": "game-server-a",
+      "network_id": "game-private",
+      "container_id": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "ipv4": "10.80.0.10"
+    }
+  ]
+}
+```
+
 ## Transaction model
 
 Host-mutating backends implement `Driver` with `Plan`, `Preflight`, `Apply`, `HealthCheck`, and `Rollback`. Every preflight completes before the first mutation. Drivers are applied in deterministic order; health checks run before the endpoint contract is committed. On failure, completed operations (including a partially applied failing driver that supplies a rollback token) are rolled back in reverse order.

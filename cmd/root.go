@@ -326,11 +326,19 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 	if err != nil { log.WithError(err).Fatal("failed to initialize network contract store"); return }
 	historyStore, err := networkmanager.NewFileTransactionHistoryStore(filepath.Join(config.Get().System.RootDirectory, "network-transactions.json"))
 	if err != nil { log.WithError(err).Fatal("failed to initialize network transaction history"); return }
+	dockerNetworkDriver, dockerNetworkDriverErr := networkmanager.NewDockerNetworkDriverFromEnvironment()
+	if dockerNetworkDriverErr != nil {
+		log.WithError(dockerNetworkDriverErr).Warn("Docker Network Manager integration is unavailable")
+	}
 	networkManager, err := networkmanager.New(networkmanager.Options{
 		ProtectedPorts: protectedPorts,
 		AllocationFirewall: allocReconciler,
 		Store: contractStore,
-		Drivers: []networkmanager.Driver{networkmanager.NewIPRouteDriver(nil),networkmanager.NewFeatherProxyTopologyDriver(nil)},
+		Drivers: []networkmanager.Driver{
+			networkmanager.NewIPRouteDriver(nil),
+			dockerNetworkDriver,
+			networkmanager.NewFeatherProxyTopologyDriver(nil),
+		},
 		HistoryStore: historyStore,
 		AllocationInventory: func(ctx context.Context) ([]networkmanager.AllocationBinding, error) {
 			servers:=manager.All();out:=make([]networkmanager.AllocationBinding,0)
