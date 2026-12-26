@@ -145,50 +145,49 @@ func (r *nftTestRunner) RunWithInput(_ context.Context,_ string,input []byte,arg
 		r.exists=false
 		r.tableJSON=nil
 	}
-	if strings.TrimSpace(r.lastScript)==""||!strings.Contains(r.lastScript,"add table "+networkManagerNFTFamily+" "+networkManagerNFTTable){
-		return []byte("applied"),nil
-	}
-	r.exists=true
+	if strings.Contains(r.lastScript,"add table "+networkManagerNFTFamily+" "+networkManagerNFTTable){ r.exists=true }
+	if !r.exists { return []byte("applied"),nil }
 	var objects []any
+	if r.tableJSON!=nil && !strings.Contains(r.lastScript,"add table "+networkManagerNFTFamily+" "+networkManagerNFTTable){
+		var existing struct{Nftables []map[string]json.RawMessage}
+		if err:=json.Unmarshal(r.tableJSON,&existing);err==nil{for _,entry:=range existing.Nftables{objects=append(objects,entry)}}
+	}
 	for _,line:=range strings.Split(r.lastScript,"\n"){
 		line=strings.TrimSpace(line)
 		if strings.HasPrefix(line,"add table "){
 			match:=nftTestCommentPattern.FindStringSubmatch(line)
 			if len(match)!=2{return nil,errors.New("missing table comment")}
-			objects=append(objects,map[string]any{"table":map[string]string{
-				"family":networkManagerNFTFamily,"name":networkManagerNFTTable,"comment":match[1],
-			}})
+			objects=append(objects,map[string]any{"table":map[string]string{"family":networkManagerNFTFamily,"name":networkManagerNFTTable,"comment":match[1]}})
 		}
 		if strings.HasPrefix(line,"add chain "){
 			fields:=strings.Fields(line)
 			if len(fields)<5{return nil,errors.New("invalid chain")}
 			chain:=map[string]any{"family":networkManagerNFTFamily,"table":networkManagerNFTTable,"name":fields[4]}
 			for index:=0;index<len(fields);index++{
-				value:=""
-				if index+1<len(fields){value=strings.TrimSuffix(fields[index+1],";")}
-				switch fields[index]{
-				case "type":chain["type"]=value
-				case "hook":chain["hook"]=value
-				case "priority":
-					switch value{case "filter":chain["prio"]=0;case "dstnat":chain["prio"]=-100;case "srcnat":chain["prio"]=100;default:return nil,errors.New("unsupported fake priority")}
-				case "policy":chain["policy"]=value
-				}
+				value:="";if index+1<len(fields){value=strings.TrimSuffix(fields[index+1],";")}
+				switch fields[index]{case "type":chain["type"]=value;case "hook":chain["hook"]=value;case "priority":switch value{case "filter":chain["prio"]=0;case "dstnat":chain["prio"]=-100;case "srcnat":chain["prio"]=100;default:return nil,errors.New("unsupported fake priority")};case "policy":chain["policy"]=value}
 			}
 			objects=append(objects,map[string]any{"chain":chain})
 		}
 		if strings.HasPrefix(line,"add rule "){
-			match:=nftTestCommentPattern.FindStringSubmatch(line)
-			if len(match)!=2{return nil,errors.New("missing rule comment")}
-			objects=append(objects,map[string]any{"rule":map[string]any{
-				"family":networkManagerNFTFamily,"table":networkManagerNFTTable,
-				"expr":[]map[string]string{{"comment":match[1]}},
-			}})
+			match:=nftTestCommentPattern.FindStringSubmatch(line);if len(match)!=2{return nil,errors.New("missing rule comment")}
+			fields:=strings.Fields(line);chain:="";if len(fields)>4{chain=fields[4]}
+			objects=append(objects,map[string]any{"rule":map[string]any{"family":networkManagerNFTFamily,"table":networkManagerNFTTable,"chain":chain,"expr":[]map[string]string{{"comment":match[1]}}}})
+		}
+		if strings.HasPrefix(line,"delete set "){
+			fields:=strings.Fields(line);name:=fields[4]
+			filtered:=make([]any,0,len(objects))
+			for _,object:=range objects{entry,ok:=object.(map[string]json.RawMessage);if ok{raw,exists:=entry["set"];if exists{var set map[string]any;_ = json.Unmarshal(raw,&set);if set["name"]==name{continue}}};filtered=append(filtered,object)}
+			objects=filtered
+		}
+		if strings.HasPrefix(line,"add set "){
+			fields:=strings.Fields(line);name:=fields[4];match:=nftTestCommentPattern.FindStringSubmatch(line);if len(match)!=2{return nil,errors.New("missing set comment")}
+			objects=append(objects,map[string]any{"set":map[string]any{"family":networkManagerNFTFamily,"table":networkManagerNFTTable,"name":name,"type":"mark","comment":match[1],"elem":[]any{}}})
 		}
 	}
-	r.tableJSON, _=json.Marshal(map[string]any{"nftables":objects})
+	r.tableJSON,_=json.Marshal(map[string]any{"nftables":objects})
 	return []byte("applied"),nil
 }
-
 func TestNFTablesDriverPreflightApplyHealthAndRollback(t *testing.T){
 	runner:=&nftTestRunner{}
 	driver:=NewNFTablesDriver(runner)
@@ -202,7 +201,7 @@ func TestNFTablesDriverPreflightApplyHealthAndRollback(t *testing.T){
 	if runner.checkScripts!=1{t.Fatalf("expected one nftables check-only batch, got %d",runner.checkScripts)}
 	token,err:=driver.Apply(context.Background(),plan)
 	if err!=nil{t.Fatal(err)}
-	if runner.applyScripts!=1||!runner.exists{t.Fatalf("nftables table was not atomically applied: %#v",runner)}
+	if runner.applyScripts!=2||!runner.exists{t.Fatalf("nftables table was not atomically applied: %#v",runner)}
 	if strings.Contains(runner.lastScript,"flush ruleset"){t.Fatal("driver must not flush the global ruleset")}
 	if err:=driver.HealthCheck(context.Background(),desired);err!=nil{t.Fatal(err)}
 	if err:=driver.Rollback(context.Background(),plan,token);err!=nil{t.Fatal(err)}

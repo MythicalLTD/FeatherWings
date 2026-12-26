@@ -31,10 +31,17 @@ type nftChainSnapshot struct {
 	Policy string
 }
 
+type nftRuleSemantic struct {
+	Chain string `json:"chain"`
+	Position int `json:"position"`
+	Expressions []json.RawMessage `json:"expressions"`
+}
 type nftTableSnapshot struct {
 	Exists bool
 	Comment string
+	StoredSemanticFingerprint string
 	RuleComments []string
+	RuleSemantics []nftRuleSemantic
 	Chains []nftChainSnapshot
 }
 
@@ -103,13 +110,21 @@ func (d *NFTablesDriver) Apply(ctx context.Context, plan DriverPlan) (RollbackTo
 	if _, applyErr := input.RunWithInput(ctx, path, script, "-f", "-"); applyErr != nil {
 		verifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		if desiredErr := d.verifyTable(verifyCtx, path, payload.Desired); desiredErr == nil {
-			return RollbackToken(token), fmt.Errorf("nftables batch reported an error after the desired state became live: %w", applyErr)
+		if sealErr := d.sealSemanticFingerprint(verifyCtx, path); sealErr == nil {
+			if desiredErr := d.verifyTable(verifyCtx, path, payload.Desired); desiredErr == nil {
+				return RollbackToken(token), fmt.Errorf("nftables batch reported an error after the desired state became live: %w", applyErr)
+			}
 		}
 		if previousErr := d.verifyTable(verifyCtx, path, payload.Previous); previousErr == nil {
 			return nil, fmt.Errorf("apply atomic nftables batch: %w", applyErr)
 		}
 		return RollbackToken(token), fmt.Errorf("nftables batch failed and live state could not be matched to either transaction side: %w", applyErr)
+	}
+	if err := d.sealSemanticFingerprint(ctx, path); err != nil {
+		return RollbackToken(token), fmt.Errorf("seal applied nftables rule semantics: %w", err)
+	}
+	if err := d.verifyTable(ctx, path, payload.Desired); err != nil {
+		return RollbackToken(token), fmt.Errorf("verify sealed nftables state: %w", err)
 	}
 	return RollbackToken(token), nil
 }
@@ -147,7 +162,8 @@ func (d *NFTablesDriver) Rollback(ctx context.Context, _ DriverPlan, token Rollb
 	if _, err := input.RunWithInput(ctx, path, script, "-f", "-"); err != nil {
 		return fmt.Errorf("rollback nftables table: %w", err)
 	}
-	return nil
+	if err := d.sealSemanticFingerprint(ctx, path); err != nil { return fmt.Errorf("seal rolled-back nftables rule semantics: %w", err) }
+	return d.verifyTable(ctx, path, rollback.Previous)
 }
 
 func decodeNFTPlan(plan DriverPlan) (nftDriverPlan, error) {
@@ -256,6 +272,7 @@ func (d *NFTablesDriver) buildScript(ctx context.Context, path string, expected,
 	fingerprint, err := nftContractFingerprint(target)
 	if err != nil { return nil, err }
 	script.WriteString("add table " + networkManagerNFTFamily + " " + networkManagerNFTTable + " { comment " + strconv.Quote(networkManagerNFTMarker+fingerprint) + "; }\n")
+	script.WriteString("add set " + networkManagerNFTFamily + " " + networkManagerNFTTable + " fw_nm_semantics { type mark; comment \"pending\"; }\n")
 	script.WriteString("add chain " + networkManagerNFTFamily + " " + networkManagerNFTTable + " input { type filter hook input priority filter; policy accept; }\n")
 	script.WriteString("add chain " + networkManagerNFTFamily + " " + networkManagerNFTTable + " forward { type filter hook forward priority filter; policy accept; }\n")
 	script.WriteString("add chain " + networkManagerNFTFamily + " " + networkManagerNFTTable + " output { type filter hook output priority filter; policy accept; }\n")
@@ -289,7 +306,8 @@ func (d *NFTablesDriver) readTable(ctx context.Context, path string) (nftTableSn
 	}
 	var document struct { Nftables []map[string]json.RawMessage }
 	if err := json.Unmarshal(raw, &document); err != nil { return nftTableSnapshot{}, fmt.Errorf("decode nftables table inventory: %w", err) }
-	snapshot := nftTableSnapshot{Exists:true, RuleComments:[]string{}, Chains:[]nftChainSnapshot{}}
+	snapshot := nftTableSnapshot{Exists:true, RuleComments:[]string{}, RuleSemantics:[]nftRuleSemantic{}, Chains:[]nftChainSnapshot{}}
+	rulePositions := make(map[string]int)
 	for _, entry := range document.Nftables {
 		if rawTable, ok := entry["table"]; ok {
 			var value struct { Family string; Name string; Comment string }
@@ -309,27 +327,52 @@ func (d *NFTablesDriver) readTable(ctx context.Context, path string) (nftTableSn
 			snapshot.Chains=append(snapshot.Chains,nftChainSnapshot{Name:value.Name,Type:value.Type,Hook:value.Hook,Priority:priority,Policy:value.Policy})
 			continue
 		}
+		if rawSet, ok := entry["set"]; ok {
+			var value struct {
+				Family string `json:"family"`
+				Table string `json:"table"`
+				Name string `json:"name"`
+				Comment string `json:"comment"`
+				Elements []json.RawMessage `json:"elem"`
+			}
+			if err := json.Unmarshal(rawSet, &value); err != nil { return nftTableSnapshot{}, err }
+			if value.Family != networkManagerNFTFamily || value.Table != networkManagerNFTTable || value.Name != "fw_nm_semantics" || len(value.Elements) != 0 || snapshot.StoredSemanticFingerprint != "" {
+				return nftTableSnapshot{}, fmt.Errorf("nftables Network Manager table contains an unexpected set")
+			}
+			snapshot.StoredSemanticFingerprint = value.Comment
+			continue
+		}
 		if rawRule, ok := entry["rule"]; ok {
 			var value struct {
 				Family string `json:"family"`
 				Table string `json:"table"`
+				Chain string `json:"chain"`
 				Comment string `json:"comment"`
-				Expr []map[string]json.RawMessage `json:"expr"`
+				Expr []json.RawMessage `json:"expr"`
 			}
 			if err := json.Unmarshal(rawRule, &value); err != nil { return nftTableSnapshot{}, err }
-			comment:=strings.TrimSpace(value.Comment)
-			if comment==""{
-				for _,expression:=range value.Expr{
-					if rawComment,ok:=expression["comment"];ok{
-						if err:=json.Unmarshal(rawComment,&comment);err!=nil{return nftTableSnapshot{},fmt.Errorf("decode nftables rule comment: %w",err)}
-						break
-					}
+			comment := strings.TrimSpace(value.Comment)
+			semanticExpressions := make([]json.RawMessage, 0, len(value.Expr))
+			for _, rawExpression := range value.Expr {
+				var expression map[string]json.RawMessage
+				if err := json.Unmarshal(rawExpression, &expression); err != nil { return nftTableSnapshot{}, fmt.Errorf("decode nftables rule expression: %w", err) }
+				if rawComment, ok := expression["comment"]; ok {
+					if err := json.Unmarshal(rawComment, &comment); err != nil { return nftTableSnapshot{}, fmt.Errorf("decode nftables rule comment: %w", err) }
+					continue
 				}
+				var decoded any
+				if err := json.Unmarshal(rawExpression, &decoded); err != nil { return nftTableSnapshot{}, err }
+				canonical, err := json.Marshal(decoded)
+				if err != nil { return nftTableSnapshot{}, err }
+				semanticExpressions = append(semanticExpressions, canonical)
 			}
-			if value.Family!=networkManagerNFTFamily || value.Table!=networkManagerNFTTable || !strings.HasPrefix(comment,"fw-nm:") {
+			if value.Family != networkManagerNFTFamily || value.Table != networkManagerNFTTable || value.Chain == "" || !strings.HasPrefix(comment, "fw-nm:") {
 				return nftTableSnapshot{}, fmt.Errorf("nftables Network Manager table contains an unowned rule")
 			}
-			snapshot.RuleComments=append(snapshot.RuleComments,comment)
+			position := rulePositions[value.Chain]
+			rulePositions[value.Chain] = position + 1
+			snapshot.RuleComments = append(snapshot.RuleComments, comment)
+			snapshot.RuleSemantics = append(snapshot.RuleSemantics, nftRuleSemantic{Chain:value.Chain, Position:position, Expressions:semanticExpressions})
 			continue
 		}
 		if _,ok:=entry["metainfo"]; ok { continue }
@@ -387,6 +430,36 @@ func (d *NFTablesDriver) verifyTable(ctx context.Context,path string,expected Co
 	sort.Strings(snapshot.RuleComments);sort.Strings(expectedComments)
 	if len(snapshot.RuleComments)!=len(expectedComments){return fmt.Errorf("nftables table has unexpected rule count")}
 	for i:=range expectedComments{if snapshot.RuleComments[i]!=expectedComments[i]{return fmt.Errorf("nftables table rule inventory does not match the contract")}}
+	semanticFingerprint := nftRuleSemanticFingerprint(snapshot.RuleSemantics)
+	if snapshot.StoredSemanticFingerprint == "" || snapshot.StoredSemanticFingerprint == "pending" || snapshot.StoredSemanticFingerprint != semanticFingerprint {
+		return fmt.Errorf("nftables rule expressions, chain membership, or evaluation order drifted from the sealed table snapshot")
+	}
+	return nil
+}
+
+func nftRuleSemanticFingerprint(rules []nftRuleSemantic) string {
+	data, _ := json.Marshal(rules)
+	hash := sha256.Sum256(data)
+	return hex.EncodeToString(hash[:])
+}
+
+// sealSemanticFingerprint records the exact installed rule expressions, their
+// chain membership, and their order in a dedicated owned set. Later health and
+// preflight checks compare the live rules against this durable kernel-side seal.
+func (d *NFTablesDriver) sealSemanticFingerprint(ctx context.Context, path string) error {
+	snapshot, err := d.readTable(ctx, path)
+	if err != nil {
+		if isMissingNFTTable(err) { return nil }
+		return err
+	}
+	fingerprint := nftRuleSemanticFingerprint(snapshot.RuleSemantics)
+	script := "delete set " + networkManagerNFTFamily + " " + networkManagerNFTTable + " fw_nm_semantics\n" +
+		"add set " + networkManagerNFTFamily + " " + networkManagerNFTTable + " fw_nm_semantics { type mark; comment " + strconv.Quote(fingerprint) + "; }\n"
+	input, ok := d.runner.(InputCommandRunner)
+	if !ok { return fmt.Errorf("command runner does not support nftables semantic snapshot updates") }
+	if _, err := input.RunWithInput(ctx, path, []byte(script), "-f", "-"); err != nil {
+		return fmt.Errorf("persist nftables semantic snapshot: %w", err)
+	}
 	return nil
 }
 
