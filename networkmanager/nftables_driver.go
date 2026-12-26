@@ -154,10 +154,10 @@ func decodeNFTPlan(plan DriverPlan) (nftDriverPlan, error) {
 	var payload nftDriverPlan
 	if len(plan.Opaque) == 0 { return payload, fmt.Errorf("nftables plan payload is missing") }
 	if err := json.Unmarshal(plan.Opaque, &payload); err != nil { return payload, fmt.Errorf("decode nftables plan: %w", err) }
-	if err := ValidateContract(Contract{ManagedFirewallRules: payload.Previous.ManagedFirewallRules, ManagedNATRules: payload.Previous.ManagedNATRules}); err != nil {
+	if err := ValidateContract(Contract{ManagedFirewallRules: payload.Previous.ManagedFirewallRules, ManagedNATRules: payload.Previous.ManagedNATRules, ManagedSNATRules: payload.Previous.ManagedSNATRules}); err != nil {
 		return payload, fmt.Errorf("invalid previous nftables state: %w", err)
 	}
-	if err := ValidateContract(Contract{ManagedFirewallRules: payload.Desired.ManagedFirewallRules, ManagedNATRules: payload.Desired.ManagedNATRules}); err != nil {
+	if err := ValidateContract(Contract{ManagedFirewallRules: payload.Desired.ManagedFirewallRules, ManagedNATRules: payload.Desired.ManagedNATRules, ManagedSNATRules: payload.Desired.ManagedSNATRules}); err != nil {
 		return payload, fmt.Errorf("invalid desired nftables state: %w", err)
 	}
 	return payload, nil
