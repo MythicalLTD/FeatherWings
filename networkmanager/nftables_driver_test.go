@@ -208,6 +208,32 @@ func TestNFTablesDriverPreflightApplyHealthAndRollback(t *testing.T){
 	if runner.exists{t.Fatal("rollback did not remove the manager-owned nftables table")}
 }
 
+
+func TestNFTablesDriverDetectsRuleExpressionDriftWithRetainedComment(t *testing.T) {
+	runner := &nftTestRunner{}
+	driver := NewNFTablesDriver(runner)
+	contract := Contract{ManagedFirewallRules: []ManagedFirewallRule{{
+		ID:"allow-web", Family:4, Direction:"input", Action:"accept", Protocol:ProtocolTCP, DestinationPort:443,
+	}}}
+	plan, err := driver.Plan(context.Background(), Contract{}, contract)
+	if err != nil { t.Fatal(err) }
+	if err := driver.Preflight(context.Background(), plan); err != nil { t.Fatal(err) }
+	if _, err := driver.Apply(context.Background(), plan); err != nil { t.Fatal(err) }
+	var document struct { Nftables []map[string]json.RawMessage }
+	if err := json.Unmarshal(runner.tableJSON, &document); err != nil { t.Fatal(err) }
+	for index, entry := range document.Nftables {
+		raw, ok := entry["rule"]; if !ok { continue }
+		var rule map[string]any
+		if err := json.Unmarshal(raw, &rule); err != nil { t.Fatal(err) }
+		rule["expr"] = []any{map[string]any{"drop":nil}, map[string]any{"comment":"fw-nm:firewall:allow-web"}}
+		document.Nftables[index]["rule"], _ = json.Marshal(rule)
+	}
+	runner.tableJSON, _ = json.Marshal(document)
+	if err := driver.HealthCheck(context.Background(), contract); err == nil || !strings.Contains(err.Error(), "expressions") {
+		t.Fatalf("expected changed verdict to be detected despite retaining the rule comment, got %v", err)
+	}
+}
+
 func TestNFTablesDriverDetectsModifiedChainHookOrPolicy(t *testing.T) {
 	runner:=&nftTestRunner{}
 	driver:=NewNFTablesDriver(runner)

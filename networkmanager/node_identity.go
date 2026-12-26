@@ -13,7 +13,12 @@ import (
 // installation. It namespaces provider-side ownership across nodes sharing a DNS zone.
 func LoadOrCreateNodeIdentity(path string) (string, error) {
 	path = filepath.Clean(strings.TrimSpace(path))
-	if path == "." || path == "" || !filepath.IsAbs(path) { return "", fmt.Errorf("node identity path must be absolute") }
+	if path == "." || path == "" { return "", fmt.Errorf("node identity path is empty") }
+	if !filepath.IsAbs(path) {
+		absolute, err := filepath.Abs(path)
+		if err != nil { return "", fmt.Errorf("resolve node identity path: %w", err) }
+		path = absolute
+	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil { return "", fmt.Errorf("create node identity directory: %w", err) }
 	if identity, err := readNodeIdentity(path); err == nil { return identity, nil } else if !os.IsNotExist(err) { return "", err }

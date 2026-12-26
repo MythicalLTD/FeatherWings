@@ -145,6 +145,7 @@ func postServerScheduleTrigger(c *gin.Context) {
 // @Failure 404 {object} ErrorResponse
 // @Failure 409 {object} ErrorResponse
 // @Router /api/servers/{server}/schedules/{schedule}/abort [post]
+// @Security NodeToken
 func postServerScheduleAbort(c *gin.Context) {
 	s := ExtractServer(c)
 	if err := s.Schedules().Abort(c.Param("schedule")); err != nil {
@@ -162,6 +163,7 @@ func postServerScheduleAbort(c *gin.Context) {
 // @Success 204 "No Content"
 // @Failure 404 {object} ErrorResponse
 // @Router /api/servers/{server}/schedules/{schedule} [delete]
+// @Security NodeToken
 func deleteServerSchedule(c *gin.Context) {
 	s := ExtractServer(c)
 	if err := s.Schedules().Delete(c.Param("schedule")); err != nil {

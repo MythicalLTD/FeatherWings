@@ -245,7 +245,7 @@ func (m *Manager) VerifyInterruptedTransaction(ctx context.Context,id string)(Tr
 			if recoveryErr!=nil{return TransactionRecoveryStatus{},fmt.Errorf("driver %s could not confirm the recovered contract baseline: %w",driver.Name(),recoveryErr)}
 		}
 	}
-	if featherProxyRevisionRecovery && contractsPersistedEqual(recovered,record.Previous) {
+	if featherProxyRevisionRecovery && contractsPersistedEqualIgnoringReservations(recovered,record.Previous) {
 		return TransactionRecoveryStatus{},fmt.Errorf("FeatherProxy rollback revision was accepted but no driver supplied the confirmed monotonic baseline")
 	}
 	if err:=ValidateContract(recovered);err!=nil{return TransactionRecoveryStatus{},fmt.Errorf("verified recovery contract is invalid: %w",err)}
