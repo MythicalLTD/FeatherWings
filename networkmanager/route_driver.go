@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	managedRouteProtocol = 186
+	managedRouteProtocol = 241
 	managedRouteTableMin = 10000
 	managedRouteTableMax = 19999
 	managedRulePriorityMin = 10000

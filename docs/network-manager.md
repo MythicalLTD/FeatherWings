@@ -46,7 +46,7 @@ Link removal or recreation requires explicit approval (`link:<id>`); managed add
 
 ## Managed routes and policy routing
 
-The Linux iproute driver manages only explicit routes and policy rules in reserved namespaces: routing tables 10000–19999, rule priorities 10000–19999, and route protocol marker 186. A default route is allowed only inside an isolated reserved table; the host main, default, and local routing tables are never modified. The driver refuses to take over an occupied reserved table or priority and verifies that live managed state matches the persisted contract before applying a change. Removing a route or policy rule requires explicit approval such as route:ID or rule:ID.
+The Linux iproute driver manages only explicit routes and policy rules in reserved namespaces: routing tables 10000–19999, rule priorities 10000–19999, and route protocol marker 241. A default route is allowed only inside an isolated reserved table; the host main, default, and local routing tables are never modified. The driver refuses to take over an occupied reserved table or priority and verifies that live managed state matches the persisted contract before applying a change. Removing a route or policy rule requires explicit approval such as route:ID or rule:ID.
 
 Example contract fragment:
 
