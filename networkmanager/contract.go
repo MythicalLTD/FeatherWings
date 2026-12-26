@@ -320,6 +320,17 @@ func ValidateTransition(previous, desired Contract, allowedRemovals []string) er
 		next,exists:=desiredDockerNetworks[network.ID]
 		if !exists||!sameManagedDockerNetworkSpec(network,next){
 			if _,approved:=allowed["docker-network:"+network.ID];!approved{return fmt.Errorf("managed Docker network %q cannot be removed or replaced without explicit approval (approve docker-network:%s)",network.ID,network.ID)}
+			bridgeName:=strings.TrimSpace(network.Options["com.docker.network.bridge.name"])
+			if bridgeName!=""{
+				for _,route:=range previous.ManagedRoutes{
+					if route.Device!=bridgeName{continue}
+					for _,desiredRoute:=range desired.ManagedRoutes{
+						if desiredRoute.ID==route.ID&&desiredRoute.Device==bridgeName{
+							return fmt.Errorf("managed route %q still references Docker bridge %q; remove or move the route in a separate transaction before replacing or removing network %q",route.ID,bridgeName,network.ID)
+						}
+					}
+				}
+			}
 		}
 	}
 	desiredDockerAttachments:=make(map[string]ManagedDockerAttachment,len(desired.ManagedDockerAttachments))

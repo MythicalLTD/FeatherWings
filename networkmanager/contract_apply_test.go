@@ -39,3 +39,20 @@ func TestApplyContractRollsBackOnHealthFailureAndPreservesStoredContract(t *test
 	loaded,err:=store.Load(context.Background());if err!=nil{t.Fatal(err)}
 	if len(loaded.Endpoints)!=len(before.Endpoints){t.Fatalf("stored contract changed after rollback: %+v",loaded)}
 }
+
+func TestDockerNetworkReplacementRequiresRouteDrain(t *testing.T) {
+	previous:=Contract{
+		ManagedDockerNetworks:[]ManagedDockerNetwork{{
+			ID:"game-net",Name:"game-net",Driver:"bridge",
+			Options:map[string]string{"com.docker.network.bridge.name":"br-game"},
+		}},
+		ManagedRoutes:[]ManagedRoute{{
+			ID:"game-route",Destination:"10.81.0.0/16",Device:"br-game",Table:10080,Metric:10,
+		}},
+	}
+	desired:=cloneContract(previous)
+	desired.ManagedDockerNetworks[0].IPAMDriver="default"
+	if err:=ValidateTransition(previous,desired,[]string{"docker-network:game-net"});err==nil||!strings.Contains(err.Error(),"remove or move the route in a separate transaction"){
+		t.Fatalf("expected route drain guard, got %v",err)
+	}
+}
