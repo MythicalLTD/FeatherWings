@@ -385,7 +385,7 @@ func validateManagedDockerNetwork(v ManagedDockerNetwork)error{
 }
 func validateManagedDockerAttachment(v ManagedDockerAttachment)error{
 	if !validManagedID(v.ID)||!validManagedID(v.NetworkID){return fmt.Errorf("managed Docker attachment or network ID is invalid")}
-	if len(v.ContainerID)<12||len(v.ContainerID)>64{return fmt.Errorf("managed Docker attachment %q requires a full or at least 12-character hexadecimal container ID",v.ID)}
+	if len(v.ContainerID)!=64{return fmt.Errorf("managed Docker attachment %q requires the full 64-character hexadecimal container ID",v.ID)}
 	for _,r:=range v.ContainerID{if !(r>='0'&&r<='9'||r>='a'&&r<='f'||r>='A'&&r<='F'){return fmt.Errorf("managed Docker attachment %q container ID is not hexadecimal",v.ID)}}
 	for family,address:=range map[string]string{"IPv4":v.IPv4,"IPv6":v.IPv6}{if address==""{continue};parsed,err:=netip.ParseAddr(address);if err!=nil{return fmt.Errorf("managed Docker attachment %q %s address is invalid",v.ID,family)};if family=="IPv4"&&!parsed.Is4()||family=="IPv6"&&!parsed.Is6(){return fmt.Errorf("managed Docker attachment %q address family does not match %s",v.ID,family)}}
 	return nil

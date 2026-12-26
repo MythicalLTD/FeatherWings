@@ -43,7 +43,7 @@ func TestICMPFailoverProbeSelectsManagedTable(t *testing.T) {
 	ok,_,loss,err:=(ICMPFailoverProbeRunner{Runner:runner}).ProbeTable(context.Background(),"lo","127.0.0.1",10080,1,1)
 	if err!=nil||!ok||loss!=0 { t.Fatalf("table-bound probe failed: ok=%v loss=%v err=%v",ok,loss,err) }
 	if len(runner.commands)!=3 { t.Fatalf("expected add rule, ping, and delete rule; got %#v",runner.commands) }
-	if runner.commands[0][1]!="-4"||runner.commands[0][2]!="rule"||runner.commands[0][3]!="add"||runner.commands[0][10]!="10080" {
+	if runner.commands[0][1]!="-4"||runner.commands[0][2]!="rule"||runner.commands[0][3]!="add"||runner.commands[0][9]!="10080" {
 		t.Fatalf("probe did not add the managed-table rule: %#v",runner.commands[0])
 	}
 	pingArgs:=runner.commands[1]

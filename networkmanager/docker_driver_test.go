@@ -41,7 +41,7 @@ func TestManagedDockerNetworkRemovalRequiresApproval(t *testing.T) {
 func TestManagedDockerAttachmentRemovalRequiresApproval(t *testing.T) {
 	previous:=Contract{
 		ManagedDockerNetworks:[]ManagedDockerNetwork{{ID:"private-game",Name:"private-game",Driver:"bridge"}},
-		ManagedDockerAttachments:[]ManagedDockerAttachment{{ID:"server-a",NetworkID:"private-game",ContainerID:"0123456789abcdef"}},
+		ManagedDockerAttachments:[]ManagedDockerAttachment{{ID:"server-a",NetworkID:"private-game",ContainerID:"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
 	}
 	if err:=ValidateTransition(previous,Contract{ManagedDockerNetworks:previous.ManagedDockerNetworks},nil);err==nil||!strings.Contains(err.Error(),"docker-attachment:server-a"){t.Fatalf("expected attachment removal approval, got %v",err)}
 	if err:=ValidateTransition(previous,Contract{ManagedDockerNetworks:previous.ManagedDockerNetworks},[]string{"docker-attachment:server-a"});err!=nil{t.Fatalf("approved attachment removal rejected: %v",err)}
