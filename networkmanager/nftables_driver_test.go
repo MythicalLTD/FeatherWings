@@ -230,3 +230,19 @@ func TestNFTablesDriverDetectsModifiedChainHookOrPolicy(t *testing.T) {
 		t.Fatalf("expected modified nftables chain to be reported as drift, got %v",err)
 	}
 }
+
+func TestProtectedListenerChecksAllResolvedAddressFamilies(t *testing.T) {
+	reservation:=Reservation{
+		Name:"dual-stack-hostname",Address:"192.0.2.10",Port:8443,Protocol:ProtocolTCP,
+		ResolvedAddresses:[]string{"192.0.2.10","2001:db8::10"},
+	}
+	if !firewallFamilyMayMatchReservation(6,reservation){
+		t.Fatal("IPv6 rule must be checked against the listener's resolved IPv6 address")
+	}
+	if !firewallDestinationMayMatchReservation("2001:db8::/32",reservation){
+		t.Fatal("IPv6 destination prefix overlaps a resolved protected listener")
+	}
+	if firewallDestinationMayMatchReservation("198.51.100.0/24",reservation){
+		t.Fatal("unrelated IPv4 prefix must not match the protected listener")
+	}
+}

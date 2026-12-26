@@ -13,34 +13,35 @@ import (
 
 // ValidateContract rejects invalid, duplicate, or conflicting network entries.
 func firewallFamilyMayMatchReservation(family int,reservation Reservation)bool{
-	check:=func(address string)(bool,bool){
+	addresses:=append([]string{reservation.Address},reservation.ResolvedAddresses...)
+	knownAny:=false
+	for _,address:=range addresses{
 		ip,err:=netip.ParseAddr(strings.Trim(strings.TrimSpace(address),"[]"))
-		if err!=nil{return false,false}
-		if ip.Is6()&&ip.IsUnspecified(){return true,true}
-		return familyForAddr(ip)==family,true
+		if err!=nil{continue}
+		knownAny=true
+		if ip.Is6()&&ip.IsUnspecified(){return true}
+		if familyForAddr(ip)==family{return true}
 	}
-	if match,known:=check(reservation.Address);known{return match}
-	if len(reservation.ResolvedAddresses)==0{return true}
-	for _,address:=range reservation.ResolvedAddresses{if match,known:=check(address);known&&match{return true}}
-	return false
+	// If we cannot resolve any address, fail conservatively and treat it as
+	// potentially overlapping a protected listener.
+	return !knownAny
 }
 
 func firewallDestinationMayMatchReservation(destination string,reservation Reservation)bool{
 	if strings.TrimSpace(destination)==""{return true}
 	prefix,err:=netip.ParsePrefix(strings.TrimSpace(destination))
 	if err!=nil{return true}
-	check:=func(address string)(bool,bool){
+	addresses:=append([]string{reservation.Address},reservation.ResolvedAddresses...)
+	knownAny:=false
+	for _,address:=range addresses{
 		ip,err:=netip.ParseAddr(strings.Trim(strings.TrimSpace(address),"[]"))
-		if err!=nil{return false,false}
-		if ip.Is6()&&ip.IsUnspecified(){return true,true}
-		if ip.Is4()!=prefix.Addr().Is4(){return false,true}
-		if ip.IsUnspecified(){return true,true}
-		return prefix.Contains(ip),true
+		if err!=nil{continue}
+		knownAny=true
+		if ip.Is6()&&ip.IsUnspecified(){return true}
+		if ip.Is4()!=prefix.Addr().Is4(){continue}
+		if ip.IsUnspecified()||prefix.Contains(ip){return true}
 	}
-	if match,known:=check(reservation.Address);known{return match}
-	if len(reservation.ResolvedAddresses)==0{return true}
-	for _,address:=range reservation.ResolvedAddresses{if match,known:=check(address);known&&match{return true}}
-	return false
+	return !knownAny
 }
 
 func ValidateContract(contract Contract) error {
