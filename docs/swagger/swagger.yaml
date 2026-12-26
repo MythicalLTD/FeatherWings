@@ -115,16 +115,86 @@ definitions:
     type: object
   backup.AdapterType:
     enum:
+    - restic
+    - kopia
     - wings
     - s3
     - pbs
     - resumable
     type: string
     x-enum-varnames:
+    - ResticAdapter
+    - KopiaAdapter
     - LocalBackupAdapter
     - S3BackupAdapter
     - PBSBackupAdapter
     - ResumableBackupAdapter
+  bandwidth.Config:
+    properties:
+      bonus_bytes:
+        description: |-
+          BonusBytes is extra traffic an admin granted on top of QuotaBytes. It
+          only counts in the period named by BonusPeriod, so it ends by itself.
+        type: integer
+      bonus_period:
+        description: |-
+          BonusPeriod is the PeriodKey of the period BonusBytes is for, such as
+          2026-12 or 2026-12-10.
+        type: string
+      quota_action:
+        description: |-
+          QuotaAction runs when the quota is used up: "notify" (default, the Panel
+          tells the owner), "throttle" (ThrottleMbit until the period ends) or "stop"
+          (the server is stopped and cannot start until the period ends).
+        type: string
+      quota_bytes:
+        description: QuotaBytes is the traffic allowed per period. 0 means unlimited.
+        type: integer
+      quota_count:
+        description: |-
+          QuotaCount is the traffic that counts towards the quota: "both" (default),
+          "in" (received by the server) or "out" (sent by the server).
+        type: string
+      quota_period:
+        description: QuotaPeriod is "day" or "month" (calendar, UTC). Defaults to
+          month.
+        type: string
+      rate_limit_in_mbit:
+        description: |-
+          RateLimitInMbit caps the traffic the server receives (its download), in
+          Mbit/s. When set it replaces RateLimitMbit for that direction.
+        type: integer
+      rate_limit_mbit:
+        description: RateLimitMbit caps the server's network speed in both directions,
+          in Mbit/s.
+        type: integer
+      rate_limit_out_mbit:
+        description: |-
+          RateLimitOutMbit caps the traffic the server sends (its upload), in
+          Mbit/s. When set it replaces RateLimitMbit for that direction.
+        type: integer
+      throttle_mbit:
+        description: ThrottleMbit is the speed applied by the throttle action.
+        type: integer
+    type: object
+  bandwidth.Day:
+    properties:
+      date:
+        type: string
+      rx_bytes:
+        type: integer
+      tx_bytes:
+        type: integer
+    type: object
+  bandwidth.Rates:
+    properties:
+      in_mbit:
+        description: In is the traffic the server receives.
+        type: integer
+      out_mbit:
+        description: Out is the traffic the server sends.
+        type: integer
+    type: object
   completion.Request:
     properties:
       cursor:
@@ -220,6 +290,21 @@ definitions:
         description: The maximum size for files uploaded through the Panel in MiB.
         type: integer
     type: object
+  config.BackupRetention:
+    properties:
+      keep_daily:
+        type: integer
+      keep_hourly:
+        type: integer
+      keep_last:
+        type: integer
+      keep_monthly:
+        type: integer
+      keep_weekly:
+        type: integer
+      keep_yearly:
+        type: integer
+    type: object
   config.Backups:
     properties:
       compressionLevel:
@@ -233,6 +318,12 @@ definitions:
 
           Defaults to "best_speed" (level 1)
         type: string
+      kopia:
+        allOf:
+        - $ref: '#/definitions/config.KopiaBackups'
+        description: |-
+          Kopia configures the optional "kopia" adapter, which stores deduplicated,
+          incremental snapshots of server files in a kopia repository.
       pbs:
         allOf:
         - $ref: '#/definitions/config.PBSBackups'
@@ -245,6 +336,13 @@ definitions:
         description: RemoveBackupsOnServerDelete deletes backups associated with a
           server when the server is deleted
         type: boolean
+      restic:
+        allOf:
+        - $ref: '#/definitions/config.ResticBackups'
+        description: |-
+          Restic configures the optional "restic" adapter, which stores
+          deduplicated, incremental snapshots of server files in a restic
+          repository instead of writing local tar.gz archives.
       restoreHostAllowlist:
         description: |-
           RestoreHostAllowlist allows backup restore downloads to connect to otherwise blocked
@@ -407,6 +505,95 @@ definitions:
         description: Shell specifies the shell executable to launch for terminal sessions.
         type: string
     type: object
+  config.KopiaBackups:
+    properties:
+      auto_create:
+        default: true
+        description: AutoCreate creates the repository when connecting to it fails.
+        type: boolean
+      binary:
+        default: kopia
+        description: Binary is the kopia executable path or name.
+        type: string
+      compression:
+        description: |-
+          Compression is the compression algorithm set in the policy of every
+          server directory, e.g. "zstd" or "s2-default". Empty keeps kopia's default.
+        type: string
+      config_file:
+        description: |-
+          ConfigFile is the kopia repository connection file used by the daemon.
+          When empty, "kopia/repository.config" in the root directory is used.
+        type: string
+      enabled:
+        default: false
+        description: Enabled marks this node as able to use kopia as a backup destination.
+        type: boolean
+      env:
+        additionalProperties:
+          type: string
+        description: Env holds extra environment variables for kopia.
+        type: object
+      parallel:
+        description: Parallel is passed as --parallel to snapshot create when greater
+          than zero.
+        type: integer
+      password:
+        description: |-
+          Password is the repository password (KOPIA_PASSWORD). PasswordEnv, the
+          name of an environment variable of the daemon holding it, may be used instead.
+        type: string
+      password_env:
+        type: string
+      repository_flags:
+        items:
+          type: string
+        type: array
+      repository_type:
+        description: |-
+          RepositoryType and RepositoryFlags describe the repository to connect to
+          when ConfigFile does not exist yet, e.g. "filesystem" with
+          ["--path=/var/lib/featherpanel/kopia"], or "s3" with
+          ["--bucket=backups", "--endpoint=s3.example.com"]. Every flag must start
+          with "--". Credentials belong in Env (AWS_SECRET_ACCESS_KEY, B2_KEY, ...).
+        type: string
+      retention:
+        allOf:
+        - $ref: '#/definitions/config.BackupRetention'
+        description: |-
+          Retention is an optional keep policy set on every server directory. When
+          it is not set, snapshots are pinned so kopia never expires them itself.
+    type: object
+  config.NetworkManagerConfiguration:
+    properties:
+      dns:
+        $ref: '#/definitions/config.NetworkManagerDNSConfiguration'
+      protected_ports:
+        items:
+          $ref: '#/definitions/config.NetworkPortReservation'
+        type: array
+    type: object
+  config.NetworkManagerDNSConfiguration:
+    properties:
+      provider:
+        type: string
+      zone_id:
+        type: string
+    type: object
+  config.NetworkPortReservation:
+    properties:
+      address:
+        type: string
+      name:
+        type: string
+      owner:
+        type: string
+      port:
+        type: integer
+      protocol:
+        default: tcp
+        type: string
+    type: object
   config.PBSBackups:
     properties:
       archive_name:
@@ -468,6 +655,68 @@ definitions:
         description: Server, Port, Datastore, and AuthID are optional alternatives
           to Repository.
         type: string
+    type: object
+  config.ResticBackups:
+    properties:
+      auto_init:
+        default: true
+        description: AutoInit initializes the repository when it does not exist yet.
+        type: boolean
+      binary:
+        default: restic
+        description: Binary is the restic executable path or name.
+        type: string
+      compression:
+        default: auto
+        description: Compression is passed as --compression (auto, off or max).
+        type: string
+      enabled:
+        default: false
+        description: Enabled marks this node as able to use restic as a backup destination.
+        type: boolean
+      env:
+        additionalProperties:
+          type: string
+        description: |-
+          Env holds extra environment variables for restic, such as
+          AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, B2_ACCOUNT_ID or B2_ACCOUNT_KEY.
+        type: object
+      host:
+        default: featherwings
+        description: Host is the host name stored with each snapshot (--host).
+        type: string
+      pack_size:
+        description: PackSize is passed as --pack-size (MiB) when greater than zero.
+        type: integer
+      password:
+        description: |-
+          Password is the repository password (RESTIC_PASSWORD). PasswordFile
+          (RESTIC_PASSWORD_FILE) or PasswordEnv, the name of an environment variable
+          of the daemon holding the password, may be used instead.
+        type: string
+      password_env:
+        type: string
+      password_file:
+        type: string
+      prune:
+        default: false
+        description: Prune removes unreferenced data when snapshots are forgotten.
+        type: boolean
+      read_concurrency:
+        description: ReadConcurrency is passed as --read-concurrency when greater
+          than zero.
+        type: integer
+      repository:
+        description: |-
+          Repository is the restic repository, for example "/var/lib/featherpanel/restic",
+          "s3:s3.amazonaws.com/bucket/path", "b2:bucket:path", "sftp:user@host:/path"
+          or "rclone:remote:path". It is passed as RESTIC_REPOSITORY.
+        type: string
+      retention:
+        allOf:
+        - $ref: '#/definitions/config.BackupRetention'
+        description: Retention is an optional keep policy applied per server after
+          each backup.
     type: object
   config.SftpConfiguration:
     properties:
@@ -614,6 +863,11 @@ definitions:
               machine-id file into containers.
             type: boolean
         type: object
+      network_manager:
+        allOf:
+        - $ref: '#/definitions/config.NetworkManagerConfiguration'
+        description: NetworkManager protects extra host listeners managed outside
+          Wings.
       openatMode:
         default: auto
         type: string
@@ -813,6 +1067,25 @@ definitions:
       port:
         type: integer
     type: object
+  environment.Device:
+    properties:
+      cgroup_permissions:
+        description: CgroupPermissions is accepted as another name for Permissions.
+        type: string
+      container_path:
+        description: |-
+          ContainerPath is where the device appears in the container. It defaults
+          to HostPath when empty.
+        type: string
+      host_path:
+        description: HostPath is the device on the host, for example /dev/net/tun.
+        type: string
+      permissions:
+        description: |-
+          Permissions are the cgroup permissions: any of "r" (read), "w" (write)
+          and "m" (mknod). They default to "rwm" when empty.
+        type: string
+    type: object
   environment.DiskIoStats:
     properties:
       read_bytes:
@@ -861,6 +1134,17 @@ definitions:
     type: object
   environment.Variables:
     additionalProperties: true
+    type: object
+  filesystem.LinesResult:
+    properties:
+      content:
+        type: string
+      end_line:
+        type: integer
+      eof:
+        type: boolean
+      start_line:
+        type: integer
     type: object
   filesystem.Stat:
     properties:
@@ -922,6 +1206,752 @@ definitions:
     x-enum-varnames:
     - FirewallRuleTypeAllow
     - FirewallRuleTypeBlock
+  networkmanager.Change:
+    properties:
+      action:
+        type: string
+      after:
+        type: string
+      before:
+        type: string
+      resource:
+        type: string
+      risk:
+        type: string
+    type: object
+  networkmanager.Contract:
+    properties:
+      endpoints:
+        items:
+          $ref: '#/definitions/networkmanager.Endpoint'
+        type: array
+      failover_groups:
+        items:
+          $ref: '#/definitions/networkmanager.ManagedFailoverGroup'
+        type: array
+      featherproxy_topology:
+        items:
+          type: integer
+        type: array
+      managed_addresses:
+        items:
+          $ref: '#/definitions/networkmanager.ManagedAddress'
+        type: array
+      managed_dns_records:
+        items:
+          $ref: '#/definitions/networkmanager.ManagedDNSRecord'
+        type: array
+      managed_docker_attachments:
+        items:
+          $ref: '#/definitions/networkmanager.ManagedDockerAttachment'
+        type: array
+      managed_docker_networks:
+        items:
+          $ref: '#/definitions/networkmanager.ManagedDockerNetwork'
+        type: array
+      managed_firewall_rules:
+        items:
+          $ref: '#/definitions/networkmanager.ManagedFirewallRule'
+        type: array
+      managed_forwarding:
+        $ref: '#/definitions/networkmanager.ManagedForwardingPolicy'
+      managed_links:
+        items:
+          $ref: '#/definitions/networkmanager.ManagedLink'
+        type: array
+      managed_nat_rules:
+        items:
+          $ref: '#/definitions/networkmanager.ManagedNATRule'
+        type: array
+      managed_routes:
+        items:
+          $ref: '#/definitions/networkmanager.ManagedRoute'
+        type: array
+      managed_rules:
+        items:
+          $ref: '#/definitions/networkmanager.ManagedRule'
+        type: array
+      managed_snat_rules:
+        items:
+          $ref: '#/definitions/networkmanager.ManagedSNATRule'
+        type: array
+      reservations:
+        items:
+          $ref: '#/definitions/networkmanager.Reservation'
+        type: array
+    type: object
+  networkmanager.DockerNetwork:
+    properties:
+      attachable:
+        type: boolean
+      driver:
+        type: string
+      gateways:
+        items:
+          type: string
+        type: array
+      id:
+        type: string
+      internal:
+        type: boolean
+      name:
+        type: string
+      scope:
+        type: string
+      subnets:
+        items:
+          type: string
+        type: array
+    type: object
+  networkmanager.DriverHealthStatus:
+    properties:
+      driver:
+        type: string
+      error:
+        type: string
+      healthy:
+        type: boolean
+    type: object
+  networkmanager.DriverPlan:
+    properties:
+      changes:
+        items:
+          $ref: '#/definitions/networkmanager.Change'
+        type: array
+      driver:
+        type: string
+      opaque:
+        items:
+          type: integer
+        type: array
+      warnings:
+        items:
+          type: string
+        type: array
+    type: object
+  networkmanager.Endpoint:
+    properties:
+      id:
+        type: string
+      public:
+        $ref: '#/definitions/networkmanager.EndpointIdentity'
+      target_address:
+        type: string
+      target_port:
+        type: integer
+    type: object
+  networkmanager.EndpointIdentity:
+    properties:
+      address:
+        type: string
+      port:
+        type: integer
+      protocol:
+        $ref: '#/definitions/networkmanager.Protocol'
+    type: object
+  networkmanager.FailoverStatus:
+    properties:
+      active_route_id:
+        type: string
+      backup_available:
+        type: boolean
+      backup_latency_millis:
+        type: number
+      backup_loss_percent:
+        type: number
+      consecutive_primary_failures:
+        type: integer
+      consecutive_primary_recoveries:
+        type: integer
+      group_id:
+        type: string
+      last_checked:
+        type: string
+      last_error:
+        type: string
+      primary_available:
+        type: boolean
+      primary_latency_millis:
+        type: number
+      primary_loss_percent:
+        type: number
+      switched:
+        type: boolean
+    type: object
+  networkmanager.FeatherProxySnapshot:
+    properties:
+      available:
+        type: boolean
+      capabilities:
+        additionalProperties:
+          type: boolean
+        type: object
+      enabled:
+        type: boolean
+      error:
+        type: string
+      listen_port:
+        type: integer
+      networks:
+        items:
+          type: integer
+        type: array
+      node_id:
+        type: string
+      peers:
+        items:
+          type: integer
+        type: array
+      public_key:
+        type: string
+      revision:
+        type: integer
+      topology:
+        items:
+          type: integer
+        type: array
+      version:
+        type: string
+      wireguard_mode:
+        type: string
+    type: object
+  networkmanager.FirewallSnapshot:
+    properties:
+      docker_available:
+        type: boolean
+      firewalld_active:
+        type: boolean
+      iptables_variant:
+        type: string
+      ipv4_forwarding:
+        type: boolean
+      ipv4_forwarding_known:
+        type: boolean
+      ipv6_forwarding:
+        type: boolean
+      ipv6_forwarding_known:
+        type: boolean
+      ipv6_iptables_variant:
+        type: string
+      nftables_available:
+        type: boolean
+      ufw_active:
+        type: boolean
+    type: object
+  networkmanager.HostSnapshot:
+    properties:
+      arch:
+        type: string
+      captured_at:
+        type: string
+      docker_networks:
+        items:
+          $ref: '#/definitions/networkmanager.DockerNetwork'
+        type: array
+      featherproxy:
+        $ref: '#/definitions/networkmanager.FeatherProxySnapshot'
+      firewall:
+        $ref: '#/definitions/networkmanager.FirewallSnapshot'
+      hostname:
+        type: string
+      interfaces:
+        items:
+          $ref: '#/definitions/networkmanager.Interface'
+        type: array
+      listener_inventory_complete:
+        type: boolean
+      listeners:
+        items:
+          $ref: '#/definitions/networkmanager.Listener'
+        type: array
+      os:
+        type: string
+      routes:
+        items:
+          $ref: '#/definitions/networkmanager.Route'
+        type: array
+      rules:
+        items:
+          $ref: '#/definitions/networkmanager.RoutingRule'
+        type: array
+      tools:
+        items:
+          $ref: '#/definitions/networkmanager.Tool'
+        type: array
+      warnings:
+        items:
+          type: string
+        type: array
+    type: object
+  networkmanager.Interface:
+    properties:
+      addresses:
+        items:
+          type: string
+        type: array
+      flags:
+        items:
+          type: string
+        type: array
+      index:
+        type: integer
+      link_type:
+        type: string
+      master:
+        type: string
+      mtu:
+        type: integer
+      name:
+        type: string
+      oper_state:
+        type: string
+    type: object
+  networkmanager.Listener:
+    properties:
+      address:
+        type: string
+      interface:
+        type: string
+      port:
+        type: integer
+      protocol:
+        $ref: '#/definitions/networkmanager.Protocol'
+      state:
+        type: string
+    type: object
+  networkmanager.ManagedAddress:
+    properties:
+      id:
+        type: string
+      link_id:
+        type: string
+      prefix:
+        type: string
+    type: object
+  networkmanager.ManagedDNSRecord:
+    properties:
+      content:
+        type: string
+      id:
+        type: string
+      name:
+        type: string
+      proxied:
+        type: boolean
+      ttl:
+        type: integer
+      type:
+        type: string
+    type: object
+  networkmanager.ManagedDockerAttachment:
+    properties:
+      container_id:
+        type: string
+      id:
+        type: string
+      ipv4:
+        type: string
+      ipv6:
+        type: string
+      network_id:
+        type: string
+    type: object
+  networkmanager.ManagedDockerIPAMConfig:
+    properties:
+      gateway:
+        type: string
+      ip_range:
+        type: string
+      subnet:
+        type: string
+    type: object
+  networkmanager.ManagedDockerNetwork:
+    properties:
+      attachable:
+        type: boolean
+      driver:
+        type: string
+      enable_ipv6:
+        type: boolean
+      id:
+        type: string
+      internal:
+        type: boolean
+      ipam:
+        items:
+          $ref: '#/definitions/networkmanager.ManagedDockerIPAMConfig'
+        type: array
+      ipam_driver:
+        type: string
+      ipam_options:
+        additionalProperties:
+          type: string
+        type: object
+      labels:
+        additionalProperties:
+          type: string
+        type: object
+      name:
+        type: string
+      options:
+        additionalProperties:
+          type: string
+        type: object
+    type: object
+  networkmanager.ManagedFailoverGroup:
+    properties:
+      active_route_id:
+        type: string
+      backup_route_id:
+        type: string
+      failure_threshold:
+        type: integer
+      id:
+        type: string
+      interval_seconds:
+        type: integer
+      max_latency_millis:
+        type: integer
+      max_loss_percent:
+        type: integer
+      preferred_metric:
+        type: integer
+      primary_route_id:
+        type: string
+      probe_count:
+        type: integer
+      probe_target:
+        type: string
+      recovery_threshold:
+        type: integer
+      standby_metric:
+        type: integer
+      timeout_seconds:
+        type: integer
+    type: object
+  networkmanager.ManagedFirewallRule:
+    properties:
+      action:
+        type: string
+      destination:
+        type: string
+      destination_port:
+        type: integer
+      direction:
+        type: string
+      family:
+        type: integer
+      id:
+        type: string
+      input_interface:
+        type: string
+      output_interface:
+        type: string
+      priority:
+        type: integer
+      protocol:
+        $ref: '#/definitions/networkmanager.Protocol'
+      source:
+        type: string
+      source_port:
+        type: integer
+    type: object
+  networkmanager.ManagedForwardingPolicy:
+    properties:
+      ipv4:
+        type: boolean
+      ipv6:
+        type: boolean
+    type: object
+  networkmanager.ManagedLink:
+    properties:
+      id:
+        type: string
+      kind:
+        type: string
+      mtu:
+        type: integer
+      name:
+        type: string
+      parent:
+        type: string
+      up:
+        type: boolean
+      vlan_id:
+        type: integer
+    type: object
+  networkmanager.ManagedNATRule:
+    properties:
+      id:
+        type: string
+      input_interface:
+        type: string
+      protocol:
+        $ref: '#/definitions/networkmanager.Protocol'
+      public_address:
+        type: string
+      public_port:
+        type: integer
+      target_address:
+        type: string
+      target_port:
+        type: integer
+    type: object
+  networkmanager.ManagedRoute:
+    properties:
+      destination:
+        type: string
+      device:
+        type: string
+      gateway:
+        type: string
+      id:
+        type: string
+      metric:
+        type: integer
+      table:
+        type: integer
+    type: object
+  networkmanager.ManagedRule:
+    properties:
+      destination:
+        type: string
+      family:
+        type: integer
+      id:
+        type: string
+      input_interface:
+        type: string
+      mark:
+        type: integer
+      mark_mask:
+        type: integer
+      output_interface:
+        type: string
+      priority:
+        type: integer
+      source:
+        type: string
+      table:
+        type: integer
+    type: object
+  networkmanager.ManagedSNATRule:
+    properties:
+      destination:
+        type: string
+      id:
+        type: string
+      output_interface:
+        type: string
+      source:
+        type: string
+      to_address:
+        type: string
+    type: object
+  networkmanager.PortConflict:
+    properties:
+      address:
+        type: string
+      owner:
+        type: string
+      port:
+        type: integer
+      protected_port:
+        type: string
+      protocol:
+        $ref: '#/definitions/networkmanager.Protocol'
+      server_id:
+        type: string
+    type: object
+  networkmanager.PreparedTransaction:
+    properties:
+      changes:
+        items:
+          $ref: '#/definitions/networkmanager.Change'
+        type: array
+      desired:
+        $ref: '#/definitions/networkmanager.Contract'
+      drivers:
+        items:
+          $ref: '#/definitions/networkmanager.DriverPlan'
+        type: array
+      id:
+        type: string
+      previous:
+        $ref: '#/definitions/networkmanager.Contract'
+      warnings:
+        items:
+          type: string
+        type: array
+    type: object
+  networkmanager.Protocol:
+    enum:
+    - tcp
+    - udp
+    type: string
+    x-enum-varnames:
+    - ProtocolTCP
+    - ProtocolUDP
+  networkmanager.Reservation:
+    properties:
+      address:
+        type: string
+      name:
+        type: string
+      owner:
+        type: string
+      port:
+        type: integer
+      protocol:
+        $ref: '#/definitions/networkmanager.Protocol'
+    type: object
+  networkmanager.Route:
+    properties:
+      destination:
+        type: string
+      device:
+        type: string
+      family:
+        type: string
+      gateway:
+        type: string
+      metric:
+        type: integer
+      protocol:
+        type: string
+      scope:
+        type: string
+      table:
+        type: string
+      type:
+        type: string
+    type: object
+  networkmanager.RoutingRule:
+    properties:
+      destination:
+        type: string
+      family:
+        type: string
+      firewall_mark:
+        type: string
+      firewall_mark_mask:
+        type: string
+      input_interface:
+        type: string
+      inverted:
+        type: boolean
+      output_interface:
+        type: string
+      priority:
+        type: string
+      source:
+        type: string
+      table:
+        type: string
+    type: object
+  networkmanager.Status:
+    properties:
+      allocation_conflicts:
+        items:
+          $ref: '#/definitions/networkmanager.PortConflict'
+        type: array
+      allocation_firewall:
+        $ref: '#/definitions/allocfw.Status'
+      contract:
+        $ref: '#/definitions/networkmanager.Contract'
+      discovery_read_only:
+        type: boolean
+      driver_health:
+        items:
+          $ref: '#/definitions/networkmanager.DriverHealthStatus'
+        type: array
+      failover_groups:
+        items:
+          $ref: '#/definitions/networkmanager.FailoverStatus'
+        type: array
+      host:
+        $ref: '#/definitions/networkmanager.HostSnapshot'
+      protected_ports:
+        items:
+          $ref: '#/definitions/networkmanager.Reservation'
+        type: array
+      ready:
+        type: boolean
+      recovery_pending:
+        items:
+          $ref: '#/definitions/networkmanager.TransactionRecoveryStatus'
+        type: array
+      warnings:
+        items:
+          type: string
+        type: array
+    type: object
+  networkmanager.Tool:
+    properties:
+      name:
+        type: string
+      path:
+        type: string
+    type: object
+  networkmanager.TransactionRecord:
+    properties:
+      completed_at:
+        type: string
+      desired:
+        $ref: '#/definitions/networkmanager.Contract'
+      driver_plans:
+        items:
+          $ref: '#/definitions/networkmanager.DriverPlan'
+        type: array
+      error:
+        type: string
+      id:
+        type: string
+      phase:
+        type: string
+      previous:
+        $ref: '#/definitions/networkmanager.Contract'
+      result:
+        $ref: '#/definitions/networkmanager.TransactionResult'
+      started_at:
+        type: string
+    type: object
+  networkmanager.TransactionRecoveryStatus:
+    properties:
+      error:
+        type: string
+      phase:
+        type: string
+      started_at:
+        type: string
+      transaction_id:
+        type: string
+    type: object
+  networkmanager.TransactionResult:
+    properties:
+      applied_drivers:
+        items:
+          type: string
+        type: array
+      committed:
+        type: boolean
+      revision:
+        type: integer
+      rollback_errors:
+        items:
+          type: string
+        type: array
+      rolled_back_drivers:
+        items:
+          type: string
+        type: array
+      transaction_id:
+        type: string
+      warnings:
+        items:
+          type: string
+        type: array
+    type: object
   nodebackup.Info:
     properties:
       bytes:
@@ -1133,6 +2163,25 @@ definitions:
           $ref: '#/definitions/router.ModuleInfo'
         type: array
     type: object
+  router.PermissionsInvalidateRequest:
+    properties:
+      as_of:
+        type: integer
+      revoke_credentials:
+        items:
+          type: string
+        type: array
+      revoke_users:
+        items:
+          type: string
+        type: array
+      servers:
+        type: object
+      users:
+        items:
+          type: string
+        type: array
+    type: object
   router.RemoteDownloadAcceptedResponse:
     properties:
       identifier:
@@ -1187,6 +2236,13 @@ definitions:
         type: array
       file:
         type: string
+      ignored_files:
+        description: |-
+          IgnoredFiles are the requesting user's ignored_files patterns. Matching
+          entries are not extracted.
+        items:
+          type: string
+        type: array
       root:
         type: string
     type: object
@@ -1202,6 +2258,13 @@ definitions:
         type: boolean
       format:
         type: string
+      ignored_files:
+        description: |-
+          IgnoredFiles are the requesting user's ignored_files patterns. Matching
+          entries are left out of the archive.
+        items:
+          type: string
+        type: array
       name:
         type: string
       root:
@@ -1217,6 +2280,8 @@ definitions:
         - s3
         - pbs
         - resumable
+        - restic
+        - kopia
       ignore:
         type: string
       uuid:
@@ -1255,6 +2320,8 @@ definitions:
         - s3
         - pbs
         - resumable
+        - restic
+        - kopia
       download_url:
         type: string
       headers:
@@ -1275,6 +2342,21 @@ definitions:
         type: boolean
     required:
     - adapter
+    type: object
+  router.ServerBandwidthResponse:
+    properties:
+      days:
+        items:
+          $ref: '#/definitions/bandwidth.Day'
+        type: array
+      from:
+        type: string
+      server:
+        type: string
+      status:
+        $ref: '#/definitions/server.BandwidthStatus'
+      timezone:
+        type: string
     type: object
   router.ServerChmodFile:
     properties:
@@ -1311,12 +2393,33 @@ definitions:
       path:
         type: string
     type: object
+  router.ServerCreateSymlinkRequest:
+    properties:
+      link:
+        type: string
+      path:
+        type: string
+      root:
+        type: string
+      target:
+        type: string
+    required:
+    - link
+    - target
+    type: object
   router.ServerDecompressRequest:
     properties:
       file:
         type: string
       foreground:
         type: boolean
+      ignored_files:
+        description: |-
+          IgnoredFiles are the requesting user's ignored_files patterns. Matching
+          entries are not extracted.
+        items:
+          type: string
+        type: array
       root:
         type: string
     type: object
@@ -1362,6 +2465,17 @@ definitions:
       timed_out:
         type: boolean
     type: object
+  router.ServerFilesStatRequest:
+    properties:
+      files:
+        items:
+          type: string
+        type: array
+      root:
+        type: string
+    required:
+    - files
+    type: object
   router.ServerInstallLogResponse:
     properties:
       data:
@@ -1373,6 +2487,30 @@ definitions:
         items:
           type: string
         type: array
+    type: object
+  router.ServerPatchRequest:
+    properties:
+      file:
+        type: string
+      format:
+        type: string
+      root:
+        type: string
+      source:
+        $ref: '#/definitions/router.ServerPatchSource'
+      strip:
+        type: integer
+      user:
+        type: string
+    type: object
+  router.ServerPatchSource:
+    properties:
+      data:
+        type: string
+      path:
+        type: string
+      type:
+        type: string
     type: object
   router.ServerPowerRequest:
     properties:
@@ -1448,6 +2586,20 @@ definitions:
           $ref: '#/definitions/sharer.Job'
         type: array
     type: object
+  router.ServerSqliteQueryRequest:
+    properties:
+      file:
+        type: string
+      query:
+        type: string
+      read_only:
+        type: boolean
+      rows:
+        type: integer
+    required:
+    - file
+    - query
+    type: object
   router.ServerTransferRequest:
     properties:
       backups:
@@ -1464,6 +2616,24 @@ definitions:
     - token
     - url
     type: object
+  router.ServerWSPermissionsRequest:
+    properties:
+      user_permissions:
+        items:
+          properties:
+            ignored_files:
+              items:
+                type: string
+              type: array
+            permissions:
+              items:
+                type: string
+              type: array
+            user:
+              type: string
+          type: object
+        type: array
+    type: object
   router.SystemBackupDestinationsResponse:
     properties:
       default_adapter:
@@ -1475,6 +2645,19 @@ definitions:
           Resumable is true when the "resumable" adapter (Drive, OneDrive,
           Dropbox sessions opened by the panel) is supported.
         type: boolean
+    type: object
+  router.SystemBandwidthResponse:
+    properties:
+      from:
+        type: string
+      servers:
+        additionalProperties:
+          items:
+            $ref: '#/definitions/bandwidth.Day'
+          type: array
+        type: object
+      timezone:
+        type: string
     type: object
   router.SystemPBSBackupStatus:
     properties:
@@ -1540,6 +2723,48 @@ definitions:
       timed_out:
         type: boolean
     type: object
+  router.networkManagerAllocationFirewallPlan:
+    properties:
+      backend:
+        type: string
+      changed:
+        type: boolean
+      desired_rules:
+        type: integer
+      dry_run:
+        type: boolean
+      effective_backend:
+        type: string
+      enabled:
+        type: boolean
+      error:
+        type: string
+      families:
+        items:
+          $ref: '#/definitions/allocfw.FamilyPlan'
+        type: array
+      frontends:
+        items:
+          type: string
+        type: array
+      in_sync:
+        type: boolean
+      notes:
+        items:
+          type: string
+        type: array
+      reason:
+        type: string
+    type: object
+  router.networkManagerContractRequest:
+    properties:
+      approve_removals:
+        items:
+          type: string
+        type: array
+      contract:
+        $ref: '#/definitions/networkmanager.Contract'
+    type: object
   router.nodeBackupCreateRequest:
     properties:
       migration:
@@ -1581,6 +2806,60 @@ definitions:
       manually_stopped:
         type: boolean
     type: object
+  server.BandwidthPeriodStatus:
+    properties:
+      action:
+        type: string
+      count:
+        type: string
+      counted_bytes:
+        type: integer
+      exceeded:
+        type: boolean
+      quota_bytes:
+        type: integer
+      rx_bytes:
+        type: integer
+      start:
+        type: string
+      tx_bytes:
+        type: integer
+      type:
+        type: string
+    type: object
+  server.BandwidthRateStatus:
+    properties:
+      active:
+        $ref: '#/definitions/bandwidth.Rates'
+      active_mbit:
+        type: integer
+      configured:
+        $ref: '#/definitions/bandwidth.Rates'
+      configured_mbit:
+        type: integer
+      error:
+        type: string
+      supported:
+        description: |-
+          Supported is false when the host lacks the commands for speed limits. A
+          host that has them but cannot reach the namespace reports it in Error.
+        type: boolean
+      throttle_mbit:
+        type: integer
+      throttled:
+        type: boolean
+    type: object
+  server.BandwidthStatus:
+    properties:
+      configured:
+        description: Configured is false when the panel sent no bandwidth settings
+          (older panels).
+        type: boolean
+      period:
+        $ref: '#/definitions/server.BandwidthPeriodStatus'
+      rate_limit:
+        $ref: '#/definitions/server.BandwidthRateStatus'
+    type: object
   server.Configuration:
     properties:
       allocations:
@@ -1591,6 +2870,13 @@ definitions:
         description: |-
           AutoStart mirrors the panel setting "Start after node reconnect". It is nil when the
           panel does not send it (older panels), which keeps the previous restore on boot behavior.
+      bandwidth:
+        allOf:
+        - $ref: '#/definitions/bandwidth.Config'
+        description: |-
+          Bandwidth holds the speed limit and transfer quota for this server. It is nil
+          when the panel does not send it (older panels): traffic is still counted, but
+          nothing is limited.
       build:
         $ref: '#/definitions/environment.Limits'
       container:
@@ -1601,6 +2887,19 @@ definitions:
         type: object
       crash_detection_enabled:
         type: boolean
+      crash_policy:
+        allOf:
+        - $ref: '#/definitions/server.CrashPolicy'
+        description: |-
+          CrashPolicy overrides the node wide crash detection limits for this
+          server. It is nil when the Panel does not send it.
+      devices:
+        description: |-
+          Devices are host devices passed through to the container. Panels that
+          do not send them leave the container without extra devices.
+        items:
+          $ref: '#/definitions/environment.Device'
+        type: array
       egg:
         $ref: '#/definitions/server.EggConfiguration'
       environment:
@@ -1668,6 +2967,25 @@ definitions:
         type: string
       name:
         type: string
+    type: object
+  server.CrashPolicy:
+    properties:
+      cooldown_seconds:
+        description: |-
+          CooldownSeconds is the shortest time between two crashes for the second
+          one to still be restarted automatically. 0 always restarts.
+        type: integer
+      max_restarts:
+        description: |-
+          MaxRestarts is how many automatic restarts are allowed (within
+          WindowSeconds when it is set). 0 means unlimited.
+        type: integer
+      window_seconds:
+        description: |-
+          WindowSeconds is how long restarts are counted for. After this long
+          without a crash the counter starts again. 0 counts until the server is
+          started by hand.
+        type: integer
     type: object
   server.EggConfiguration:
     properties:
@@ -2143,6 +3461,56 @@ paths:
       summary: Generate diagnostics bundle
       tags:
       - System
+  /api/featherproxy/{path}:
+    get:
+      consumes:
+      - application/json
+      description: 'Forwards to the local FeatherProxy agent''s /api/v1 routes: GET
+        system, topology, peers, networks, proxies and servers/{uuid}; PUT topology;
+        POST servers/{uuid}/attach; DELETE servers/{uuid}.'
+      parameters:
+      - description: Agent route, for example system or topology
+        in: path
+        name: path
+        required: true
+        type: string
+      - collectionFormat: csv
+        description: Explicitly approve removal of a topology identity; repeat for
+          each identity
+        in: query
+        items:
+          type: string
+        name: approve_removal
+        type: array
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+        "412":
+          description: Precondition Failed
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+        "502":
+          description: Bad Gateway
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Call the FeatherProxy agent
+      tags:
+      - FeatherProxy
   /api/firewall/allocations:
     get:
       description: Shows the configured and detected backend, firewall managers found
@@ -2337,6 +3705,411 @@ paths:
       summary: Enable module
       tags:
       - Modules
+  /api/network/manager/apply:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Desired contract and explicit removal approvals
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/router.networkManagerContractRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/networkmanager.TransactionResult'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Apply Network Manager contract changes
+      tags:
+      - Network
+  /api/network/manager/contract:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/networkmanager.Contract'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Network Manager contract
+      tags:
+      - Network
+  /api/network/manager/docker:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/networkmanager.DockerNetwork'
+            type: array
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Network Manager Docker networks
+      tags:
+      - Network
+  /api/network/manager/failover:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/networkmanager.FailoverStatus'
+            type: array
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Network Manager failover status
+      tags:
+      - Network
+  /api/network/manager/firewall:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/networkmanager.FirewallSnapshot'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Network Manager firewall status
+      tags:
+      - Network
+  /api/network/manager/interfaces:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/networkmanager.Interface'
+            type: array
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Network Manager interfaces
+      tags:
+      - Network
+  /api/network/manager/listeners:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Network Manager listeners
+      tags:
+      - Network
+  /api/network/manager/plan:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Desired contract and explicit removal approvals
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/router.networkManagerContractRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/networkmanager.PreparedTransaction'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Plan Network Manager contract changes
+      tags:
+      - Network
+  /api/network/manager/reconcile:
+    post:
+      description: Applies the allocation firewall plan through the existing FeatherWings
+        reconciler. With dry_run=1 it only reports the proposed changes.
+      parameters:
+      - description: Only report the changes
+        in: query
+        name: dry_run
+        type: boolean
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/router.networkManagerAllocationFirewallPlan'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/router.networkManagerAllocationFirewallPlan'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Reconcile node allocation firewall
+      tags:
+      - Network
+  /api/network/manager/routes:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/networkmanager.Route'
+            type: array
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Network Manager routes
+      tags:
+      - Network
+  /api/network/manager/rules:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/networkmanager.RoutingRule'
+            type: array
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Network Manager policy routing rules
+      tags:
+      - Network
+  /api/network/manager/status:
+    get:
+      description: Returns detected network interfaces, available networking tools,
+        and protected FeatherWings infrastructure listeners. The endpoint does not
+        change host networking.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/networkmanager.Status'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Network Manager status
+      tags:
+      - Network
+  /api/network/manager/transactions:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/networkmanager.TransactionRecord'
+            type: array
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Network Manager transaction history
+      tags:
+      - Network
+  /api/network/manager/transactions/{id}:
+    get:
+      parameters:
+      - description: Transaction ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/networkmanager.TransactionRecord'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Get Network Manager transaction
+      tags:
+      - Network
+  /api/network/manager/transactions/{id}/rollback:
+    post:
+      parameters:
+      - description: Transaction ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/networkmanager.TransactionResult'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Roll back a Network Manager transaction
+      tags:
+      - Network
+  /api/network/manager/transactions/{id}/verify-recovery:
+    post:
+      parameters:
+      - description: Transaction ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/networkmanager.TransactionRecoveryStatus'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Verify interrupted Network Manager transaction recovery
+      tags:
+      - Network
+  /api/permissions/invalidate:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Users and servers
+        in: body
+        name: payload
+        required: true
+        schema:
+          $ref: '#/definitions/router.PermissionsInvalidateRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      summary: Invalidate user permissions
+      tags:
+      - System
   /api/servers:
     get:
       produces:
@@ -2524,6 +4297,32 @@ paths:
       summary: Delete server backup
       tags:
       - Backups
+  /api/servers/{server}/backup/{backup}/abort:
+    post:
+      parameters:
+      - description: Server identifier
+        in: path
+        name: server
+        required: true
+        type: string
+      - description: Backup identifier
+        in: path
+        name: backup
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      summary: Abort server backup
+      tags:
+      - Backups
   /api/servers/{server}/backup/{backup}/restore:
     post:
       consumes:
@@ -2567,6 +4366,40 @@ paths:
       summary: Restore server backup
       tags:
       - Backups
+  /api/servers/{server}/bandwidth:
+    get:
+      description: Network traffic per UTC day (bytes received and sent by the server),
+        the traffic of the current quota period and the speed limit in place.
+      parameters:
+      - description: Server UUID
+        in: path
+        name: server
+        required: true
+        type: string
+      - description: Number of days, 1 to 100 (default 30)
+        in: query
+        name: days
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/router.ServerBandwidthResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Get server bandwidth usage
+      tags:
+      - Servers
   /api/servers/{server}/commands:
     post:
       consumes:
@@ -3079,6 +4912,31 @@ paths:
       summary: Create directory
       tags:
       - Server Files
+  /api/servers/{server}/files/create-symlink:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Server identifier
+        in: path
+        name: server
+        required: true
+        type: string
+      - description: Symlink
+        in: body
+        name: payload
+        required: true
+        schema:
+          $ref: '#/definitions/router.ServerCreateSymlinkRequest'
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      summary: Create symlink
+      tags:
+      - Server Files
   /api/servers/{server}/files/decompress:
     post:
       consumes:
@@ -3147,6 +5005,67 @@ paths:
       summary: Delete files
       tags:
       - Server Files
+  /api/servers/{server}/files/largest-directories:
+    get:
+      parameters:
+      - description: Server identifier
+        in: path
+        name: server
+        required: true
+        type: string
+      - description: Directory to analyze
+        in: query
+        name: directory
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/filesystem.Stat'
+            type: array
+      summary: Largest directories
+      tags:
+      - Server Files
+  /api/servers/{server}/files/lines:
+    get:
+      parameters:
+      - description: Server identifier
+        in: path
+        name: server
+        required: true
+        type: string
+      - description: File path
+        in: query
+        name: file
+        required: true
+        type: string
+      - description: First line, one based and inclusive
+        in: query
+        name: start_line
+        required: true
+        type: integer
+      - description: Last line, inclusive
+        in: query
+        name: end_line
+        required: true
+        type: integer
+      - description: Maximum bytes of content to return
+        in: query
+        name: max_size
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/filesystem.LinesResult'
+      summary: Read file lines
+      tags:
+      - Server Files
   /api/servers/{server}/files/list-directory:
     get:
       parameters:
@@ -3210,6 +5129,33 @@ paths:
       security:
       - NodeToken: []
       summary: Cancel file operation
+      tags:
+      - Server Files
+  /api/servers/{server}/files/patch:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Server identifier
+        in: path
+        name: server
+        required: true
+        type: string
+      - description: Patch
+        in: body
+        name: payload
+        required: true
+        schema:
+          $ref: '#/definitions/router.ServerPatchRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      summary: Patch files
       tags:
       - Server Files
   /api/servers/{server}/files/pull:
@@ -3458,6 +5404,60 @@ paths:
       security:
       - NodeToken: []
       summary: Cancel file share job
+      tags:
+      - Server Files
+  /api/servers/{server}/files/sqlite-query:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Server identifier
+        in: path
+        name: server
+        required: true
+        type: string
+      - description: Query
+        in: body
+        name: payload
+        required: true
+        schema:
+          $ref: '#/definitions/router.ServerSqliteQueryRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      summary: Query SQLite database
+      tags:
+      - Server Files
+  /api/servers/{server}/files/stat:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Server identifier
+        in: path
+        name: server
+        required: true
+        type: string
+      - description: Files
+        in: body
+        name: payload
+        required: true
+        schema:
+          $ref: '#/definitions/router.ServerFilesStatRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      summary: Stat files
       tags:
       - Server Files
   /api/servers/{server}/files/write:
@@ -3828,6 +5828,27 @@ paths:
       summary: Retrieve server install logs
       tags:
       - Servers
+  /api/servers/{server}/install/abort:
+    post:
+      parameters:
+      - description: Server identifier
+        in: path
+        name: server
+        required: true
+        type: string
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            additionalProperties: true
+            type: object
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      summary: Abort server installation
+      tags:
+      - Servers
   /api/servers/{server}/logs:
     get:
       parameters:
@@ -4033,6 +6054,144 @@ paths:
       summary: Reinstall server
       tags:
       - Servers
+  /api/servers/{server}/schedules:
+    get:
+      parameters:
+      - description: Server identifier
+        in: path
+        name: server
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      summary: List daemon schedules
+      tags:
+      - Server Schedules
+    put:
+      parameters:
+      - description: Server identifier
+        in: path
+        name: server
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      summary: Replace daemon schedules
+      tags:
+      - Server Schedules
+  /api/servers/{server}/schedules/{schedule}:
+    delete:
+      parameters:
+      - description: Server identifier
+        in: path
+        name: server
+        required: true
+        type: string
+      - description: Schedule UUID
+        in: path
+        name: schedule
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      summary: Delete a daemon schedule
+      tags:
+      - Server Schedules
+  /api/servers/{server}/schedules/{schedule}/abort:
+    post:
+      parameters:
+      - description: Server identifier
+        in: path
+        name: server
+        required: true
+        type: string
+      - description: Schedule UUID
+        in: path
+        name: schedule
+        required: true
+        type: string
+      responses:
+        "202":
+          description: Accepted
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      summary: Abort a daemon schedule run
+      tags:
+      - Server Schedules
+  /api/servers/{server}/schedules/{schedule}/trigger:
+    post:
+      parameters:
+      - description: Server identifier
+        in: path
+        name: server
+        required: true
+        type: string
+      - description: Schedule UUID
+        in: path
+        name: schedule
+        required: true
+        type: string
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            additionalProperties: true
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      summary: Run a daemon schedule now
+      tags:
+      - Server Schedules
+  /api/servers/{server}/schedules/sync:
+    post:
+      parameters:
+      - description: Server identifier
+        in: path
+        name: server
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      summary: Sync daemon schedules
+      tags:
+      - Server Schedules
   /api/servers/{server}/sync:
     post:
       parameters:
@@ -4171,6 +6330,48 @@ paths:
       summary: Invalidate websocket tokens
       tags:
       - Servers
+  /api/servers/{server}/ws/permissions:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Server identifier
+        in: path
+        name: server
+        required: true
+        type: string
+      - description: Permissions
+        in: body
+        name: payload
+        required: true
+        schema:
+          $ref: '#/definitions/router.ServerWSPermissionsRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      summary: Push websocket permissions
+      tags:
+      - Servers
+  /api/servers/utilization/ws:
+    get:
+      parameters:
+      - description: Seconds between updates (1-60)
+        in: query
+        name: interval
+        type: integer
+      responses:
+        "101":
+          description: Switching Protocols
+          schema:
+            type: string
+      summary: Stream server utilization
+      tags:
+      - Servers
   /api/system:
     get:
       description: Returns hardware and software information about the node. Provide
@@ -4212,6 +6413,31 @@ paths:
       security:
       - NodeToken: []
       summary: Get backup destinations
+      tags:
+      - System
+  /api/system/bandwidth:
+    get:
+      description: Network traffic per UTC day for every server on this node that
+        had any, keyed by server UUID. The panel reads this to keep its daily statistics.
+      parameters:
+      - description: Number of days, 1 to 100 (default 30)
+        in: query
+        name: days
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/router.SystemBandwidthResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
+      summary: Get node bandwidth usage
       tags:
       - System
   /api/system/docker/disk:
@@ -4266,6 +6492,43 @@ paths:
       security:
       - NodeToken: []
       summary: List system IP addresses
+      tags:
+      - System
+  /api/system/logs:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      summary: List system log files
+      tags:
+      - System
+  /api/system/logs/{file}/ws:
+    get:
+      parameters:
+      - description: Log file name
+        in: path
+        name: file
+        required: true
+        type: string
+      - description: Number of trailing lines to start with
+        in: query
+        name: lines
+        type: integer
+      responses:
+        "101":
+          description: Switching Protocols
+          schema:
+            type: string
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      summary: Stream system log file
       tags:
       - System
   /api/system/node-backup:
@@ -4449,6 +6712,21 @@ paths:
       security:
       - NodeToken: []
       summary: Trigger self-update
+      tags:
+      - System
+  /api/system/stats/ws:
+    get:
+      parameters:
+      - description: Seconds between updates (1-60)
+        in: query
+        name: interval
+        type: integer
+      responses:
+        "101":
+          description: Switching Protocols
+          schema:
+            type: string
+      summary: Stream system utilization
       tags:
       - System
   /api/system/terminal/exec:
@@ -4666,6 +6944,36 @@ paths:
       security:
       - ServerJWT: []
       summary: Download server backup
+      tags:
+      - Downloads
+  /download/directory:
+    get:
+      parameters:
+      - description: Signed download token
+        in: query
+        name: token
+        required: true
+        type: string
+      - description: Archive format
+        enum:
+        - tar_gz
+        - tar
+        - zip
+        in: query
+        name: archive_format
+        type: string
+      produces:
+      - application/gzip
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: file
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/router.ErrorResponse'
+      summary: Download directory
       tags:
       - Downloads
   /download/file:
