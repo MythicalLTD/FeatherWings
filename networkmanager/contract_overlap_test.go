@@ -1,6 +1,10 @@
 package networkmanager
 
-import "testing"
+import (
+	"context"
+	"net/netip"
+	"testing"
+)
 
 func TestPortsOverlapKeepsIPFamiliesDistinct(t *testing.T) {
 	if portsOverlap("0.0.0.0",8080,ProtocolTCP,"2001:db8::1",8080,ProtocolTCP){t.Fatal("IPv4 wildcard must not collide with an IPv6-specific bind")}
@@ -47,4 +51,17 @@ func TestMergeProtectedReservationsAllowsBuiltInListenerRebind(t *testing.T) {
 	if len(merged) != 2 { t.Fatalf("expected old and new listener identities to remain protected, got %d", len(merged)) }
 	if merged[0].Name != "wings-api" || merged[1].Name == "wings-api" { t.Fatalf("expected original name and stable alias, got %#v", merged) }
 	if err := ValidateContract(Contract{Reservations: merged}); err != nil { t.Fatalf("historical and active identities for one built-in listener should validate: %v", err) }
+}
+
+
+func TestResolveReservationAddressesResolvesHostnamesForAllocationAdmission(t *testing.T) {
+	reservations, err := resolveReservationAddresses(context.Background(), []Reservation{{Name: "custom-agent", Address: "localhost", Port: 8080, Protocol: ProtocolTCP}})
+	if err != nil { t.Fatalf("resolve localhost reservation: %v", err) }
+	if len(reservations) != 1 || len(reservations[0].ResolvedAddresses) == 0 { t.Fatalf("expected concrete addresses while retaining the configured hostname: %+v", reservations) }
+	if reservations[0].Address != "localhost" { t.Fatalf("configured hostname was not retained: %+v", reservations[0]) }
+	for _, address := range reservations[0].ResolvedAddresses {
+		if _, err := netip.ParseAddr(address); err != nil { t.Fatalf("resolved address %q is not an IP literal: %v", address, err) }
+		conflicts := FindAllocationConflicts(reservations, []AllocationBinding{{ServerID: "server-a", Address: address, Port: 8080, Protocol: ProtocolTCP}})
+		if len(conflicts) != 1 { t.Fatalf("hostname reservation did not protect resolved address %q: %+v", address, conflicts) }
+	}
 }

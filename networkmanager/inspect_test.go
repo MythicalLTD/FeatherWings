@@ -22,7 +22,7 @@ func TestHostInspectorCapturesRoutesRulesAndDockerNetworks(t *testing.T) {
 			"ip -j address show":[]byte(`[ {"ifname":"eth0","addr_info":[{"family":"inet","local":"192.0.2.10","prefixlen":24}]} ]`),
 			"ip -j route show table all":[]byte(`[ {"dst":"default","gateway":"192.0.2.1","dev":"eth0","table":254,"metric":100} ]`),
 			"ip -j -6 route show table all":[]byte(`[ {"dst":"::/0","gateway":"2001:db8::1","dev":"eth0","table":"main"} ]`),
-			"ip -j rule show":[]byte(`[ {"priority":100,"src":"192.0.2.0","srclen":24,"dst":"198.51.100.0","dstlen":24,"table":100} ]`),
+			"ip -j rule show":[]byte(`[ {"priority":100,"src":"192.0.2.0","srclen":24,"dst":"198.51.100.0","dstlen":24,"table":100,"fwmark":"0x1","fwmask":"0xff","not":true} ]`),
 			"ip -j -6 rule show":[]byte(`[]`),
 			"iptables -V":[]byte("iptables v1.8.9 (nf_tables)"),
 			"ip6tables -V":[]byte("ip6tables v1.8.9 (legacy)"),
@@ -36,6 +36,7 @@ func TestHostInspectorCapturesRoutesRulesAndDockerNetworks(t *testing.T) {
 	snapshot,err:=NewHostInspector(runner).Inspect(context.Background());if err!=nil{t.Fatal(err)}
 	if len(snapshot.Routes)!=2{t.Fatalf("expected IPv4 and IPv6 routes, got %+v",snapshot.Routes)}
 	if len(snapshot.Rules)!=1||snapshot.Rules[0].Priority!="100"||snapshot.Rules[0].Source!="192.0.2.0/24"||snapshot.Rules[0].Destination!="198.51.100.0/24"{t.Fatalf("unexpected policy rules: %+v",snapshot.Rules)}
+	if snapshot.Rules[0].FirewallMark!="0x1" || snapshot.Rules[0].FirewallMarkMask!="0xff" || !snapshot.Rules[0].Inverted { t.Fatalf("policy-rule inversion and firewall-mark mask were not preserved: %+v", snapshot.Rules[0]) }
 	if len(snapshot.DockerNetworks)!=1||snapshot.DockerNetworks[0].Name!="bridge"{t.Fatalf("unexpected Docker networks: %+v",snapshot.DockerNetworks)}
 	if len(snapshot.DockerNetworks[0].Subnets)!=1||snapshot.DockerNetworks[0].Subnets[0]!="172.18.0.0/16"{t.Fatalf("Docker subnet missing: %+v",snapshot.DockerNetworks[0])}
 	if len(snapshot.Interfaces)==0{t.Fatal("expected local network interfaces")}
