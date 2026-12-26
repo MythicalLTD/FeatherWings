@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync"
 	"time"
 
 	"github.com/apex/log"
