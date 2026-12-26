@@ -87,7 +87,12 @@ func newFakeDockerNetworkAPI()*fakeDockerNetworkAPI{
 }
 func (f *fakeDockerNetworkAPI) NetworkList(context.Context,network.ListOptions)([]network.Summary,error){
 	out:=make([]network.Summary,0,len(f.networks))
-	for _,item:=range f.networks{out=append(out,item)}
+	for _,item:=range f.networks{
+		out=append(out,network.Summary{
+			ID:item.ID,Name:item.Name,Driver:item.Driver,Labels:cloneStringMap(item.Labels),
+			Scope:item.Scope,EnableIPv6:item.EnableIPv6,Internal:item.Internal,Attachable:item.Attachable,
+		})
+	}
 	return out,nil
 }
 func (f *fakeDockerNetworkAPI) NetworkInspect(_ context.Context,id string,_ network.InspectOptions)(network.Inspect,error){

@@ -82,6 +82,9 @@ func (d *DockerNetworkDriver) Apply(ctx context.Context,plan DriverPlan)(Rollbac
 	payload,err:=decodeDockerNetworkPlan(plan);if err!=nil{return nil,err}
 	if len(plan.Changes)==0{return nil,nil}
 	if d==nil||d.api==nil{return nil,fmt.Errorf("Docker Engine API client is unavailable")}
+	if err:=d.verifyManagedState(ctx,payload.Previous);err!=nil{
+		return nil,fmt.Errorf("Docker network state changed after preflight: %w",err)
+	}
 	token,err:=json.Marshal(dockerNetworkRollbackToken{Previous:cloneContract(payload.Previous),Desired:cloneContract(payload.Desired)})
 	if err!=nil{return nil,fmt.Errorf("encode Docker network rollback token: %w",err)}
 	if err:=d.reconcile(ctx,payload.Previous,payload.Desired);err!=nil{return RollbackToken(token),err}
@@ -109,6 +112,9 @@ func (d *DockerNetworkDriver) Rollback(ctx context.Context,_ DriverPlan,token Ro
 	if d==nil||d.api==nil{return fmt.Errorf("Docker Engine API client is unavailable during rollback")}
 	var payload dockerNetworkRollbackToken
 	if err:=json.Unmarshal(token,&payload);err!=nil{return fmt.Errorf("decode Docker network rollback token: %w",err)}
+	if err:=d.verifyTransitionLiveState(ctx,payload.Previous,payload.Desired);err!=nil{
+		return fmt.Errorf("refusing Docker rollback because live state is not attributable to this transaction: %w",err)
+	}
 	return d.reconcile(ctx,payload.Desired,payload.Previous)
 }
 
@@ -126,6 +132,62 @@ func (d *DockerNetworkDriver) verifyManagedState(ctx context.Context,expected Co
 	for _,item:=range listed{
 		if item.Labels[dockerNetworkManagerLabel]!="true"{continue}
 		if _,ok:=networks[item.Labels[dockerNetworkIDLabel]];!ok{return fmt.Errorf("untracked FeatherWings-managed Docker network %q is present",item.Name)}
+	}
+	return nil
+}
+
+// verifyTransitionLiveState accepts only Docker objects that match either side
+// of the in-flight transaction. Missing networks/attachments are valid during
+// partial apply; unowned, drifted, or unknown endpoints are not.
+func (d *DockerNetworkDriver) verifyTransitionLiveState(ctx context.Context,previous,desired Contract)error{
+	previousNetworks:=managedDockerNetworkMap(previous.ManagedDockerNetworks)
+	desiredNetworks:=managedDockerNetworkMap(desired.ManagedDockerNetworks)
+	knownAttachments:=append(append([]ManagedDockerAttachment(nil),previous.ManagedDockerAttachments...),desired.ManagedDockerAttachments...)
+	allowedIDs:=make(map[string]struct{},len(previousNetworks)+len(desiredNetworks))
+	for id:=range previousNetworks{allowedIDs[id]=struct{}{}}
+	for id:=range desiredNetworks{allowedIDs[id]=struct{}{}}
+
+	for _,spec:=range append(append([]ManagedDockerNetwork(nil),previous.ManagedDockerNetworks...),desired.ManagedDockerNetworks...){
+		live,found,err:=d.inspectByName(ctx,spec.Name)
+		if err!=nil{return err}
+		if !found{continue}
+		if !dockerNetworkOwnedBy(live,spec.ID){
+			return fmt.Errorf("Docker network name %q is occupied by a resource outside this transaction",spec.Name)
+		}
+		old,oldOK:=previousNetworks[spec.ID]
+		next,nextOK:=desiredNetworks[spec.ID]
+		matches:=oldOK&&sameDockerNetworkConfig(live,old)||nextOK&&sameDockerNetworkConfig(live,next)
+		if !matches{return fmt.Errorf("Docker network %q matches neither side of the transaction",spec.Name)}
+		if err:=verifyDockerEndpointsAgainstTransition(live,spec.ID,knownAttachments);err!=nil{return err}
+	}
+
+	listed,err:=d.api.NetworkList(ctx,network.ListOptions{})
+	if err!=nil{return fmt.Errorf("list Docker networks during rollback verification: %w",err)}
+	for _,summary:=range listed{
+		if summary.Labels[dockerNetworkManagerLabel]!="true"{continue}
+		id:=summary.Labels[dockerNetworkIDLabel]
+		if _,ok:=allowedIDs[id];!ok{return fmt.Errorf("untracked FeatherWings Docker network %q is present during rollback",summary.Name)}
+		live,err:=d.api.NetworkInspect(ctx,summary.ID,network.InspectOptions{})
+		if err!=nil{return fmt.Errorf("inspect Docker network %q during rollback verification: %w",summary.Name,err)}
+		old,oldOK:=previousNetworks[id]
+		next,nextOK:=desiredNetworks[id]
+		matches:=(oldOK&&sameDockerNetworkConfig(live,old))||(nextOK&&sameDockerNetworkConfig(live,next))
+		if !matches{return fmt.Errorf("Docker network %q has an unrecognized configuration during rollback",summary.Name)}
+		if err:=verifyDockerEndpointsAgainstTransition(live,id,knownAttachments);err!=nil{return err}
+	}
+	return nil
+}
+
+func verifyDockerEndpointsAgainstTransition(live network.Inspect,networkID string,known []ManagedDockerAttachment)error{
+	for containerID,endpoint:=range live.Containers{
+		matched:=false
+		for _,spec:=range known{
+			if spec.NetworkID==networkID&&spec.ContainerID==containerID&&dockerEndpointMatches(endpoint,spec){
+				matched=true
+				break
+			}
+		}
+		if !matched{return fmt.Errorf("Docker network %q has container %q or endpoint data outside both sides of the transaction",live.Name,containerID)}
 	}
 	return nil
 }
