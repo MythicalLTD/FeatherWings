@@ -21,15 +21,6 @@ func TestManagedDockerAttachmentRequiresCanonicalContainerID(t *testing.T) {
 	if err := validateManagedDockerAttachment(base); err == nil { t.Fatal("uppercase container ID must be rejected") }
 }
 
-func TestManagedDockerAttachmentRequiresCanonicalContainerID(t *testing.T) {
-	base := ManagedDockerAttachment{ID:"server-a",NetworkID:"private-game",ContainerID:"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",IPv4:"10.80.0.10"}
-	if err := validateManagedDockerAttachment(base); err != nil { t.Fatalf("full lowercase container ID rejected: %v",err) }
-	base.ContainerID = "0123456789ab"
-	if err := validateManagedDockerAttachment(base); err == nil { t.Fatal("abbreviated container ID must be rejected") }
-	base.ContainerID = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF"
-	if err := validateManagedDockerAttachment(base); err == nil { t.Fatal("uppercase container ID must be rejected") }
-}
-
 func TestManagedDockerNetworkValidation(t *testing.T) {
 	contract:=Contract{ManagedDockerNetworks:[]ManagedDockerNetwork{{
 		ID:"private-game",Name:"featherpanel-private-game",Driver:"bridge",
