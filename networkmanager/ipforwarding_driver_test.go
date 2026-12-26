@@ -52,3 +52,13 @@ func TestForwardingPolicyMustSpecifyAtLeastOneFamily(t *testing.T){
 	if err:=ValidateContract(Contract{ManagedForwarding:&ManagedForwardingPolicy{}});err==nil{t.Fatal("expected empty forwarding policy rejection")}
 	if err:=ValidateContract(Contract{ManagedForwarding:&ManagedForwardingPolicy{IPv4:boolPointer(false)}});err!=nil{t.Fatalf("valid forwarding policy rejected: %v",err)}
 }
+
+func TestForwardingPolicyRemovalRequiresApproval(t *testing.T) {
+	previous:=Contract{ManagedForwarding:&ManagedForwardingPolicy{IPv4:boolPointer(true)}}
+	if err:=ValidateTransition(previous,Contract{},nil);err==nil||!strings.Contains(err.Error(),"forwarding:policy") {
+		t.Fatalf("expected forwarding policy removal approval, got %v",err)
+	}
+	if err:=ValidateTransition(previous,Contract{},[]string{"forwarding:policy"});err!=nil {
+		t.Fatalf("approved forwarding policy removal rejected: %v",err)
+	}
+}

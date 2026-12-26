@@ -49,3 +49,50 @@ func TestManagedFirewallRuleRejectsMixedAddressFamilies(t *testing.T) {
 		t.Fatalf("expected mixed address family rejection, got %v",err)
 	}
 }
+
+func TestFirewallRulesAreOrderedByPriorityThenID(t *testing.T) {
+	rules:=sortedFirewallRules([]ManagedFirewallRule{
+		{ID:"last",Priority:20,Direction:"input",Action:"accept",Protocol:ProtocolTCP,DestinationPort:443},
+		{ID:"tie-b",Priority:10,Direction:"input",Action:"accept",Protocol:ProtocolTCP,DestinationPort:80},
+		{ID:"tie-a",Priority:10,Direction:"input",Action:"accept",Protocol:ProtocolTCP,DestinationPort:22},
+	})
+	if rules[0].ID!="tie-a"||rules[1].ID!="tie-b"||rules[2].ID!="last" {
+		t.Fatalf("firewall rules are not deterministically ordered: %#v",rules)
+	}
+}
+
+func TestManagedFirewallCannotDropProtectedListener(t *testing.T) {
+	contract:=Contract{
+		Reservations:[]Reservation{{Name:"wings-api",Address:"0.0.0.0",Port:8080,Protocol:ProtocolTCP,Owner:"featherwings"}},
+		ManagedFirewallRules:[]ManagedFirewallRule{{ID:"drop-wings",Direction:"input",Action:"drop",Protocol:ProtocolTCP,DestinationPort:8080}},
+	}
+	if err:=ValidateContract(contract);err==nil||!strings.Contains(err.Error(),"could block protected listener") {
+		t.Fatalf("expected protected firewall listener rejection, got %v",err)
+	}
+}
+
+func TestManagedNATCannotTargetProtectedListener(t *testing.T) {
+	contract:=Contract{
+		Reservations:[]Reservation{{Name:"wings-api",Address:"127.0.0.1",Port:8080,Protocol:ProtocolTCP,Owner:"featherwings"}},
+		ManagedNATRules:[]ManagedNATRule{{ID:"unsafe-api-forward",Protocol:ProtocolTCP,PublicAddress:"203.0.113.10",PublicPort:18080,TargetAddress:"127.0.0.1",TargetPort:8080}},
+	}
+	if err:=ValidateContract(contract);err==nil||!strings.Contains(err.Error(),"target conflicts with protected port") {
+		t.Fatalf("expected protected NAT target rejection, got %v",err)
+	}
+}
+
+func TestManagedNATCannotCollideWithPublicEndpoint(t *testing.T) {
+	contract:=Contract{
+		Endpoints:[]Endpoint{{ID:"game-public",Public:PublicEndpoint{Address:"203.0.113.10",Port:27015,Protocol:ProtocolUDP},Target:InternalTarget{Address:"10.80.0.10",Port:27015,Protocol:ProtocolUDP}}},
+		ManagedNATRules:[]ManagedNATRule{{ID:"game-forward",Protocol:ProtocolUDP,PublicAddress:"203.0.113.10",PublicPort:27015,TargetAddress:"10.80.0.20",TargetPort:27015}},
+	}
+	if err:=ValidateContract(contract);err==nil||!strings.Contains(err.Error(),"public endpoint") {
+		t.Fatalf("expected public endpoint collision rejection, got %v",err)
+	}
+}
+
+func TestManagedFirewallFamilyGuardIsFamilySpecific(t *testing.T) {
+	reservation:=Reservation{Name:"wings-api",Address:"0.0.0.0",Port:8080,Protocol:ProtocolTCP,Owner:"featherwings"}
+	if firewallFamilyMayMatchReservation(6,reservation){t.Fatal("IPv4 wildcard reservation must not be matched by an IPv6-only rule")}
+	if !firewallFamilyMayMatchReservation(4,reservation){t.Fatal("IPv4 wildcard reservation should be matched by IPv4 rules")}
+}
