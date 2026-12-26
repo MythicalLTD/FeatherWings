@@ -191,10 +191,27 @@ func nftablesChanges(previous, desired Contract) []Change {
 		case had && has && !sameManagedNATRule(old, next): out = append(out, Change{Resource: "nat:" + id, Action: "dnat-update", Before: marshalNFTSummary(old), After: marshalNFTSummary(next), Risk: "high"})
 		}
 	}
+	oldSNAT,newSNAT:=managedSNATRuleMap(previous.ManagedSNATRules),managedSNATRuleMap(desired.ManagedSNATRules)
+	snatIDs:=map[string]struct{}{}
+	for id:=range oldSNAT{snatIDs[id]=struct{}{}}
+	for id:=range newSNAT{snatIDs[id]=struct{}{}}
+	for _,id:=range sortedNFTIDs(snatIDs){
+		old,had:=oldSNAT[id];next,has:=newSNAT[id]
+		switch{
+		case !had&&has:out=append(out,Change{Resource:"snat:"+id,Action:"snat-add",After:marshalNFTSummary(next),Risk:"medium"})
+		case had&&!has:out=append(out,Change{Resource:"snat:"+id,Action:"snat-remove",Before:marshalNFTSummary(old),Risk:"high"})
+		case had&&has&&!sameManagedSNATRule(old,next):out=append(out,Change{Resource:"snat:"+id,Action:"snat-update",Before:marshalNFTSummary(old),After:marshalNFTSummary(next),Risk:"high"})
+		}
+	}
 	return out
 }
 
 func managedFirewallRuleMap(items []ManagedFirewallRule) map[string]ManagedFirewallRule { out:=make(map[string]ManagedFirewallRule,len(items)); for _,v:=range items { out[v.ID]=v }; return out }
+func managedSNATRuleMap(items []ManagedSNATRule) map[string]ManagedSNATRule {
+	out:=make(map[string]ManagedSNATRule,len(items))
+	for _,item:=range items{out[item.ID]=item}
+	return out
+}
 func managedNATRuleMap(items []ManagedNATRule) map[string]ManagedNATRule { out:=make(map[string]ManagedNATRule,len(items)); for _,v:=range items { out[v.ID]=v }; return out }
 func sortedNFTIDs(items map[string]struct{}) []string { out:=make([]string,0,len(items)); for id:=range items { out=append(out,id) }; sort.Strings(out); return out }
 func marshalNFTSummary(value any) string { data,_:=json.Marshal(value); return string(data) }
@@ -203,6 +220,11 @@ func sameManagedFirewallRule(a,b ManagedFirewallRule) bool {
 	return a.ID==b.ID && a.Priority==b.Priority && a.Family==b.Family && a.Direction==b.Direction && a.Action==b.Action && a.Protocol==b.Protocol &&
 		canonicalOptionalPrefix(a.Source)==canonicalOptionalPrefix(b.Source) && canonicalOptionalPrefix(a.Destination)==canonicalOptionalPrefix(b.Destination) &&
 		a.SourcePort==b.SourcePort && a.DestinationPort==b.DestinationPort && a.InputInterface==b.InputInterface && a.OutputInterface==b.OutputInterface
+}
+func sameManagedSNATRule(a,b ManagedSNATRule)bool{
+	return a.ID==b.ID&&canonicalOptionalPrefix(a.Source)==canonicalOptionalPrefix(b.Source)&&
+		canonicalOptionalPrefix(a.Destination)==canonicalOptionalPrefix(b.Destination)&&
+		a.OutputInterface==b.OutputInterface&&normalizeIPString(a.ToAddress)==normalizeIPString(b.ToAddress)
 }
 func sameManagedNATRule(a,b ManagedNATRule) bool {
 	return a.ID==b.ID && a.Protocol==b.Protocol && normalizeIPString(a.PublicAddress)==normalizeIPString(b.PublicAddress) &&
@@ -230,7 +252,7 @@ func (d *NFTablesDriver) buildScript(ctx context.Context, path string, expected,
 	}
 	var script strings.Builder
 	if current.Exists { script.WriteString("delete table " + networkManagerNFTFamily + " " + networkManagerNFTTable + "\n") }
-	if len(target.ManagedFirewallRules)==0 && len(target.ManagedNATRules)==0 { return []byte(script.String()), nil }
+	if len(target.ManagedFirewallRules)==0 && len(target.ManagedNATRules)==0 && len(target.ManagedSNATRules)==0 { return []byte(script.String()), nil }
 	fingerprint, err := nftContractFingerprint(target)
 	if err != nil { return nil, err }
 	script.WriteString("add table " + networkManagerNFTFamily + " " + networkManagerNFTTable + " { comment " + strconv.Quote(networkManagerNFTMarker+fingerprint) + "; }\n")
@@ -248,6 +270,13 @@ func (d *NFTablesDriver) buildScript(ctx context.Context, path string, expected,
 		if err != nil { return nil, err }
 		script.WriteString("add rule " + networkManagerNFTFamily + " " + networkManagerNFTTable + " " + pre + "\n")
 		script.WriteString("add rule " + networkManagerNFTFamily + " " + networkManagerNFTTable + " " + forward + "\n")
+	}
+	if len(target.ManagedSNATRules)>0 {
+		script.WriteString("add chain " + networkManagerNFTFamily + " " + networkManagerNFTTable + " postrouting { type nat hook postrouting priority srcnat; policy accept; }\n")
+	}
+	for _,rule:=range sortedSNATRules(target.ManagedSNATRules){
+		line,err:=renderNFTSNATRule(rule);if err!=nil{return nil,err}
+		script.WriteString("add rule "+networkManagerNFTFamily+" "+networkManagerNFTTable+" "+line+"\n")
 	}
 	return []byte(script.String()), nil
 }
@@ -330,7 +359,7 @@ func (d *NFTablesDriver) verifyTable(ctx context.Context,path string,expected Co
 	snapshot,err:=d.readTable(ctx,path)
 	if err!=nil{
 		if isMissingNFTTable(err){
-			if len(expected.ManagedFirewallRules)==0&&len(expected.ManagedNATRules)==0{return nil}
+			if len(expected.ManagedFirewallRules)==0&&len(expected.ManagedNATRules)==0&&len(expected.ManagedSNATRules)==0{return nil}
 			return fmt.Errorf("expected managed nftables table is missing")
 		}
 		return err
@@ -344,6 +373,7 @@ func (d *NFTablesDriver) verifyTable(ctx context.Context,path string,expected Co
 		{Name:"output",Type:"filter",Hook:"output",Priority:0,Policy:"accept"},
 		{Name:"prerouting",Type:"nat",Hook:"prerouting",Priority:-100,Policy:"accept"},
 	}
+	if len(expected.ManagedSNATRules)>0{expectedChains=append(expectedChains,nftChainSnapshot{Name:"postrouting",Type:"nat",Hook:"postrouting",Priority:100,Policy:"accept"})}
 	sort.Slice(snapshot.Chains,func(i,j int)bool{return snapshot.Chains[i].Name<snapshot.Chains[j].Name})
 	sort.Slice(expectedChains,func(i,j int)bool{return expectedChains[i].Name<expectedChains[j].Name})
 	if len(snapshot.Chains)!=len(expectedChains){return fmt.Errorf("nftables table has unexpected chain inventory")}
@@ -361,14 +391,17 @@ func (d *NFTablesDriver) verifyTable(ctx context.Context,path string,expected Co
 }
 
 func nftContractFingerprint(contract Contract)(string,error){
-	data,err:=json.Marshal(struct{Firewall []ManagedFirewallRule; NAT []ManagedNATRule}{sortedFirewallRules(contract.ManagedFirewallRules),sortedNATRules(contract.ManagedNATRules)})
+	data,err:=json.Marshal(struct{Firewall []ManagedFirewallRule; NAT []ManagedNATRule; SNAT []ManagedSNATRule}{
+		sortedFirewallRules(contract.ManagedFirewallRules),sortedNATRules(contract.ManagedNATRules),sortedSNATRules(contract.ManagedSNATRules),
+	})
 	if err!=nil{return "",err}
 	hash:=sha256.Sum256(data);return hex.EncodeToString(hash[:]),nil
 }
 func expectedNFTComments(contract Contract)[]string{
-	out:=make([]string,0,len(contract.ManagedFirewallRules)+2*len(contract.ManagedNATRules))
+	out:=make([]string,0,len(contract.ManagedFirewallRules)+2*len(contract.ManagedNATRules)+len(contract.ManagedSNATRules))
 	for _,rule:=range contract.ManagedFirewallRules{out=append(out,"fw-nm:firewall:"+rule.ID)}
 	for _,rule:=range contract.ManagedNATRules{out=append(out,"fw-nm:nat:"+rule.ID,"fw-nm:nat-forward:"+rule.ID)}
+	for _,rule:=range contract.ManagedSNATRules{out=append(out,"fw-nm:snat:"+rule.ID)}
 	return out
 }
 func sortedFirewallRules(items []ManagedFirewallRule)[]ManagedFirewallRule{
@@ -462,6 +495,52 @@ func (d *NFTablesDriver) ensureIPForwarding(ctx context.Context,contract Contrac
 		output,err:=d.runner.Run(ctx,path,"-n",key);if err!=nil{return fmt.Errorf("read %s required by NAT rule %q: %w",key,rule.ID,err)}
 		value:=strings.TrimSpace(string(output))
 		if value!="1"&&value!="true"{return fmt.Errorf("NAT rule %q requires %s=1 or an explicit managed_forwarding policy",rule.ID,key)}
+	}
+	return nil
+}
+
+func sortedSNATRules(items []ManagedSNATRule)[]ManagedSNATRule{
+	out:=append([]ManagedSNATRule(nil),items...)
+	sort.Slice(out,func(i,j int)bool{return out[i].ID<out[j].ID})
+	return out
+}
+
+func renderNFTSNATRule(rule ManagedSNATRule)(string,error){
+	parts:=make([]string,0,6)
+	if rule.Source!=""{
+		prefix,err:=netip.ParsePrefix(rule.Source);if err!=nil{return "",err}
+		parts=append(parts,nftAddressKeyword(prefix.Addr().Is4(),"saddr"),prefix.Masked().String())
+	}
+	if rule.Destination!=""{
+		prefix,err:=netip.ParsePrefix(rule.Destination);if err!=nil{return "",err}
+		parts=append(parts,nftAddressKeyword(prefix.Addr().Is4(),"daddr"),prefix.Masked().String())
+	}
+	parts=append(parts,"oifname",strconv.Quote(rule.OutputInterface))
+	if rule.ToAddress==""{parts=append(parts,"masquerade")}else{
+		address,err:=netip.ParseAddr(rule.ToAddress);if err!=nil{return "",err}
+		parts=append(parts,"snat","to",address.String())
+	}
+	parts=append(parts,"comment",strconv.Quote("fw-nm:snat:"+rule.ID))
+	return "postrouting "+strings.Join(parts," "),nil
+}
+
+func validateManagedSNATRule(rule ManagedSNATRule)error{
+	if !validManagedID(rule.ID){return fmt.Errorf("managed SNAT rule ID %q is invalid",rule.ID)}
+	if rule.Source==""&&rule.Destination==""{return fmt.Errorf("managed SNAT rule %q must specify a source or destination CIDR",rule.ID)}
+	if !validInterfaceName(rule.OutputInterface){return fmt.Errorf("managed SNAT rule %q requires a valid output interface",rule.ID)}
+	family:=0
+	for label,value:=range map[string]string{"source":rule.Source,"destination":rule.Destination}{
+		if value==""{continue}
+		prefix,err:=netip.ParsePrefix(value)
+		if err!=nil||prefix!=prefix.Masked(){return fmt.Errorf("managed SNAT rule %q %s must be a canonical CIDR",rule.ID,label)}
+		currentFamily:=familyForAddr(prefix.Addr())
+		if family!=0&&family!=currentFamily{return fmt.Errorf("managed SNAT rule %q source and destination families differ",rule.ID)}
+		family=currentFamily
+	}
+	if rule.ToAddress!=""{
+		address,err:=netip.ParseAddr(rule.ToAddress)
+		if err!=nil||address.IsUnspecified()||address.IsMulticast()||(address.Is4()&&address==netip.MustParseAddr("255.255.255.255")){return fmt.Errorf("managed SNAT rule %q translation address must be unicast",rule.ID)}
+		if family!=0&&familyForAddr(address)!=family{return fmt.Errorf("managed SNAT rule %q translation address family does not match selectors",rule.ID)}
 	}
 	return nil
 }
