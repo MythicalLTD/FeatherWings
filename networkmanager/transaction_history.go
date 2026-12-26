@@ -146,6 +146,16 @@ func (m *Manager) RollbackTransaction(ctx context.Context,id string)(Transaction
  for _,endpoint:=range record.Previous.Endpoints { oldIDs[endpoint.ID]=struct{}{} }
  allowed:=make([]string,0)
  for _,endpoint:=range current.Endpoints { if _,ok:=oldIDs[endpoint.ID];!ok { allowed=append(allowed,endpoint.ID) } }
+ for _,route:=range current.ManagedRoutes {
+  retained:=false
+  for _,oldRoute:=range record.Previous.ManagedRoutes { if oldRoute.ID==route.ID { retained=true;break } }
+  if !retained { allowed=append(allowed,"route:"+route.ID) }
+ }
+ for _,rule:=range current.ManagedRules {
+  retained:=false
+  for _,oldRule:=range record.Previous.ManagedRules { if oldRule.ID==rule.ID { retained=true;break } }
+  if !retained { allowed=append(allowed,"rule:"+rule.ID) }
+ }
  oldTopology,oldErr:=topologyForContract(record.Previous)
  liveTopology,liveErr:=topologyForContract(current)
  if oldErr==nil&&liveErr==nil {
