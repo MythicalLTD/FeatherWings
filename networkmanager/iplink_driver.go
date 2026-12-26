@@ -356,7 +356,7 @@ func correlateLiveAddressIDs(live ipLinkDriverState,previous,desired ipLinkDrive
 		known[key]=address.ID
 	}
 	for i:=range live.Addresses{
-		key:=live.Addresses[i].LinkID+"|"+canonicalPrefix(live.Addresses[i].Prefix)
+		key:=live.Addresses[i].LinkID+"|"+canonicalInterfacePrefix(live.Addresses[i].Prefix)
 		id,ok:=known[key]
 		if !ok{return ipLinkDriverState{},fmt.Errorf("managed link %q has an address outside both sides of the transaction: %s",live.Addresses[i].LinkID,live.Addresses[i].Prefix)}
 		live.Addresses[i].ID=id
