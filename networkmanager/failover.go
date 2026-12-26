@@ -29,6 +29,13 @@ type FailoverProbeRunner interface {
 	Probe(context.Context, string, string, int, int) (bool, float64, float64, error)
 }
 
+// TableBoundFailoverProbeRunner is required by the monitor: it selects the
+// managed route table explicitly instead of relying on the host's main table.
+type TableBoundFailoverProbeRunner interface {
+	FailoverProbeRunner
+	ProbeTable(context.Context, string, string, int, int, int) (bool, float64, float64, error)
+}
+
 type timedCommandRunner interface {
 	RunWithTimeout(context.Context, time.Duration, string, ...string) ([]byte, error)
 }
@@ -184,7 +191,7 @@ func (m *Manager) RunFailoverMonitor(ctx context.Context,options FailoverMonitor
 				primaryResultCh:=make(chan outcome,1)
 				backupResultCh:=make(chan outcome,1)
 				probePath := func(device string) (bool,float64,float64,error) {
-					if tableProbe, ok := options.ProbeRunner.(interface { ProbeTable(context.Context,string,string,int,int,int)(bool,float64,float64,error) }); ok {
+					if tableProbe, ok := options.ProbeRunner.(TableBoundFailoverProbeRunner); ok {
 						return tableProbe.ProbeTable(ctx,device,group.ProbeTarget,primary.Table,group.TimeoutSeconds,group.ProbeCount)
 					}
 					return false,0,100,fmt.Errorf("configured failover probe runner does not support managed routing-table selection")

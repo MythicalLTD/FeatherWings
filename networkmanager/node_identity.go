@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -36,7 +37,9 @@ func LoadOrCreateNodeIdentity(path string) (string, error) {
 	directory, err := os.Open(dir)
 	if err != nil { return "", fmt.Errorf("open node identity directory: %w", err) }
 	defer directory.Close()
-	if err := directory.Sync(); err != nil { return "", fmt.Errorf("sync node identity directory: %w", err) }
+	if runtime.GOOS != "windows" {
+		if err := directory.Sync(); err != nil { return "", fmt.Errorf("sync node identity directory: %w", err) }
+	}
 	return identity, nil
 }
 

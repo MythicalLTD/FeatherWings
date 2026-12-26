@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"os"
 	"testing"
+	"runtime"
 )
 
 func TestLoadOrCreateNodeIdentityIsStableAndPrivate(t *testing.T) {
@@ -15,5 +16,5 @@ func TestLoadOrCreateNodeIdentityIsStableAndPrivate(t *testing.T) {
 	if first != second { t.Fatalf("node identity changed across reads: %q != %q", first, second) }
 	info, err := os.Stat(path)
 	if err != nil { t.Fatal(err) }
-	if info.Mode().Perm() != 0600 { t.Fatalf("node identity permissions are %o, want 0600", info.Mode().Perm()) }
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 { t.Fatalf("node identity permissions are %o, want 0600", info.Mode().Perm()) }
 }

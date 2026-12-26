@@ -357,7 +357,7 @@ func (d *NFTablesDriver) readTable(ctx context.Context, path string) (nftTableSn
 			for _, rawExpression := range value.Expr {
 				var expression map[string]json.RawMessage
 				if err := json.Unmarshal(rawExpression, &expression); err != nil { return nftTableSnapshot{}, fmt.Errorf("decode nftables rule expression: %w", err) }
-				if rawComment, ok := expression["comment"]; ok {
+				if rawComment, ok := expression["comment"]; ok && len(expression) == 1 {
 					if err := json.Unmarshal(rawComment, &comment); err != nil { return nftTableSnapshot{}, fmt.Errorf("decode nftables rule comment: %w", err) }
 					continue
 				}
