@@ -16,7 +16,8 @@ import (
 const (
 	networkManagerNFTFamily = "inet"
 	networkManagerNFTTable = "featherwings_nm"
-	networkManagerNFTMarker = "featherwings-network-manager:v1:"
+	networkManagerNFTMarker = "featherwings-network-manager:v2:"
+	networkManagerNFTLegacyMarker = "featherwings-network-manager:v1:"
 )
 
 type InputCommandRunner interface {
@@ -258,7 +259,7 @@ func (d *NFTablesDriver) buildScript(ctx context.Context, path string, expected,
 	}
 	current, err := d.readTable(ctx, path)
 	if err != nil && !isMissingNFTTable(err) { return nil, err }
-	if current.Exists && !strings.HasPrefix(current.Comment, networkManagerNFTMarker) {
+	if current.Exists && !isOwnedNFTTableComment(current.Comment) {
 		return nil, fmt.Errorf("refusing to replace unowned nftables table")
 	}
 	// Re-read the full inventory after the snapshot used to decide whether the
@@ -407,9 +408,9 @@ func (d *NFTablesDriver) verifyTable(ctx context.Context,path string,expected Co
 		}
 		return err
 	}
-	if !strings.HasPrefix(snapshot.Comment,networkManagerNFTMarker){return fmt.Errorf("nftables table exists but is not owned by FeatherWings Network Manager")}
+	if !isOwnedNFTTableComment(snapshot.Comment){return fmt.Errorf("nftables table exists but is not owned by FeatherWings Network Manager")}
 	fingerprint,err:=nftContractFingerprint(expected);if err!=nil{return err}
-	if snapshot.Comment!=networkManagerNFTMarker+fingerprint{return fmt.Errorf("nftables table fingerprint does not match the persisted contract")}
+	if snapshot.Comment!=networkManagerNFTMarker+fingerprint && snapshot.Comment!=networkManagerNFTLegacyMarker+fingerprint{return fmt.Errorf("nftables table fingerprint does not match the persisted contract")}
 	expectedChains:=[]nftChainSnapshot{
 		{Name:"forward",Type:"filter",Hook:"forward",Priority:0,Policy:"accept"},
 		{Name:"input",Type:"filter",Hook:"input",Priority:0,Policy:"accept"},
@@ -431,14 +432,30 @@ func (d *NFTablesDriver) verifyTable(ctx context.Context,path string,expected Co
 	if len(snapshot.RuleComments)!=len(expectedComments){return fmt.Errorf("nftables table has unexpected rule count")}
 	for i:=range expectedComments{if snapshot.RuleComments[i]!=expectedComments[i]{return fmt.Errorf("nftables table rule inventory does not match the contract")}}
 	semanticFingerprint := nftRuleSemanticFingerprint(snapshot.RuleSemantics)
-	if snapshot.StoredSemanticFingerprint == "" || snapshot.StoredSemanticFingerprint == "pending" || snapshot.StoredSemanticFingerprint != semanticFingerprint {
+	if snapshot.StoredSemanticFingerprint == "" {
+		// v1 tables predate the durable semantic seal. Their contract fingerprint,
+		// chain configuration, and rule comments are still checked above; the
+		// first mutating transaction replaces them with a sealed v2 table.
+		if strings.HasPrefix(snapshot.Comment, networkManagerNFTLegacyMarker) { return nil }
+		return fmt.Errorf("nftables semantic seal is missing from a v2 Network Manager table")
+	}
+	if snapshot.StoredSemanticFingerprint == "pending" || snapshot.StoredSemanticFingerprint != semanticFingerprint {
 		return fmt.Errorf("nftables rule expressions, chain membership, or evaluation order drifted from the sealed table snapshot")
 	}
 	return nil
 }
 
+func isOwnedNFTTableComment(comment string) bool {
+	return strings.HasPrefix(comment, networkManagerNFTMarker) || strings.HasPrefix(comment, networkManagerNFTLegacyMarker)
+}
+
 func nftRuleSemanticFingerprint(rules []nftRuleSemantic) string {
-	data, _ := json.Marshal(rules)
+	ordered := append([]nftRuleSemantic(nil), rules...)
+	sort.Slice(ordered, func(i, j int) bool {
+		if ordered[i].Chain != ordered[j].Chain { return ordered[i].Chain < ordered[j].Chain }
+		return ordered[i].Position < ordered[j].Position
+	})
+	data, _ := json.Marshal(ordered)
 	hash := sha256.Sum256(data)
 	return hex.EncodeToString(hash[:])
 }
