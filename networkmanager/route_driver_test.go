@@ -2,7 +2,6 @@ package networkmanager
 
 import (
 	"context"
-	"encoding/json"
 	"runtime"
 	"strings"
 	"testing"
@@ -96,11 +95,14 @@ func TestManagedRouteKernelKeyIncludesMetric(t *testing.T) {
 }
 
 func TestUnmanagedPolicyRuleCannotReferenceReservedTable(t *testing.T) {
-	priority:=json.RawMessage("1000")
-	table:=json.RawMessage("10080")
-	if priorityValue,tableValue:=parseJSONInt(priority),parseJSONInt(table);priorityValue>=managedRulePriorityMin&&priorityValue<=managedRulePriorityMax||tableValue<managedRouteTableMin||tableValue>managedRouteTableMax{
-		t.Fatal("test fixture does not describe an unmanaged rule pointing at a reserved table")
+	managed,err:=validateManagedPolicyRuleScope(1000,10080)
+	if err==nil||managed||!strings.Contains(err.Error(),"references reserved FeatherWings table"){
+		t.Fatalf("expected unmanaged rule pointing at reserved table to be rejected, managed=%v err=%v",managed,err)
 	}
+	managed,err=validateManagedPolicyRuleScope(1000,254)
+	if err!=nil||managed{t.Fatalf("ordinary unmanaged policy rule should be ignored, managed=%v err=%v",managed,err)}
+	managed,err=validateManagedPolicyRuleScope(10080,10080)
+	if err!=nil||!managed{t.Fatalf("reserved manager policy rule should be inspected, managed=%v err=%v",managed,err)}
 }
 
 func TestIPRouteDriverApplyHealthAndRollback(t *testing.T) {

@@ -181,12 +181,9 @@ func (d *IPRouteDriver) inspectManagedState(ctx context.Context,ipPath string)(r
 		for index,record:=range rules{
 			priority:=parseJSONInt(record.Priority)
 			table:=parseJSONInt(record.Table)
-			priorityReserved:=priority>=managedRulePriorityMin&&priority<=managedRulePriorityMax
-			tableReserved:=table>=managedRouteTableMin&&table<=managedRouteTableMax
-			if !priorityReserved{
-				if tableReserved{return routeDriverState{},fmt.Errorf("unmanaged policy rule at priority %d references reserved FeatherWings table %d",priority,table)}
-				continue
-			}
+			managed,scopeErr:=validateManagedPolicyRuleScope(priority,table)
+			if scopeErr!=nil{return routeDriverState{},scopeErr}
+			if !managed{continue}
 			if err:=validateManagedKernelRuleRecord(rawRules[index]);err!=nil{return routeDriverState{},fmt.Errorf("reserved policy rule priority %d: %w",priority,err)}
 			managed,err:=managedRuleFromInventory(family,record)
 			if err!=nil{return routeDriverState{},err}
@@ -195,6 +192,15 @@ func (d *IPRouteDriver) inspectManagedState(ctx context.Context,ipPath string)(r
 	}
 	sortRouteDriverState(&state)
 	return state,nil
+}
+
+func validateManagedPolicyRuleScope(priority,table int)(bool,error){
+	priorityReserved:=priority>=managedRulePriorityMin&&priority<=managedRulePriorityMax
+	tableReserved:=table>=managedRouteTableMin&&table<=managedRouteTableMax
+	if !priorityReserved&&tableReserved{
+		return false,fmt.Errorf("unmanaged policy rule at priority %d references reserved FeatherWings table %d",priority,table)
+	}
+	return priorityReserved,nil
 }
 
 func validateManagedKernelRouteRecord(record ipRouteRecord,raw map[string]json.RawMessage)error{
