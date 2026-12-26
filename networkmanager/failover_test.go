@@ -4,6 +4,7 @@ import (
 	"strings"
 	"context"
 	"fmt"
+	"runtime"
 	"testing"
 )
 
@@ -39,6 +40,7 @@ func (r *tableProbeCommandRunner) Run(_ context.Context,path string,args ...stri
 	return nil,nil
 }
 func TestICMPFailoverProbeSelectsManagedTable(t *testing.T) {
+	if runtime.GOOS != "linux" { t.Skip("table-bound ICMP probes are Linux-only") }
 	runner:=&tableProbeCommandRunner{}
 	ok,_,loss,err:=(ICMPFailoverProbeRunner{Runner:runner}).ProbeTable(context.Background(),"lo","127.0.0.1",10080,1,1)
 	if err!=nil||!ok||loss!=0 { t.Fatalf("table-bound probe failed: ok=%v loss=%v err=%v",ok,loss,err) }

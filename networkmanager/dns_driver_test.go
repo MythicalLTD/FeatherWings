@@ -144,6 +144,23 @@ func TestManagedDNSRecordValidation(t *testing.T) {
 }
 
 
+
+func TestDNSRecoveryAcceptsRestoredRecordWithNewProviderID(t *testing.T) {
+	provider := &fakeDNSProvider{records: []DNSProviderRecord{{
+		ID:"provider-record-old",Name:"panel.example.com",Type:"A",Content:"203.0.113.10",TTL:300,
+		Comment:dnsOwnershipComment("panel"),
+	}}}
+	driver := NewDNSDriver(provider)
+	previous := Contract{ManagedDNSRecords: []ManagedDNSRecord{{ID:"panel",Name:"panel.example.com",Type:"A",Content:"203.0.113.10",TTL:300}}}
+	desired := Contract{}
+	plan, err := driver.Plan(context.Background(), previous, desired)
+	if err != nil { t.Fatal(err) }
+	provider.records[0].ID = "provider-record-restored"
+	if err := driver.RecoveryCheckPlan(context.Background(), previous, plan); err != nil {
+		t.Fatalf("restored DNS baseline with a new provider ID should be accepted: %v", err)
+	}
+}
+
 func TestDNSDriverRollbackContinuesAfterUnownedConflict(t *testing.T) {
 	provider := &fakeDNSProvider{}
 	driver := NewDNSDriver(provider)

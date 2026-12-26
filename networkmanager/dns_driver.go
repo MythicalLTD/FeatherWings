@@ -436,7 +436,8 @@ func (d *DNSDriver) RecoveryCheckPlan(ctx context.Context, previous Contract, pl
 			}
 			continue
 		}
-		if len(live) != 1 || len(owned) != 1 || !sameDNSProviderSnapshot(owned[0], *operation.Before) {
+		previous := ManagedDNSRecord{ID: operation.ID, Name: operation.Before.Name, Type: operation.Before.Type, Content: operation.Before.Content, TTL: operation.Before.TTL, Proxied: operation.Before.Proxied}
+		if len(live) != 1 || len(owned) != 1 || !sameDNSProviderRecord(owned[0], previous, operation.Before.Comment) {
 			return fmt.Errorf("DNS record %q has not returned to its captured provider baseline", operation.ID)
 		}
 	}

@@ -646,8 +646,6 @@ func isWildcard(address string) bool {
 	return err == nil && parsed.IsUnspecified()
 }
 
-// mergeProtectedReservations preserves previously protected listeners and appends new configured ones.
-// Custom reservations cannot be removed or changed implicitly. Built-in Wings listeners may move; their old identities remain protected.
 // mergeProtectedReservations preserves explicit custom reservations while
 // replacing configuration-derived built-in Wings listeners with the current
 // startup configuration. A process restart closes the old listener sockets, so
