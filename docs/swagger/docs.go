@@ -7,13 +7,12 @@ const docTemplate = `{
     "schemes": {{ marshal .Schemes }},
     "swagger": "2.0",
     "info": {
-        "description": "{{escape .Description}}",
-        "title": "{{.Title}}",
+        "description": {{escape .Description}},
+        "title": {{.Title}},
         "contact": {},
-        "version": "{{.Version}}"
+        "version": {{.Version}}
     },
-    "host": "{{.Host}}",
-    "basePath": "{{.BasePath}}",
+    "basePath": {{.BasePath}},
     "paths": {
         "/api/backups/{server}/{backup}": {
             "delete": {
@@ -4643,13 +4642,12 @@ const docTemplate = `{
                         "required": true
                     },
                     {
-                        "description": "Schedule definitions",
                         "name": "data",
                         "in": "body",
+                        "description": "Schedule definitions.",
                         "required": true,
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": true
+                            "$ref": "#/definitions/router.serverSchedulesSwaggerRequest"
                         }
                     }
                 ],
@@ -4696,13 +4694,12 @@ const docTemplate = `{
                         "required": true
                     },
                     {
-                        "description": "Schedule definitions",
                         "name": "data",
                         "in": "body",
+                        "description": "Schedule definitions.",
                         "required": true,
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": true
+                            "$ref": "#/definitions/router.serverSchedulesSwaggerRequest"
                         }
                     }
                 ],
@@ -4835,20 +4832,20 @@ const docTemplate = `{
                         "required": true
                     },
                     {
-                        "description": "Optional trigger options; force bypasses online and schedule conditions",
-                        "name": "data",
-                        "in": "body",
-                        "schema": {
-                            "type": "object",
-                            "additionalProperties": true
-                        }
-                    },
-                    {
                         "type": "string",
                         "description": "Schedule UUID",
                         "name": "schedule",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "name": "data",
+                        "in": "body",
+                        "description": "Optional trigger options.",
+                        "required": false,
+                        "schema": {
+                            "$ref": "#/definitions/router.serverScheduleTriggerRequest"
+                        }
                     }
                 ],
                 "responses": {
@@ -6711,7 +6708,7 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "compressionLevel": {
-                    "description": "CompressionLevel determines how much backups created by wings should be compressed.\n\n\"none\" -\u003e no compression will be applied\n\"best_speed\" -\u003e uses gzip level 1 for fast speed\n\"best_compression\" -\u003e uses gzip level 9 for minimal disk space useage\n\nDefaults to \"best_speed\" (level 1)",
+                    "description": "CompressionLevel determines how much backups created by wings should be compressed.\n\n\"none\" -> no compression will be applied\n\"best_speed\" -> uses gzip level 1 for fast speed\n\"best_compression\" -> uses gzip level 9 for minimal disk space useage\n\nDefaults to \"best_speed\" (level 1)",
                     "type": "string",
                     "default": "best_speed"
                 },
@@ -10409,7 +10406,7 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "network": {
-                    "description": "Current network transmit in \u0026 out for a container.",
+                    "description": "Current network transmit in & out for a container.",
                     "allOf": [
                         {
                             "$ref": "#/definitions/environment.NetworkStats"
@@ -10703,11 +10700,32 @@ const docTemplate = `{
                     "type": "string"
                 }
             }
+        },
+        "router.serverSchedulesSwaggerRequest": {
+            "type": "object",
+            "properties": {
+                "schedules": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": true
+                    }
+                }
+            }
+        },
+        "router.serverScheduleTriggerRequest": {
+            "type": "object",
+            "properties": {
+                "force": {
+                    "type": "boolean",
+                    "description": "Bypass online and schedule conditions when true."
+                }
+            }
         }
     },
     "securityDefinitions": {
         "NodeToken": {
-            "description": "Supply the node's bearer token from ` + "`" + `config.yml` + "`" + ` using the ` + "`" + `Authorization: Bearer \u003ctoken\u003e` + "`" + ` header.",
+            "description": "Supply the node's bearer token from ` + "`" + `config.yml` + "`" + ` using the ` + "`" + `Authorization: Bearer <token>` + "`" + ` header.",
             "type": "apiKey",
             "name": "Authorization",
             "in": "header"
@@ -10718,7 +10736,8 @@ const docTemplate = `{
             "name": "token",
             "in": "query"
         }
-    }
+    },
+    "host": {{.Host}}
 }`
 
 // SwaggerInfo holds exported Swagger Info so clients can modify it
