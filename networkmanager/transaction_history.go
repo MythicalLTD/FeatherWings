@@ -308,7 +308,7 @@ func buildHistoricalFeatherProxyRollback(current, previous Contract) ([]byte, []
 	if len(previous.FeatherProxyTopology) == 0 {
 		if live.Revision == ^uint64(0) { return nil, nil, fmt.Errorf("FeatherProxy topology revision cannot be incremented for historical rollback") }
 		target.Revision = live.Revision + 1
-		target.Mesh.Subnet = "100.96.0.0/16"
+		target.Mesh.Subnet = live.Mesh.Subnet
 		target.Peers = []featherProxyPeer{}
 		target.Networks = []featherProxyNetwork{}
 		target.Proxies = []featherProxyProxy{}
