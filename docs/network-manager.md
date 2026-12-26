@@ -34,7 +34,7 @@ The manager converts each server host mapping into TCP and UDP bindings and comp
 
 ## Host inventory
 
-On Linux, the read-only inspector gathers interface metadata, IPv4/IPv6 addresses, TCP/UDP listening sockets, routes, policy-routing rules, available firewall tools, iptables compatibility mode, active UFW/firewalld state, and Docker network/subnet metadata. Docker network inspection is batched. Host inventory is cached for five seconds and concurrent readers share the same in-flight scan. A background monitor rechecks host and FeatherProxy state every 30 seconds and logs only material state changes; it is read-only.
+On Linux, the read-only inspector gathers interface metadata, IPv4/IPv6 addresses, TCP/UDP listening sockets, routes, policy-routing rules, available firewall tools, iptables compatibility mode, active UFW/firewalld state, IPv4/IPv6 kernel forwarding flags, and Docker network/subnet metadata. Docker network inspection is batched. Host inventory is cached for five seconds and concurrent readers share the same in-flight scan. A background monitor rechecks host and FeatherProxy state every 30 seconds and logs only material state changes; it is read-only.
 
 FeatherProxy status is included when the agent is configured. The snapshot reports version, node identity, WireGuard mode, revision, capabilities, networks, and peers. It does not duplicate or directly mutate the agent's WireGuard interfaces.
 

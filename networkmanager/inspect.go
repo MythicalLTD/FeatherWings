@@ -129,7 +129,7 @@ func (h hostInspector) Inspect(ctx context.Context) (HostSnapshot, error) {
 		snapshot.Interfaces = append(snapshot.Interfaces, entry)
 	}
 	sort.Slice(snapshot.Interfaces, func(i, j int) bool { return snapshot.Interfaces[i].Name < snapshot.Interfaces[j].Name })
-	for _, name := range []string{"ip", "ss", "iptables", "ip6tables", "nft", "ufw", "firewall-cmd", "docker"} {
+	for _, name := range []string{"ip", "ss", "iptables", "ip6tables", "nft", "ufw", "firewall-cmd", "docker", "sysctl"} {
 		tool := Tool{Name: name}
 		if path, lookupErr := h.runner.LookPath(name); lookupErr == nil { tool.Path = path }
 		snapshot.Tools = append(snapshot.Tools, tool)
@@ -276,6 +276,16 @@ func (h hostInspector) inspectFirewall(ctx context.Context, snapshot *HostSnapsh
 		if out, err := h.runner.Run(ctx, "firewall-cmd", "--state"); err == nil { snapshot.Firewall.FirewalldActive = strings.TrimSpace(string(out)) == "running" }
 	}
 	if _, ok := toolPath(snapshot.Tools, "docker"); ok { snapshot.Firewall.DockerAvailable = true }
+	if path,ok:=toolPath(snapshot.Tools,"sysctl");ok{
+		if out,err:=h.runner.Run(ctx,path,"-n",ipv4ForwardingSysctl);err==nil{
+			value:=strings.TrimSpace(string(out))
+			if value=="0"||value=="1"{snapshot.Firewall.IPv4ForwardingKnown=true;snapshot.Firewall.IPv4Forwarding=value=="1"}
+		}
+		if out,err:=h.runner.Run(ctx,path,"-n",ipv6ForwardingSysctl);err==nil{
+			value:=strings.TrimSpace(string(out))
+			if value=="0"||value=="1"{snapshot.Firewall.IPv6ForwardingKnown=true;snapshot.Firewall.IPv6Forwarding=value=="1"}
+		}
+	}
 }
 
 func firewallVariant(output string) string {

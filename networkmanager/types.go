@@ -265,6 +265,10 @@ type FirewallSnapshot struct {
 	UFWActive bool `json:"ufw_active"`
 	FirewalldActive bool `json:"firewalld_active"`
 	DockerAvailable bool `json:"docker_available"`
+	IPv4Forwarding bool `json:"ipv4_forwarding"`
+	IPv4ForwardingKnown bool `json:"ipv4_forwarding_known"`
+	IPv6Forwarding bool `json:"ipv6_forwarding"`
+	IPv6ForwardingKnown bool `json:"ipv6_forwarding_known"`
 }
 
 type FeatherProxySnapshot struct {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -41,10 +42,14 @@ func (d *IPForwardingDriver) Plan(ctx context.Context,previous,desired Contract)
 	}else{
 		if len(target)>0 {
 			path,err:=d.runner.LookPath("sysctl");if err!=nil{return DriverPlan{},fmt.Errorf("sysctl is required for managed IP forwarding: %w",err)}
-			for key:=range target {
+			previousTargets:=forwardingTargets(previous.ManagedForwarding)
+			keys:=make([]string,0,len(target))
+			for key:=range target{keys=append(keys,key)}
+			sort.Strings(keys)
+			for _,key:=range keys{
 				value,err:=d.readValue(ctx,path,key);if err!=nil{return DriverPlan{},err}
 				state.Baseline[key]=value
-				if previousValue,wasManaged:=forwardingTargets(previous.ManagedForwarding)[key];wasManaged&&value!=previousValue {
+				if previousValue,wasManaged:=previousTargets[key];wasManaged&&value!=previousValue {
 					changes=append(changes,Change{Resource:"forwarding:"+key,Action:"repair",Before:strconv.FormatBool(value),After:strconv.FormatBool(target[key]),Risk:"high"})
 				}else if !wasManaged||value!=target[key] {
 					changes=append(changes,Change{Resource:"forwarding:"+key,Action:"set",Before:strconv.FormatBool(value),After:strconv.FormatBool(target[key]),Risk:"high"})
@@ -81,7 +86,9 @@ func (d *IPForwardingDriver) Apply(ctx context.Context,plan DriverPlan)(Rollback
 	if runtime.GOOS!="linux"{return nil,fmt.Errorf("managed IP forwarding is supported only on Linux")}
 	path,err:=d.runner.LookPath("sysctl");if err!=nil{return nil,fmt.Errorf("locate sysctl: %w",err)}
 	token,err:=json.Marshal(state);if err!=nil{return nil,fmt.Errorf("encode forwarding rollback token: %w",err)}
-	for key,target:=range state.Target{
+	keys:=make([]string,0,len(state.Target));for key:=range state.Target{keys=append(keys,key)};sort.Strings(keys)
+	for _,key:=range keys{
+		target:=state.Target[key]
 		if state.Baseline[key]==target{continue}
 		if _,err:=d.runner.Run(ctx,path,"-w",key+"="+boolToSysctl(target));err!=nil{return RollbackToken(token),fmt.Errorf("set %s: %w",key,err)}
 	}
