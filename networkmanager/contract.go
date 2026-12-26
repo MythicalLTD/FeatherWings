@@ -333,7 +333,6 @@ func ValidateTransition(previous, desired Contract, allowedRemovals []string, lo
 	desiredRoutes:=make(map[string]struct{},len(desired.ManagedRoutes))
 	for _,route:=range desired.ManagedRoutes{desiredRoutes[route.ID]=struct{}{}}
 	for _,route:=range previous.ManagedRoutes{if _,ok:=desiredRoutes[route.ID];!ok{if _,approved:=allowed["route:"+route.ID];!approved{return fmt.Errorf("managed route %q cannot be removed without explicit approval (approve route:%s)",route.ID,route.ID)}}}
-
 	desiredFailovers:=make(map[string]ManagedFailoverGroup,len(desired.FailoverGroups))
 	for _,group:=range desired.FailoverGroups{desiredFailovers[group.ID]=group}
 	for _,group:=range previous.FailoverGroups{
@@ -359,14 +358,13 @@ func ValidateTransition(previous, desired Contract, allowedRemovals []string, lo
 					if route.Device!=bridgeName{continue}
 					for _,desiredRoute:=range desired.ManagedRoutes{
 						if desiredRoute.ID==route.ID&&desiredRoute.Device==bridgeName{
-							return fmt.Errorf("managed route %q still references Docker bridge %q; move or remove the route in a separate transaction before replacing the network",route.ID,bridgeName)
+							return fmt.Errorf("managed route %q still references Docker bridge %q; remove or move the route in a separate transaction before replacing or removing network %q",route.ID,bridgeName,network.ID)
 						}
 					}
 				}
 			}
 		}
 	}
-
 	desiredDockerAttachments:=make(map[string]ManagedDockerAttachment,len(desired.ManagedDockerAttachments))
 	for _,attachment:=range desired.ManagedDockerAttachments{desiredDockerAttachments[attachment.ID]=attachment}
 	for _,attachment:=range previous.ManagedDockerAttachments{
@@ -672,7 +670,7 @@ func mergeProtectedReservations(previous, configured []Reservation) ([]Reservati
 }
 
 func isBuiltInWingsReservation(r Reservation) bool {
-	if r.Owner != "featherproxy" { return false }
+	if r.Owner != "featherwings" { return false }
 	return isBuiltInWingsName(r.Name)
 }
 
@@ -685,7 +683,7 @@ func isBuiltInWingsName(name string) bool {
 }
 
 func sameBuiltInListenerFamily(a, b Reservation) bool {
-	if a.Owner != "featherproxy" || b.Owner != "featherproxy" { return false }
+	if a.Owner != "featherwings" || b.Owner != "featherwings" { return false }
 	base := func(name string) string {
 		if i := strings.Index(name, "-config-"); i >= 0 { return name[:i] }
 		return name
