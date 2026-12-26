@@ -266,6 +266,7 @@ func (c *Client) Detach(ctx context.Context, uuid string) error {
 
 // Current builds a client from the current Wings configuration.
 func Current() (*Client, error) {
+	if !config.IsInitialized() { return nil, ErrDisabled }
 	return FromConfig(config.Get().FeatherProxy)
 }
 
