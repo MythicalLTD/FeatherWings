@@ -1471,6 +1471,11 @@ const docTemplate = `{
         },
         "/api/permissions/invalidate": {
             "post": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "consumes": [
                     "application/json"
                 ],
@@ -1592,6 +1597,11 @@ const docTemplate = `{
         },
         "/api/servers/utilization/ws": {
             "get": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "tags": [
                     "Servers"
                 ],
@@ -1829,6 +1839,11 @@ const docTemplate = `{
         },
         "/api/servers/{server}/backup/{backup}/abort": {
             "post": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "tags": [
                     "Backups"
                 ],
@@ -2796,6 +2811,11 @@ const docTemplate = `{
         },
         "/api/servers/{server}/files/create-symlink": {
             "post": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "consumes": [
                     "application/json"
                 ],
@@ -2942,6 +2962,11 @@ const docTemplate = `{
         },
         "/api/servers/{server}/files/largest-directories": {
             "get": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "produces": [
                     "application/json"
                 ],
@@ -2979,6 +3004,11 @@ const docTemplate = `{
         },
         "/api/servers/{server}/files/lines": {
             "get": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "produces": [
                     "application/json"
                 ],
@@ -3135,6 +3165,11 @@ const docTemplate = `{
         },
         "/api/servers/{server}/files/patch": {
             "post": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "consumes": [
                     "application/json"
                 ],
@@ -3569,6 +3604,11 @@ const docTemplate = `{
         },
         "/api/servers/{server}/files/sqlite-query": {
             "post": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "consumes": [
                     "application/json"
                 ],
@@ -3610,6 +3650,11 @@ const docTemplate = `{
         },
         "/api/servers/{server}/files/stat": {
             "post": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "consumes": [
                     "application/json"
                 ],
@@ -4231,6 +4276,11 @@ const docTemplate = `{
         },
         "/api/servers/{server}/install/abort": {
             "post": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "tags": [
                     "Servers"
                 ],
@@ -5094,6 +5144,11 @@ const docTemplate = `{
         },
         "/api/servers/{server}/ws/permissions": {
             "post": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "consumes": [
                     "application/json"
                 ],
@@ -5331,6 +5386,11 @@ const docTemplate = `{
         },
         "/api/system/logs": {
             "get": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "produces": [
                     "application/json"
                 ],
@@ -5351,6 +5411,11 @@ const docTemplate = `{
         },
         "/api/system/logs/{file}/ws": {
             "get": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "tags": [
                     "System"
                 ],
@@ -5682,6 +5747,11 @@ const docTemplate = `{
         },
         "/api/system/stats/ws": {
             "get": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "tags": [
                     "System"
                 ],
