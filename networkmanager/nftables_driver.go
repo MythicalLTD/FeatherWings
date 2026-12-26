@@ -145,7 +145,7 @@ func (d *NFTablesDriver) HealthCheckPlan(ctx context.Context, desired Contract, 
 	if err != nil { return fmt.Errorf("nftables is unavailable; cannot verify a transaction that changed firewall/NAT state: %w", err) }
 	if err := d.verifyTable(ctx, path, desired); err == nil { return nil }
 	snapshot, structureErr := d.verifyTableStructure(ctx, path, desired)
-	if structureErr != nil || snapshot.StoredSemanticFingerprint != "pending" { return d.verifyTable(ctx, path, desired) }
+	if structureErr != nil || snapshot.StoredSemanticFingerprint != "pending:"+mustNFTContractFingerprint(desired) { return d.verifyTable(ctx, path, desired) }
 	if err := d.sealSemanticFingerprint(ctx, path); err != nil { return fmt.Errorf("complete interrupted nftables semantic seal: %w", err) }
 	return d.verifyTable(ctx, path, desired)
 }
@@ -163,7 +163,7 @@ func (d *NFTablesDriver) RecoveryCheckPlan(ctx context.Context, previous Contrac
 	}
 	if err := d.verifyTable(ctx, path, payload.Desired); err != nil {
 		snapshot, structureErr := d.verifyTableStructure(ctx, path, payload.Desired)
-		if structureErr != nil || snapshot.StoredSemanticFingerprint != "pending" {
+		if structureErr != nil || snapshot.StoredSemanticFingerprint != "pending:"+mustNFTContractFingerprint(payload.Desired) {
 			return fmt.Errorf("nftables state is neither the previous baseline nor the interrupted desired state: %w", err)
 		}
 		if err := d.sealSemanticFingerprint(ctx, path); err != nil { return fmt.Errorf("seal interrupted nftables state before rollback: %w", err) }
@@ -182,7 +182,7 @@ func (d *NFTablesDriver) Rollback(ctx context.Context, _ DriverPlan, token Rollb
 	if err != nil { return fmt.Errorf("locate nftables for rollback: %w", err) }
 	if err := d.verifyTable(ctx, path, rollback.Desired); err != nil {
 		snapshot, structureErr := d.verifyTableStructure(ctx, path, rollback.Desired)
-		if structureErr != nil || snapshot.StoredSemanticFingerprint != "pending" {
+		if structureErr != nil || snapshot.StoredSemanticFingerprint != "pending:"+mustNFTContractFingerprint(rollback.Desired) {
 			return fmt.Errorf("refusing nftables rollback because managed state drifted: %w", err)
 		}
 		if sealErr := d.sealSemanticFingerprint(ctx, path); sealErr != nil { return fmt.Errorf("seal interrupted nftables state before rollback: %w", sealErr) }
@@ -305,7 +305,8 @@ func (d *NFTablesDriver) buildScript(ctx context.Context, path string, expected,
 	fingerprint, err := nftContractFingerprint(target)
 	if err != nil { return nil, err }
 	script.WriteString("add table " + networkManagerNFTFamily + " " + networkManagerNFTTable + " { comment " + strconv.Quote(networkManagerNFTMarker+fingerprint) + "; }\n")
-	script.WriteString("add set " + networkManagerNFTFamily + " " + networkManagerNFTTable + " fw_nm_semantics { type mark; comment \"pending\"; }\n")
+	pendingMarker := "pending:" + fingerprint
+	script.WriteString("add set " + networkManagerNFTFamily + " " + networkManagerNFTTable + " fw_nm_semantics { type mark; comment " + strconv.Quote(pendingMarker) + "; }\n")
 	script.WriteString("add chain " + networkManagerNFTFamily + " " + networkManagerNFTTable + " input { type filter hook input priority filter; policy accept; }\n")
 	script.WriteString("add chain " + networkManagerNFTFamily + " " + networkManagerNFTTable + " forward { type filter hook forward priority filter; policy accept; }\n")
 	script.WriteString("add chain " + networkManagerNFTFamily + " " + networkManagerNFTTable + " output { type filter hook output priority filter; policy accept; }\n")
@@ -517,6 +518,11 @@ func (d *NFTablesDriver) sealSemanticFingerprint(ctx context.Context, path strin
 		return fmt.Errorf("persist nftables semantic snapshot: %w", err)
 	}
 	return nil
+}
+
+func mustNFTContractFingerprint(contract Contract) string {
+	fingerprint, _ := nftContractFingerprint(contract)
+	return fingerprint
 }
 
 func nftContractFingerprint(contract Contract)(string,error){
