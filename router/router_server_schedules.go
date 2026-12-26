@@ -101,7 +101,7 @@ func putServerSchedules(c *gin.Context) { applyServerSchedules(c, true) }
 // @Accept json
 // @Produce json
 // @Param server path string true "Server identifier"
-// @Param data body map[string]interface{} true "Schedule definitions"
+// @Param data body serverSchedulesSwaggerRequest true "Schedule definitions"
 // @Success 200 {object} map[string]any
 // @Failure 422 {object} ErrorResponse
 // @Router /api/servers/{server}/schedules/sync [post]

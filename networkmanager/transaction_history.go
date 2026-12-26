@@ -306,10 +306,10 @@ func buildHistoricalFeatherProxyRollback(current, previous Contract) ([]byte, []
 	if err != nil { return nil, nil, fmt.Errorf("read current FeatherProxy topology for historical rollback: %w", err) }
 	target, err := topologyForContract(previous)
 	if err != nil { return nil, nil, fmt.Errorf("read previous FeatherProxy topology for historical rollback: %w", err) }
-	if live.Revision == ^uint64(0) { return nil, nil, fmt.Errorf("FeatherProxy topology revision cannot be incremented for historical rollback") }
 	if sameFeatherProxyTopologyContent(live, target) {
 		target.Revision = live.Revision
 	} else {
+		if live.Revision == ^uint64(0) { return nil, nil, fmt.Errorf("FeatherProxy topology revision cannot be incremented for historical rollback") }
 		target.Revision = live.Revision + 1
 	}
 	approvals := make([]string, 0)
