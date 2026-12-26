@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/hex"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -357,7 +356,7 @@ func (d *DNSDriver) Apply(ctx context.Context, plan DriverPlan) (RollbackToken, 
 		if inspectErr != nil {
 			return RollbackToken(token), inspectErr
 		}
-		owned := ownedDNSRecords(live, operation.ID)
+		owned := d.ownedDNSRecords(live, operation.ID)
 		if operation.Before == nil {
 			if len(live) != 0 {
 				return RollbackToken(token), fmt.Errorf("DNS record %q appeared after preflight", operation.ID)
@@ -430,7 +429,7 @@ func (d *DNSDriver) RecoveryCheckPlan(ctx context.Context, previous Contract, pl
 		if err != nil {
 			return err
 		}
-		owned := ownedDNSRecords(live, operation.ID)
+		owned := d.ownedDNSRecords(live, operation.ID)
 		if operation.Before == nil {
 			if len(live) != 0 || len(owned) != 0 {
 				return fmt.Errorf("DNS record %q created by the interrupted transaction is still present", operation.ID)
