@@ -170,6 +170,7 @@ func (d *IPRouteDriver) inspectManagedState(ctx context.Context,ipPath string)(r
 			destination:=strings.TrimSpace(record.Dst)
 			if destination=="default" { if family==4 { destination="0.0.0.0/0" } else { destination="::/0" } }
 			if destination=="" { return routeDriverState{},fmt.Errorf("reserved routing table %d contains a route with no destination",table) }
+			destination=inventoryRoutePrefix(destination,family)
 			state.Routes=append(state.Routes,ManagedRoute{Destination:destination,Gateway:strings.TrimSpace(record.Gateway),Device:strings.TrimSpace(record.Dev),Table:table,Metric:record.Metric})
 		}
 		raw,err=d.runner.Run(ctx,ipPath,"-"+strconv.Itoa(family),"-j","rule","show")
@@ -245,9 +246,28 @@ func managedRuleFromInventory(family int,r ipRuleRecord,rawInventory ...map[stri
 	if len(r.FwMark)>0&&len(r.FwMask)==0{
 		markMask=^uint32(0)
 	}
-	return ManagedRule{Family:family,Priority:priority,Source:inventoryPrefix(r.Src,r.SrcLen),Destination:inventoryPrefix(r.Dst,r.DstLen),Table:table,Mark:mark,MarkMask:markMask,InputInterface:strings.TrimSpace(r.IIF),OutputInterface:strings.TrimSpace(r.OIF)},nil
+	return ManagedRule{Family:family,Priority:priority,Source:inventoryPrefix(r.Src,r.SrcLen,family),Destination:inventoryPrefix(r.Dst,r.DstLen,family),Table:table,Mark:mark,MarkMask:markMask,InputInterface:strings.TrimSpace(r.IIF),OutputInterface:strings.TrimSpace(r.OIF)},nil
 }
-func inventoryPrefix(value string,length *int)string{value=strings.TrimSpace(value);if value==""||value=="all"{return ""};if !strings.Contains(value,"/")&&length!=nil{value=fmt.Sprintf("%s/%d",value,*length)};if p,err:=netip.ParsePrefix(value);err==nil{return p.Masked().String()};return value}
+func inventoryRoutePrefix(value string,family int)string{
+	value=strings.TrimSpace(value)
+	if value==""||strings.Contains(value,"/"){return canonicalPrefix(value)}
+	address,err:=netip.ParseAddr(value)
+	if err!=nil{return value}
+	if address.Is4()!=(family==4){return value}
+	return netip.PrefixFrom(address,address.BitLen()).String()
+}
+func inventoryPrefix(value string,length *int,family int)string{
+	value=strings.TrimSpace(value)
+	if value==""||value=="all"{return ""}
+	if !strings.Contains(value,"/"){
+		if length!=nil{value=fmt.Sprintf("%s/%d",value,*length)}else{
+			address,err:=netip.ParseAddr(value)
+			if err==nil&&address.Is4()==(family==4){value=netip.PrefixFrom(address,address.BitLen()).String()}
+		}
+	}
+	if p,err:=netip.ParsePrefix(value);err==nil{return p.Masked().String()}
+	return value
+}
 func parseJSONInt(raw json.RawMessage)int{if len(raw)==0{return 0};var n int;if json.Unmarshal(raw,&n)==nil{return n};var s string;if json.Unmarshal(raw,&s)==nil{n,_=strconv.Atoi(s)};return n}
 func parseJSONUint(raw json.RawMessage)uint32{if len(raw)==0{return 0};var n uint32;if json.Unmarshal(raw,&n)==nil{return n};var s string;if json.Unmarshal(raw,&s)==nil{u,e:=strconv.ParseUint(strings.TrimSpace(s),0,32);if e==nil{return uint32(u)};u,e=strconv.ParseUint(strings.TrimSpace(s),10,32);if e==nil{return uint32(u)}};return 0}
 
