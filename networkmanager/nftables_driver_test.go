@@ -295,3 +295,13 @@ func TestNFTablesDriverPlansAndAppliesSNATPostroutingChain(t *testing.T) {
 	if err:=driver.Rollback(context.Background(),plan,token);err!=nil{t.Fatal(err)}
 	if runner.exists{t.Fatal("SNAT rollback did not remove the manager-owned table")}
 }
+
+func TestManagedSNATRejectsDuplicateSelectorsWithoutPriority(t *testing.T) {
+	contract:=Contract{ManagedSNATRules:[]ManagedSNATRule{
+		{ID:"first",Source:"10.80.0.0/16",OutputInterface:"wan0",ToAddress:"203.0.113.10"},
+		{ID:"second",Source:"10.80.0.0/16",OutputInterface:"wan0",ToAddress:"203.0.113.11"},
+	}}
+	if err:=ValidateContract(contract);err==nil||!strings.Contains(err.Error(),"identical selectors"){
+		t.Fatalf("expected duplicate SNAT selectors to be rejected, got %v",err)
+	}
+}

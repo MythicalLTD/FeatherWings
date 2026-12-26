@@ -228,7 +228,7 @@ func ValidateContract(contract Contract) error {
 		if err := validateManagedSNATRule(rule); err != nil { return err }
 		if _, exists := snatIDs[rule.ID]; exists { return fmt.Errorf("duplicate managed SNAT rule ID %q", rule.ID) }
 		snatIDs[rule.ID] = struct{}{}
-		key := strings.Join([]string{canonicalOptionalPrefix(rule.Source), canonicalOptionalPrefix(rule.Destination), rule.OutputInterface, normalizeIPString(rule.ToAddress)}, "|")
+		key := strings.Join([]string{canonicalOptionalPrefix(rule.Source), canonicalOptionalPrefix(rule.Destination), rule.OutputInterface}, "|")
 		if existing, exists := snatKeys[key]; exists { return fmt.Errorf("managed SNAT rules %q and %q have identical selectors", existing, rule.ID) }
 		snatKeys[key] = rule.ID
 	}
