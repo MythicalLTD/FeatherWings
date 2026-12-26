@@ -421,7 +421,7 @@ func validateEffectiveReservationOverlaps(reservations []Reservation, localNodeI
 	addressesFor:=func(r Reservation)[]string{out:=[]string{normalizeAddress(r.Address)};for _,a:=range r.ResolvedAddresses{out=append(out,normalizeAddress(a))};return out}
 	nodeID:="";if len(localNodeID)>0{nodeID=strings.TrimSpace(localNodeID[0])}
 	check:=func(current,existing Reservation)error{
-		if current.Owner=="featherproxy"&&existing.Owner=="featherproxy"&&current.NodeID!=""&&existing.NodeID!=""&&current.NodeID!=existing.NodeID{return nil}
+		if nodeID!=""&&current.Owner=="featherproxy"&&existing.Owner=="featherproxy"&&current.NodeID!=""&&existing.NodeID!=""&&current.NodeID!=existing.NodeID{return nil}
 		if nodeID==""&&((current.Owner=="featherproxy"&&existing.Owner!="featherproxy")||(existing.Owner=="featherproxy"&&current.Owner!="featherproxy")){return nil}
 		if reservationsOverlap(existing,current)&&!sameBuiltInListenerFamily(existing,current){return fmt.Errorf("protected ports %q and %q overlap",existing.Name,current.Name)};return nil
 	}
