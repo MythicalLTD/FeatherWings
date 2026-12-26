@@ -165,7 +165,10 @@ func linkChanges(oldList,newList []ManagedLink)[]Change{
 	for _,id:=range ordered{a,had:=oldMap[id];b,has:=newMap[id];switch{
 	case !had&&has:out=append(out,Change{Resource:"link:"+id,Action:"create",After:linkSummary(b),Risk:"medium"})
 	case had&&!has:out=append(out,Change{Resource:"link:"+id,Action:"remove",Before:linkSummary(a),Risk:"high"})
-	case had&&has&&!sameManagedLinkConfig(a,b):out=append(out,Change{Resource:"link:"+id,Action:"recreate",Before:linkSummary(a),After:linkSummary(b),Risk:"high"})
+	case had&&has&&!sameManagedLinkConfig(a,b):
+		action:="update";risk:="medium"
+		if !sameManagedLinkIdentity(a,b){action="recreate";risk="high"}
+		out=append(out,Change{Resource:"link:"+id,Action:action,Before:linkSummary(a),After:linkSummary(b),Risk:risk})
 	}}
 	return out
 }
@@ -183,7 +186,8 @@ func addressChanges(oldList,newList []ManagedAddress)[]Change{
 }
 func linkSummary(v ManagedLink)string{b,_:=json.Marshal(v);return string(b)}
 func addressSummary(v ManagedAddress)string{b,_:=json.Marshal(v);return string(b)}
-func sameManagedLinkConfig(a,b ManagedLink)bool{return a.ID==b.ID&&a.Name==b.Name&&a.Kind==b.Kind&&a.Parent==b.Parent&&a.VLANID==b.VLANID&&(b.MTU==0||a.MTU==b.MTU)&&a.Up==b.Up}
+func sameManagedLinkIdentity(a,b ManagedLink)bool{return a.ID==b.ID&&a.Name==b.Name&&a.Kind==b.Kind&&a.Parent==b.Parent&&a.VLANID==b.VLANID}
+func sameManagedLinkConfig(a,b ManagedLink)bool{return sameManagedLinkIdentity(a,b)&&(b.MTU==0||a.MTU==b.MTU)&&a.Up==b.Up}
 func sameManagedAddress(a,b ManagedAddress)bool{return a.ID==b.ID&&a.LinkID==b.LinkID&&canonicalInterfacePrefix(a.Prefix)==canonicalInterfacePrefix(b.Prefix)}
 
 func (d *IPLinkDriver) inspectState(ctx context.Context,path string)(ipLinkDriverState,error){
@@ -228,7 +232,7 @@ func (d *IPLinkDriver) verifyNoBridgePorts(ctx context.Context,path string,previ
 	for _,old:=range previous{
 		if old.Kind!="bridge"{continue}
 		nextLink,ok:=next[old.ID]
-		if ok&&sameManagedLinkConfig(old,nextLink){continue}
+		if ok&&sameManagedLinkIdentity(old,nextLink){continue}
 		raw,err:=d.runner.Run(ctx,path,"-j","link","show","master",old.Name)
 		if err!=nil{return fmt.Errorf("inspect members of bridge %q: %w",old.Name,err)}
 		var members []ipLinkRecord;if err:=json.Unmarshal(raw,&members);err!=nil{return fmt.Errorf("decode members of bridge %q: %w",old.Name,err)}
@@ -243,7 +247,7 @@ func (d *IPLinkDriver) applyDelta(ctx context.Context,path string,from,to ipLink
 	recreatedLinks:=make(map[string]bool)
 	for _,old:=range from.Links{
 		next,ok:=newLinks[old.ID]
-		if !ok||!sameManagedLinkConfig(old,next){recreatedLinks[old.ID]=true}
+		if !ok||!sameManagedLinkIdentity(old,next){recreatedLinks[old.ID]=true}
 	}
 	for _,old:=range from.Addresses{
 		next,ok:=newAddresses[old.ID]
@@ -254,12 +258,12 @@ func (d *IPLinkDriver) applyDelta(ctx context.Context,path string,from,to ipLink
 	}
 	for _,old:=range from.Links{
 		next,ok:=newLinks[old.ID]
-		if ok&&sameManagedLinkConfig(old,next){continue}
+		if ok&&sameManagedLinkIdentity(old,next){continue}
 		if _,err:=d.runner.Run(ctx,path,"link","delete","dev",old.Name);err!=nil&&!isMissingKernelObject(err){return fmt.Errorf("delete managed interface %q: %w",old.Name,err)}
 	}
 	for _,next:=range to.Links{
 		old,ok:=oldLinks[next.ID]
-		if ok&&sameManagedLinkConfig(old,next){continue}
+		if ok&&sameManagedLinkIdentity(old,next){continue}
 		args:=[]string{"link","add","name",next.Name,"type",next.Kind}
 		switch next.Kind{
 		case "bridge","dummy":
