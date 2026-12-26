@@ -312,9 +312,8 @@ func TestFeatherProxyTopologyAllowsSameListenerOnDifferentNodes(t *testing.T) {
 		t.Fatalf("node-b should reserve only its own listener: %+v", remote)
 	}
 	all, err := EffectiveReservations(Contract{FeatherProxyTopology: raw})
-	if err == nil || len(all) != 0 {
-		t.Fatal("without a local node identity, overlapping listeners across nodes must be rejected")
-	}
+	if err != nil { t.Fatalf("distinct nodes may reuse the same listener: %v", err) }
+	if len(all) != 2 { t.Fatalf("expected both node-scoped listeners without a local identity, got %+v", all) }
 	_ = topology
 }
 
