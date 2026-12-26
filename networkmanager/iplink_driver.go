@@ -101,16 +101,16 @@ func (d *IPLinkDriver) Apply(ctx context.Context,plan DriverPlan)(RollbackToken,
 	path,err:=d.runner.LookPath("ip");if err!=nil{return nil,fmt.Errorf("locate iproute2: %w",err)}
 	live,err:=d.inspectState(ctx,path);if err!=nil{return nil,err}
 	if !sameIPLinkState(live,payload.Previous){return nil,fmt.Errorf("managed link state changed after preflight")}
+	if err:=d.verifyLinkNamesForTransition(ctx,path,payload.Previous.Links,payload.Desired.Links);err!=nil{return nil,err}
 	token,err:=json.Marshal(ipLinkRollbackToken{Previous:payload.Previous,Desired:payload.Desired})
 	if err!=nil{return nil,fmt.Errorf("encode interface rollback token: %w",err)}
 	if err:=d.verifyNoBridgePorts(ctx,path,payload.Previous.Links,payload.Desired.Links);err!=nil{return nil,err}
 	if err:=d.applyDelta(ctx,path,payload.Previous,payload.Desired);err!=nil{
 		live,inspectErr:=d.inspectState(ctx,path)
-		if inspectErr==nil{
-			live,inspectErr=correlateLiveAddressIDs(live,payload.Previous,payload.Desired)
-			if inspectErr==nil{inspectErr=validateRecoverableLinkState(live,payload.Previous,payload.Desired)}
-			if inspectErr==nil{inspectErr=d.applyDelta(ctx,path,live,payload.Previous)}
-		}
+		if inspectErr==nil{inspectErr=d.verifyLinkOwnershipState(ctx,path,payload.Previous.Links,payload.Desired.Links)}
+		if inspectErr==nil{live,inspectErr=correlateLiveAddressIDs(live,payload.Previous,payload.Desired)}
+		if inspectErr==nil{inspectErr=validateRecoverableLinkState(live,payload.Previous,payload.Desired)}
+		if inspectErr==nil{inspectErr=d.applyDelta(ctx,path,live,payload.Previous)}
 		if inspectErr==nil{return nil,err}
 		return RollbackToken(token),fmt.Errorf("%w (automatic recovery failed: %v)",err,inspectErr)
 	}
@@ -139,6 +139,7 @@ func (d *IPLinkDriver) Rollback(ctx context.Context,_ DriverPlan,token RollbackT
 	if runtime.GOOS!="linux"{return fmt.Errorf("managed Linux virtual links are supported only on Linux")}
 	path,err:=d.runner.LookPath("ip");if err!=nil{return fmt.Errorf("locate iproute2 for interface rollback: %w",err)}
 	live,err:=d.inspectState(ctx,path);if err!=nil{return err}
+	if err:=d.verifyLinkOwnershipState(ctx,path,rollback.Previous.Links,rollback.Desired.Links);err!=nil{return err}
 	live,err=correlateLiveAddressIDs(live,rollback.Previous,rollback.Desired);if err!=nil{return err}
 	if err:=validateRecoverableLinkState(live,rollback.Previous,rollback.Desired);err!=nil{return fmt.Errorf("refusing interface rollback because managed state drifted: %w",err)}
 	if err:=d.verifyNoBridgePorts(ctx,path,live.Links,rollback.Previous.Links);err!=nil{return err}
@@ -225,6 +226,50 @@ func (d *IPLinkDriver) inspectLinkByName(ctx context.Context,path,name string)(m
 	var records []managedIPLinkRecord;if err:=json.Unmarshal(raw,&records);err!=nil{return managedIPLinkRecord{},false,fmt.Errorf("decode interface %q: %w",name,err)}
 	if len(records)==0{return managedIPLinkRecord{},false,nil}
 	return records[0],true,nil
+}
+
+func (d *IPLinkDriver) verifyLinkNamesForTransition(ctx context.Context,path string,previous,desired []ManagedLink)error{
+	oldByID:=managedLinkMap(previous)
+	for _,next:=range desired{
+		old,exists:=oldByID[next.ID]
+		if exists{
+			oldRecord,oldFound,err:=d.inspectLinkByName(ctx,path,old.Name)
+			if err!=nil{return err}
+			if !oldFound||oldRecord.Alias!=managedLinkAliasPrefix+old.ID{
+				return fmt.Errorf("previous managed interface %q is no longer owned by Network Manager",old.Name)
+			}
+			if old.Name==next.Name{continue}
+		}
+		if _,found,err:=d.inspectLinkByName(ctx,path,next.Name);err!=nil{return err}else if found{
+			return fmt.Errorf("interface name %q became occupied after preflight; refusing to overwrite an unmanaged link",next.Name)
+		}
+	}
+	return nil
+}
+
+func (d *IPLinkDriver) verifyLinkOwnershipState(ctx context.Context,path string,previous,desired []ManagedLink)error{
+	allowed:=make(map[string]map[string]struct{})
+	kinds:=make(map[string]map[string]struct{})
+	add:=func(items []ManagedLink){
+		for _,item:=range items{
+			if allowed[item.Name]==nil{allowed[item.Name]=make(map[string]struct{});kinds[item.Name]=make(map[string]struct{})}
+			allowed[item.Name][managedLinkAliasPrefix+item.ID]=struct{}{}
+			kinds[item.Name][item.Kind]=struct{}{}
+		}
+	}
+	add(previous);add(desired)
+	for name,aliases:=range allowed{
+		record,found,err:=d.inspectLinkByName(ctx,path,name)
+		if err!=nil{return err}
+		if !found{continue}
+		if _,ok:=aliases[record.Alias];!ok{
+			return fmt.Errorf("interface %q exists without an expected Network Manager ownership alias; manual recovery is required",name)
+		}
+		if _,ok:=kinds[name][record.Info.Kind];!ok{
+			return fmt.Errorf("interface %q has an unexpected link type during transaction recovery",name)
+		}
+	}
+	return nil
 }
 
 func (d *IPLinkDriver) verifyNoBridgePorts(ctx context.Context,path string,previous,desired []ManagedLink)error{
@@ -359,6 +404,6 @@ func validateManagedAddress(v ManagedAddress)error{
 	if !validManagedID(v.ID)||!validManagedID(v.LinkID){return fmt.Errorf("managed address or link ID is invalid")}
 	prefix,err:=netip.ParsePrefix(v.Prefix)
 	if err!=nil{return fmt.Errorf("managed address %q must be an IP address with a prefix length",v.ID)}
-	if prefix.Addr().IsUnspecified()||prefix.Addr().IsMulticast(){return fmt.Errorf("managed address %q must be a unicast interface address",v.ID)}
+	if prefix.Addr().IsUnspecified()||prefix.Addr().IsMulticast()||prefix.Addr().IsLinkLocalUnicast(){return fmt.Errorf("managed address %q must be a non-link-local unicast interface address",v.ID)}
 	return nil
 }

@@ -16,3 +16,10 @@ func TestIPLinkDriverApplyHealthAndRollback(t *testing.T) {
 	if err:=driver.Rollback(context.Background(),plan,token);err!=nil{t.Fatal(err)}
 	if _,ok:=runner.links["fwtest0"];ok{t.Fatal("managed bridge remained after rollback")}
 }
+
+func TestManagedAddressRejectsLinkLocalPrefixes(t *testing.T) {
+	address:=ManagedAddress{ID:"link-local",LinkID:"mesh",Prefix:"fe80::1/64"}
+	if err:=validateManagedAddress(address);err==nil||!strings.Contains(err.Error(),"non-link-local"){
+		t.Fatalf("expected link-local address rejection, got %v",err)
+	}
+}
