@@ -157,7 +157,7 @@ func (d *NFTablesDriver) RecoveryCheckPlan(ctx context.Context, previous Contrac
 	path, err := d.runner.LookPath("nft")
 	if err != nil { return fmt.Errorf("locate nftables for recovery: %w", err) }
 	if err := d.verifyTable(ctx, path, previous); err == nil { return nil }
-	if snapshot, structureErr := d.verifyTableStructure(ctx, path, previous); structureErr == nil && snapshot.StoredSemanticFingerprint == "pending" {
+	if snapshot, structureErr := d.verifyTableStructure(ctx, path, previous); structureErr == nil && snapshot.StoredSemanticFingerprint == "pending:"+mustNFTContractFingerprint(previous) {
 		if err := d.sealSemanticFingerprint(ctx, path); err != nil { return fmt.Errorf("seal interrupted nftables rollback baseline: %w", err) }
 		return d.verifyTable(ctx, path, previous)
 	}
@@ -479,7 +479,7 @@ func (d *NFTablesDriver) verifyTable(ctx context.Context, path string, expected 
 		if strings.HasPrefix(snapshot.Comment,networkManagerNFTLegacyMarker){return nil}
 		return fmt.Errorf("nftables semantic seal is missing from a v2 Network Manager table")
 	}
-	if snapshot.StoredSemanticFingerprint=="pending"||snapshot.StoredSemanticFingerprint!=semanticFingerprint {
+	if strings.HasPrefix(snapshot.StoredSemanticFingerprint,"pending:")||snapshot.StoredSemanticFingerprint!=semanticFingerprint {
 		return fmt.Errorf("nftables rule expressions, chain membership, or evaluation order drifted from the sealed table snapshot")
 	}
 	return nil
