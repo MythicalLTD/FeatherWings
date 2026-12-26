@@ -46,3 +46,21 @@ func TestDockerAutoAssignedIPAMIsAccepted(t *testing.T) {
 	actual:=[]ManagedDockerIPAMConfig{{Subnet:"172.28.0.0/16",Gateway:"172.28.0.1"}}
 	if !sameDockerIPAMConfig(actual,nil){t.Fatal("expected Docker auto-assigned subnet to be accepted when no subnet is declared")}
 }
+
+func TestDockerNetworkCreateOptionsUsesPinnedIPv6AndIPAM(t *testing.T) {
+	spec:=ManagedDockerNetwork{
+		ID:"test-net",Name:"featherpanel-test-net",Driver:"bridge",EnableIPv6:true,
+		Internal:true,Attachable:true,
+		IPAMDriver:"default",
+		IPAM:[]ManagedDockerIPAMConfig{{Subnet:"10.80.0.0/16",Gateway:"10.80.0.1"}},
+		Options:map[string]string{"com.docker.network.bridge.name":"fwbr-test"},
+	}
+	options:=dockerNetworkCreateOptions(spec)
+	if options.EnableIPv6==nil||!*options.EnableIPv6{t.Fatal("Docker CreateOptions must receive an explicit IPv6 boolean pointer")}
+	if options.IPAM==nil||len(options.IPAM.Config)!=1||options.IPAM.Config[0].Subnet!="10.80.0.0/16"{
+		t.Fatalf("Docker IPAM options were not mapped: %#v",options.IPAM)
+	}
+	if options.Labels[dockerNetworkManagerLabel]!="true"||options.Labels[dockerNetworkIDLabel]!=spec.ID{
+		t.Fatalf("Docker ownership labels were not set: %#v",options.Labels)
+	}
+}
