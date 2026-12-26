@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -90,8 +91,16 @@ func (d *NFTablesDriver) Apply(ctx context.Context, plan DriverPlan) (RollbackTo
 	if err != nil { return nil, err }
 	input, ok := d.runner.(InputCommandRunner)
 	if !ok { return nil, fmt.Errorf("command runner does not support nftables stdin") }
-	if _, err := input.RunWithInput(ctx, path, script, "-f", "-"); err != nil {
-		return RollbackToken(token), fmt.Errorf("apply atomic nftables batch: %w", err)
+	if _, applyErr := input.RunWithInput(ctx, path, script, "-f", "-"); applyErr != nil {
+		verifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if desiredErr := d.verifyTable(verifyCtx, path, payload.Desired); desiredErr == nil {
+			return RollbackToken(token), fmt.Errorf("nftables batch reported an error after the desired state became live: %w", applyErr)
+		}
+		if previousErr := d.verifyTable(verifyCtx, path, payload.Previous); previousErr == nil {
+			return nil, fmt.Errorf("apply atomic nftables batch: %w", applyErr)
+		}
+		return RollbackToken(token), fmt.Errorf("nftables batch failed and live state could not be matched to either transaction side: %w", applyErr)
 	}
 	return RollbackToken(token), nil
 }
