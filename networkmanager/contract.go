@@ -223,6 +223,11 @@ func ValidateTransition(previous, desired Contract, allowedRemovals []string) er
 		next,ok:=desiredLinks[link.ID]
 		if !ok||!sameManagedLinkConfig(link,next){
 			if _,approved:=allowed["link:"+link.ID];!approved{return fmt.Errorf("managed link %q cannot be removed or changed without explicit approval (approve link:%s)",link.ID,link.ID)}
+			for _,route:=range previous.ManagedRoutes{
+				if route.Device==link.Name{
+					return fmt.Errorf("managed link %q is still referenced by route %q; remove or move that route in a separate transaction before changing the link",link.ID,route.ID)
+				}
+			}
 		}
 	}
 	desiredAddresses:=make(map[string]ManagedAddress,len(desired.ManagedAddresses))
