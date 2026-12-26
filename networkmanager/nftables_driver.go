@@ -157,6 +157,10 @@ func (d *NFTablesDriver) RecoveryCheckPlan(ctx context.Context, previous Contrac
 	path, err := d.runner.LookPath("nft")
 	if err != nil { return fmt.Errorf("locate nftables for recovery: %w", err) }
 	if err := d.verifyTable(ctx, path, previous); err == nil { return nil }
+	if snapshot, structureErr := d.verifyTableStructure(ctx, path, previous); structureErr == nil && snapshot.StoredSemanticFingerprint == "pending" {
+		if err := d.sealSemanticFingerprint(ctx, path); err != nil { return fmt.Errorf("seal interrupted nftables rollback baseline: %w", err) }
+		return d.verifyTable(ctx, path, previous)
+	}
 	if err := d.verifyTable(ctx, path, payload.Desired); err != nil {
 		snapshot, structureErr := d.verifyTableStructure(ctx, path, payload.Desired)
 		if structureErr != nil || snapshot.StoredSemanticFingerprint != "pending" {
