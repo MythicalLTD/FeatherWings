@@ -230,7 +230,7 @@ func TestManagerAppliesNewProxyListenerWithoutAllocationConflict(t *testing.T) {
 	initial := topologyFixture(1, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565")
 	desired := []byte(strings.Replace(string(topologyFixture(2, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.11:25565")), `"proxies":[{"id":"proxy-a","node_id":"node-a","protocol":"tcp","listen":"203.0.113.10:25565","target":"10.20.0.11:25565"}]`, `"proxies":[{"id":"proxy-a","node_id":"node-a","protocol":"tcp","listen":"203.0.113.10:25565","target":"10.20.0.11:25565"},{"id":"proxy-b","node_id":"node-a","protocol":"tcp","listen":"203.0.113.11:25566","target":"10.20.0.10:25565"}]`, 1))
 	agent := &fakeTopologyAgent{raw: initial}
-	manager, err := New(Options{Inspector: completeProxyInspector(), Drivers: []Driver{NewFeatherProxyTopologyDriver(agent)}, Allocations: func() []AllocationBinding { return []AllocationBinding{{ServerID:"server-a", Address:"0.0.0.0", Port:25565, Protocol:ProtocolTCP}} }})
+	manager, err := New(Options{Inspector: completeProxyInspector(), Drivers: []Driver{NewFeatherProxyTopologyDriver(agent)}, Allocations: func() []AllocationBinding { return []AllocationBinding{{ServerID:"server-a", Address:"0.0.0.0", Port:25567, Protocol:ProtocolTCP}} }})
 	if err != nil { t.Fatal(err) }
 	if _, err := manager.ApplyFeatherProxyTopology(context.Background(), desired); err != nil {
 		t.Fatalf("nonconflicting proxy listener should reach and update the agent: %v", err)

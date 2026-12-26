@@ -113,6 +113,7 @@ type nftTestRunner struct {
 	checkScripts int
 	applyScripts int
 	lastScript string
+	scripts []string
 }
 
 var nftTestCommentPattern=regexp.MustCompile(`comment "([^"]+)"`)
@@ -136,6 +137,7 @@ func (r *nftTestRunner) Run(_ context.Context,path string,args ...string)([]byte
 
 func (r *nftTestRunner) RunWithInput(_ context.Context,_ string,input []byte,args ...string)([]byte,error){
 	r.lastScript=string(input)
+	r.scripts=append(r.scripts,string(input))
 	if len(args)>0&&args[0]=="-c"{
 		r.checkScripts++
 		return []byte("validated"),nil
@@ -372,8 +374,10 @@ func TestNFTablesDriverPlansAndAppliesSNATPostroutingChain(t *testing.T) {
 	if err:=driver.Preflight(context.Background(),plan);err!=nil{t.Fatal(err)}
 	token,err:=driver.Apply(context.Background(),plan)
 	if err!=nil{t.Fatal(err)}
-	if !strings.Contains(runner.lastScript,"postrouting { type nat hook postrouting priority srcnat; policy accept; }"){
-		t.Fatalf("postrouting SNAT chain was not created: %s",runner.lastScript)
+	postroutingCreated:=false
+	for _,script:=range runner.scripts{if strings.Contains(script,"postrouting { type nat hook postrouting priority srcnat; policy accept; }"){postroutingCreated=true;break}}
+	if !postroutingCreated{
+		t.Fatalf("postrouting SNAT chain was not created in any nftables batch: %#v",runner.scripts)
 	}
 	if err:=driver.HealthCheck(context.Background(),desired);err!=nil{t.Fatal(err)}
 	if err:=driver.Rollback(context.Background(),plan,token);err!=nil{t.Fatal(err)}

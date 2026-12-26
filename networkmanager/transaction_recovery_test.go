@@ -46,7 +46,7 @@ func TestVerifyInterruptedTransactionRequiresEveryDriverToMatchPrevious(t *testi
 	if err!=nil{t.Fatal(err)}
 	record:=TransactionRecord{
 		ID:"interrupted-1",Phase:"applying",StartedAt:time.Now().UTC(),
-		Previous:Contract{},Desired:Contract{Reservations:[]Reservation{{Name:"attempted-listener",Address:"127.0.0.1",Port:9000,Protocol:ProtocolTCP}}},
+		Previous:Contract{},Desired:Contract{Endpoints:[]Endpoint{{ID:"attempted-endpoint",Public:EndpointIdentity{Address:"203.0.113.10",Port:9000,Protocol:ProtocolTCP},TargetAddress:"10.80.0.10",TargetPort:9000}}},
 		DriverPlans:[]DriverPlan{{Driver:driver.Name()}},
 		Result:TransactionResult{TransactionID:"interrupted-1"},
 	}
