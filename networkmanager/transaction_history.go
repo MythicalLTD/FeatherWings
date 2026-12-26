@@ -313,7 +313,7 @@ func (m *Manager) RollbackTransaction(ctx context.Context,id string)(Transaction
  }
  for _,rule:=range current.ManagedFirewallRules{
   retained:=false
-  for _,oldRule:=range record.Previous.ManagedFirewallRules{if oldRule.ID==rule.ID&&sameManagedFirewallRule(*oldRule,rule){retained=true;break}}
+  for _,oldRule:=range record.Previous.ManagedFirewallRules{if oldRule.ID==rule.ID&&sameManagedFirewallRule(oldRule,rule){retained=true;break}}
   if !retained{allowed=append(allowed,"firewall:"+rule.ID)}
  }
  for _,rule:=range current.ManagedNATRules{
