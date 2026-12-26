@@ -1468,6 +1468,11 @@
         },
         "/api/permissions/invalidate": {
             "post": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "consumes": [
                     "application/json"
                 ],
@@ -1497,12 +1502,7 @@
                             "additionalProperties": true
                         }
                     }
-                },
-                "security": [
-                    {
-                        "NodeToken": []
-                    }
-                ]
+                }
             }
         },
         "/api/servers": {
@@ -1594,6 +1594,11 @@
         },
         "/api/servers/utilization/ws": {
             "get": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "tags": [
                     "Servers"
                 ],
@@ -1613,12 +1618,7 @@
                             "type": "string"
                         }
                     }
-                },
-                "security": [
-                    {
-                        "NodeToken": []
-                    }
-                ]
+                }
             }
         },
         "/api/servers/{server}": {
@@ -1836,6 +1836,11 @@
         },
         "/api/servers/{server}/backup/{backup}/abort": {
             "post": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "tags": [
                     "Backups"
                 ],
@@ -1870,12 +1875,7 @@
                             "$ref": "#/definitions/router.ErrorResponse"
                         }
                     }
-                },
-                "security": [
-                    {
-                        "NodeToken": []
-                    }
-                ]
+                }
             }
         },
         "/api/servers/{server}/backup/{backup}/restore": {
@@ -2808,6 +2808,11 @@
         },
         "/api/servers/{server}/files/create-symlink": {
             "post": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "consumes": [
                     "application/json"
                 ],
@@ -2841,12 +2846,7 @@
                             "additionalProperties": true
                         }
                     }
-                },
-                "security": [
-                    {
-                        "NodeToken": []
-                    }
-                ]
+                }
             }
         },
         "/api/servers/{server}/files/decompress": {
@@ -2959,6 +2959,11 @@
         },
         "/api/servers/{server}/files/largest-directories": {
             "get": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "produces": [
                     "application/json"
                 ],
@@ -2991,16 +2996,16 @@
                             }
                         }
                     }
-                },
-                "security": [
-                    {
-                        "NodeToken": []
-                    }
-                ]
+                }
             }
         },
         "/api/servers/{server}/files/lines": {
             "get": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "produces": [
                     "application/json"
                 ],
@@ -3051,12 +3056,7 @@
                             "$ref": "#/definitions/filesystem.LinesResult"
                         }
                     }
-                },
-                "security": [
-                    {
-                        "NodeToken": []
-                    }
-                ]
+                }
             }
         },
         "/api/servers/{server}/files/list-directory": {
@@ -3162,6 +3162,11 @@
         },
         "/api/servers/{server}/files/patch": {
             "post": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "consumes": [
                     "application/json"
                 ],
@@ -3198,12 +3203,7 @@
                             "additionalProperties": true
                         }
                     }
-                },
-                "security": [
-                    {
-                        "NodeToken": []
-                    }
-                ]
+                }
             }
         },
         "/api/servers/{server}/files/pull": {
@@ -3601,6 +3601,11 @@
         },
         "/api/servers/{server}/files/sqlite-query": {
             "post": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "consumes": [
                     "application/json"
                 ],
@@ -3637,16 +3642,16 @@
                             "additionalProperties": true
                         }
                     }
-                },
-                "security": [
-                    {
-                        "NodeToken": []
-                    }
-                ]
+                }
             }
         },
         "/api/servers/{server}/files/stat": {
             "post": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "consumes": [
                     "application/json"
                 ],
@@ -3683,12 +3688,7 @@
                             "additionalProperties": true
                         }
                     }
-                },
-                "security": [
-                    {
-                        "NodeToken": []
-                    }
-                ]
+                }
             }
         },
         "/api/servers/{server}/files/write": {
@@ -4273,6 +4273,11 @@
         },
         "/api/servers/{server}/install/abort": {
             "post": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "tags": [
                     "Servers"
                 ],
@@ -4300,12 +4305,7 @@
                             "$ref": "#/definitions/router.ErrorResponse"
                         }
                     }
-                },
-                "security": [
-                    {
-                        "NodeToken": []
-                    }
-                ]
+                }
             }
         },
         "/api/servers/{server}/logs": {
@@ -5141,6 +5141,11 @@
         },
         "/api/servers/{server}/ws/permissions": {
             "post": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "consumes": [
                     "application/json"
                 ],
@@ -5177,12 +5182,7 @@
                             "additionalProperties": true
                         }
                     }
-                },
-                "security": [
-                    {
-                        "NodeToken": []
-                    }
-                ]
+                }
             }
         },
         "/api/system": {
@@ -5383,6 +5383,11 @@
         },
         "/api/system/logs": {
             "get": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "produces": [
                     "application/json"
                 ],
@@ -5398,16 +5403,16 @@
                             "additionalProperties": true
                         }
                     }
-                },
-                "security": [
-                    {
-                        "NodeToken": []
-                    }
-                ]
+                }
             }
         },
         "/api/system/logs/{file}/ws": {
             "get": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "tags": [
                     "System"
                 ],
@@ -5440,12 +5445,7 @@
                             "$ref": "#/definitions/router.ErrorResponse"
                         }
                     }
-                },
-                "security": [
-                    {
-                        "NodeToken": []
-                    }
-                ]
+                }
             }
         },
         "/api/system/node-backup": {
@@ -5744,6 +5744,11 @@
         },
         "/api/system/stats/ws": {
             "get": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
                 "tags": [
                     "System"
                 ],
@@ -5763,12 +5768,7 @@
                             "type": "string"
                         }
                     }
-                },
-                "security": [
-                    {
-                        "NodeToken": []
-                    }
-                ]
+                }
             }
         },
         "/api/system/terminal/exec": {
@@ -6540,20 +6540,20 @@
         "backup.AdapterType": {
             "type": "string",
             "enum": [
+                "restic",
+                "kopia",
                 "wings",
                 "s3",
                 "pbs",
-                "resumable",
-                "kopia",
-                "restic"
+                "resumable"
             ],
             "x-enum-varnames": [
+                "ResticAdapter",
+                "KopiaAdapter",
                 "LocalBackupAdapter",
                 "S3BackupAdapter",
                 "PBSBackupAdapter",
-                "ResumableBackupAdapter",
-                "KopiaAdapter",
-                "ResticAdapter"
+                "ResumableBackupAdapter"
             ]
         },
         "bandwidth.Config": {
@@ -6775,7 +6775,7 @@
             "type": "object",
             "properties": {
                 "compressionLevel": {
-                    "description": "CompressionLevel determines how much backups created by wings should be compressed.\n\n\"none\" -> no compression will be applied\n\"best_speed\" -> uses gzip level 1 for fast speed\n\"best_compression\" -> uses gzip level 9 for minimal disk space useage\n\nDefaults to \"best_speed\" (level 1)",
+                    "description": "CompressionLevel determines how much backups created by wings should be compressed.\n\n\"none\" -\u003e no compression will be applied\n\"best_speed\" -\u003e uses gzip level 1 for fast speed\n\"best_compression\" -\u003e uses gzip level 9 for minimal disk space useage\n\nDefaults to \"best_speed\" (level 1)",
                     "type": "string",
                     "default": "best_speed"
                 },
@@ -10494,7 +10494,7 @@
                     "type": "integer"
                 },
                 "network": {
-                    "description": "Current network transmit in & out for a container.",
+                    "description": "Current network transmit in \u0026 out for a container.",
                     "allOf": [
                         {
                             "$ref": "#/definitions/environment.NetworkStats"
@@ -10792,7 +10792,7 @@
     },
     "securityDefinitions": {
         "NodeToken": {
-            "description": "Supply the node's bearer token from `config.yml` using the `Authorization: Bearer <token>` header.",
+            "description": "Supply the node's bearer token from `config.yml` using the `Authorization: Bearer \u003ctoken\u003e` header.",
             "type": "apiKey",
             "name": "Authorization",
             "in": "header"

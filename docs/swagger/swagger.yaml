@@ -115,20 +115,20 @@ definitions:
     type: object
   backup.AdapterType:
     enum:
+    - restic
+    - kopia
     - wings
     - s3
     - pbs
     - resumable
-    - kopia
-    - restic
     type: string
     x-enum-varnames:
+    - ResticAdapter
+    - KopiaAdapter
     - LocalBackupAdapter
     - S3BackupAdapter
     - PBSBackupAdapter
     - ResumableBackupAdapter
-    - KopiaAdapter
-    - ResticAdapter
   bandwidth.Config:
     properties:
       bonus_bytes:
@@ -4205,8 +4205,6 @@ paths:
       - Network
   /api/permissions/invalidate:
     post:
-      security:
-      - NodeToken: []
       consumes:
       - application/json
       parameters:
@@ -4224,6 +4222,8 @@ paths:
           schema:
             additionalProperties: true
             type: object
+      security:
+      - NodeToken: []
       summary: Invalidate user permissions
       tags:
       - System
@@ -4416,8 +4416,6 @@ paths:
       - Backups
   /api/servers/{server}/backup/{backup}/abort:
     post:
-      security:
-      - NodeToken: []
       parameters:
       - description: Server identifier
         in: path
@@ -4439,6 +4437,8 @@ paths:
           description: Conflict
           schema:
             $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
       summary: Abort server backup
       tags:
       - Backups
@@ -5033,8 +5033,6 @@ paths:
       - Server Files
   /api/servers/{server}/files/create-symlink:
     post:
-      security:
-      - NodeToken: []
       consumes:
       - application/json
       parameters:
@@ -5055,6 +5053,8 @@ paths:
           schema:
             additionalProperties: true
             type: object
+      security:
+      - NodeToken: []
       summary: Create symlink
       tags:
       - Server Files
@@ -5128,8 +5128,6 @@ paths:
       - Server Files
   /api/servers/{server}/files/largest-directories:
     get:
-      security:
-      - NodeToken: []
       parameters:
       - description: Server identifier
         in: path
@@ -5149,13 +5147,13 @@ paths:
             items:
               $ref: '#/definitions/filesystem.Stat'
             type: array
+      security:
+      - NodeToken: []
       summary: Largest directories
       tags:
       - Server Files
   /api/servers/{server}/files/lines:
     get:
-      security:
-      - NodeToken: []
       parameters:
       - description: Server identifier
         in: path
@@ -5188,6 +5186,8 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/filesystem.LinesResult'
+      security:
+      - NodeToken: []
       summary: Read file lines
       tags:
       - Server Files
@@ -5258,8 +5258,6 @@ paths:
       - Server Files
   /api/servers/{server}/files/patch:
     post:
-      security:
-      - NodeToken: []
       consumes:
       - application/json
       parameters:
@@ -5282,6 +5280,8 @@ paths:
           schema:
             additionalProperties: true
             type: object
+      security:
+      - NodeToken: []
       summary: Patch files
       tags:
       - Server Files
@@ -5535,8 +5535,6 @@ paths:
       - Server Files
   /api/servers/{server}/files/sqlite-query:
     post:
-      security:
-      - NodeToken: []
       consumes:
       - application/json
       parameters:
@@ -5559,13 +5557,13 @@ paths:
           schema:
             additionalProperties: true
             type: object
+      security:
+      - NodeToken: []
       summary: Query SQLite database
       tags:
       - Server Files
   /api/servers/{server}/files/stat:
     post:
-      security:
-      - NodeToken: []
       consumes:
       - application/json
       parameters:
@@ -5588,6 +5586,8 @@ paths:
           schema:
             additionalProperties: true
             type: object
+      security:
+      - NodeToken: []
       summary: Stat files
       tags:
       - Server Files
@@ -5961,8 +5961,6 @@ paths:
       - Servers
   /api/servers/{server}/install/abort:
     post:
-      security:
-      - NodeToken: []
       parameters:
       - description: Server identifier
         in: path
@@ -5979,6 +5977,8 @@ paths:
           description: Conflict
           schema:
             $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
       summary: Abort server installation
       tags:
       - Servers
@@ -6509,8 +6509,6 @@ paths:
       - Servers
   /api/servers/{server}/ws/permissions:
     post:
-      security:
-      - NodeToken: []
       consumes:
       - application/json
       parameters:
@@ -6533,13 +6531,13 @@ paths:
           schema:
             additionalProperties: true
             type: object
+      security:
+      - NodeToken: []
       summary: Push websocket permissions
       tags:
       - Servers
   /api/servers/utilization/ws:
     get:
-      security:
-      - NodeToken: []
       parameters:
       - description: Seconds between updates (1-60)
         in: query
@@ -6550,6 +6548,8 @@ paths:
           description: Switching Protocols
           schema:
             type: string
+      security:
+      - NodeToken: []
       summary: Stream server utilization
       tags:
       - Servers
@@ -6677,8 +6677,6 @@ paths:
       - System
   /api/system/logs:
     get:
-      security:
-      - NodeToken: []
       produces:
       - application/json
       responses:
@@ -6687,13 +6685,13 @@ paths:
           schema:
             additionalProperties: true
             type: object
+      security:
+      - NodeToken: []
       summary: List system log files
       tags:
       - System
   /api/system/logs/{file}/ws:
     get:
-      security:
-      - NodeToken: []
       parameters:
       - description: Log file name
         in: path
@@ -6713,6 +6711,8 @@ paths:
           description: Not Found
           schema:
             $ref: '#/definitions/router.ErrorResponse'
+      security:
+      - NodeToken: []
       summary: Stream system log file
       tags:
       - System
@@ -6901,8 +6901,6 @@ paths:
       - System
   /api/system/stats/ws:
     get:
-      security:
-      - NodeToken: []
       parameters:
       - description: Seconds between updates (1-60)
         in: query
@@ -6913,6 +6911,8 @@ paths:
           description: Switching Protocols
           schema:
             type: string
+      security:
+      - NodeToken: []
       summary: Stream system utilization
       tags:
       - System
