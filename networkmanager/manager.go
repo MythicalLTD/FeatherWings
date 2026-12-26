@@ -94,6 +94,7 @@ type Manager struct {
 	provisionalNodeID string
 	persistencePending bool
 	proxyBaselineUnavailable bool
+	historyLoadErr error
 }
 
 func New(options Options) (*Manager, error) {
@@ -174,8 +175,9 @@ func New(options Options) (*Manager, error) {
 	if err != nil { return nil, fmt.Errorf("resolve protected network listeners: %w", err) }
 	if err := validateEffectiveReservationOverlaps(effective, reservationNodeID); err != nil { return nil, fmt.Errorf("resolved protected network listeners conflict: %w", err) }
 	if persistMergedReservations && options.Store != nil { if err := options.Store.Save(context.Background(), current); err != nil { return nil, fmt.Errorf("persist protected network listeners: %w", err) } }
-	if options.HistoryStore != nil { if _, err := options.HistoryStore.Load(context.Background()); err != nil { return nil, fmt.Errorf("load network transaction history: %w", err) } }
-	return &Manager{inspector:inspector,protected:effective,allocationFirewall:options.AllocationFirewall,allocations:options.Allocations,allocationInventory:options.AllocationInventory,store:options.Store,historyStore:options.HistoryStore,contract:cloneContract(current),coordinator:coordinator,localNodeID:localNodeID,provisionalNodeID:provisionalNodeID,proxyBaselineUnavailable:proxyBaselineUnavailable},nil
+	var historyLoadErr error
+	if options.HistoryStore != nil { _, historyLoadErr = options.HistoryStore.Load(context.Background()) }
+	return &Manager{inspector:inspector,protected:effective,allocationFirewall:options.AllocationFirewall,allocations:options.Allocations,allocationInventory:options.AllocationInventory,store:options.Store,historyStore:options.HistoryStore,historyLoadErr:historyLoadErr,contract:cloneContract(current),coordinator:coordinator,localNodeID:localNodeID,provisionalNodeID:provisionalNodeID,proxyBaselineUnavailable:proxyBaselineUnavailable},nil
 }
 
 func inspectFresh(inspector Inspector, ctx context.Context) (HostSnapshot, error) {
@@ -196,9 +198,11 @@ func (m *Manager) Status(ctx context.Context)(Status,error){
 	m.mu.RLock()
 	baselineUnavailable := m.proxyBaselineUnavailable
 	persistencePending := m.persistencePending
+	historyLoadErr := m.historyLoadErr
 	m.mu.RUnlock()
 	if baselineUnavailable { status.Warnings = append(status.Warnings, "FeatherProxy listener baseline is unavailable; new allocation admission is deferred until a live topology can be loaded") }
 	if persistencePending { status.Warnings = append(status.Warnings, "network contract persistence is pending; the last confirmed baseline will be retried before the next topology mutation") }
+	if historyLoadErr != nil { status.Warnings = append(status.Warnings, "network transaction history is unavailable; transaction listing and rollback may be unavailable until the history file is repaired") }
 	if len(host.Interfaces)==0{status.Warnings=append(status.Warnings,"no network interfaces were discovered")}
 	status.AllocationConflicts, err = m.CheckAllocationConflictsContext(ctx)
 	if err != nil { status.Warnings = append(status.Warnings, "server allocation inventory is incomplete: "+err.Error()) }
