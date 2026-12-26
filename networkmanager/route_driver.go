@@ -70,7 +70,8 @@ func (d *IPRouteDriver) Apply(ctx context.Context,plan DriverPlan)(RollbackToken
 func (d *IPRouteDriver) HealthCheck(ctx context.Context,desired Contract)error{
 	state:=routeStateFromContract(desired)
 	if runtime.GOOS!="linux"{if len(state.Routes)==0&&len(state.Rules)==0{return nil};return fmt.Errorf("managed routes and policy rules are supported only on Linux")}
-	ipPath,err:=d.runner.LookPath("ip");if err!=nil{return fmt.Errorf("locate iproute2 for health check: %w",err)}
+	ipPath,err:=d.runner.LookPath("ip")
+	if err!=nil{if len(state.Routes)==0&&len(state.Rules)==0{return nil};return fmt.Errorf("locate iproute2 for health check: %w",err)}
 	live,err:=d.inspectManagedState(ctx,ipPath);if err!=nil{return err}
 	if !sameRouteDriverState(live,state){return fmt.Errorf("managed routes or policy rules do not match desired contract")}
 	return nil

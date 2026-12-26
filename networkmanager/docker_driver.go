@@ -267,7 +267,7 @@ func dockerNetworkCreateOptions(spec ManagedDockerNetwork)network.CreateOptions{
 	ipv6:=spec.EnableIPv6
 	ipam:=&network.IPAM{Driver:normalizedIPAMDriver(spec.IPAMDriver),Options:cloneStringMap(spec.IPAMOptions),Config:make([]network.IPAMConfig,0,len(spec.IPAM))}
 	for _,v:=range spec.IPAM{ipam.Config=append(ipam.Config,network.IPAMConfig{Subnet:v.Subnet,IPRange:v.IPRange,Gateway:v.Gateway})}
-	return network.CreateOptions{Driver:spec.Driver,EnableIPv6:&ipv6,Internal:spec.Internal,Attachable:spec.Attachable,IPAM:ipam,Options:cloneStringMap(spec.Options),Labels:dockerOwnedLabels(spec)}
+	return network.CreateOptions{Driver:spec.Driver,EnableIPv6:ipv6,Internal:spec.Internal,Attachable:spec.Attachable,IPAM:ipam,Options:cloneStringMap(spec.Options),Labels:dockerOwnedLabels(spec)}
 }
 func sameDockerNetworkConfig(live network.Inspect,spec ManagedDockerNetwork)bool{
 	labels:=dockerOwnedLabels(spec)

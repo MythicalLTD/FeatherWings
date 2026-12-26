@@ -60,7 +60,7 @@ func validateManagedFailoverGroup(group ManagedFailoverGroup,routes map[string]M
 	primaryPrefix,primaryErr:=netip.ParsePrefix(primary.Destination)
 	backupPrefix,backupErr:=netip.ParsePrefix(backup.Destination)
 	if primaryErr!=nil||backupErr!=nil||primary.Table!=backup.Table||primaryPrefix!=backupPrefix{return fmt.Errorf("failover group %q routes must have the same destination and routing table",group.ID)}
-	if primary.Device==backup.Device&&normalizeIPString(primary.Gateway)==normalizeIPString(backup.Gateway){return fmt.Errorf("failover group %q routes do not describe distinct paths",group.ID)}
+	if primary.Device==backup.Device{return fmt.Errorf("failover group %q requires distinct interfaces so ICMP probes can be bound to each path",group.ID)}
 	target,err:=netip.ParseAddr(group.ProbeTarget)
 	if err!=nil||target.IsUnspecified()||target.IsMulticast(){return fmt.Errorf("failover group %q probe_target must be a unicast IP address",group.ID)}
 	if target.Is4()!=primaryPrefix.Addr().Is4(){return fmt.Errorf("failover group %q probe target family does not match the routes",group.ID)}
