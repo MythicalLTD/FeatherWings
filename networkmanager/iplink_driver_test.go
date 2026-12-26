@@ -86,6 +86,7 @@ func TestManagedAddressRejectsLinkLocalPrefixes(t *testing.T) {
 }
 
 func TestIPLinkDriverDoesNotHideUnownedOrphanAfterCleanupFailure(t *testing.T) {
+	if runtime.GOOS!="linux"{t.Skip("iproute2 driver mutation tests are Linux-only")}
 	runner:=newFakeIPCommandRunner()
 	runner.failAlias=true
 	runner.failLinkDelete=true
