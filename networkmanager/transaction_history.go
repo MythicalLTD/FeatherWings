@@ -232,49 +232,62 @@ func (m *Manager) RollbackTransaction(ctx context.Context,id string)(Transaction
  if !found { return TransactionResult{},fmt.Errorf("network transaction %q not found",id) }
  if !record.Result.Committed { return TransactionResult{},fmt.Errorf("network transaction %q did not commit",id) }
  current:=cloneContract(m.contract)
- currentJSON,_:=json.Marshal(current);desiredJSON,_:=json.Marshal(record.Desired)
- if !bytes.Equal(currentJSON,desiredJSON) { return TransactionResult{},fmt.Errorf("network contract changed since transaction %q; refusing stale rollback",id) }
+ // Reconstruct the only permitted intermediate state from the committed
+ // desired contract. This makes a route-drain stage resumable if the final
+ // rollback fails after the drain has been committed.
+ currentJSON,_:=json.Marshal(current)
+ desiredJSON,_:=json.Marshal(record.Desired)
 
  // Drain routes before deleting a virtual link they reference. The kernel
  // removes dependent routes when a link disappears, which would otherwise
  // make the route driver's reverse-order rollback impossible.
  linksToRemove:=make(map[string]struct{})
- for _,link:=range current.ManagedLinks{
+ for _,link:=range record.Desired.ManagedLinks{
   retained:=false
   for _,oldLink:=range record.Previous.ManagedLinks{
    if oldLink.ID==link.ID&&sameManagedLinkIdentity(oldLink,link){retained=true;break}
   }
   if !retained{linksToRemove[link.Name]=struct{}{}}
  }
- if len(linksToRemove)>0{
-  intermediate:=cloneContract(current)
-  removedRoutes:=make(map[string]struct{})
-  keptRoutes:=make([]ManagedRoute,0,len(intermediate.ManagedRoutes))
-  for _,route:=range intermediate.ManagedRoutes{
-   if _,depends:=linksToRemove[route.Device];depends{
-    removedRoutes[route.ID]=struct{}{}
-   }else{keptRoutes=append(keptRoutes,route)}
+ intermediate:=cloneContract(record.Desired)
+ removedRoutes:=make(map[string]struct{})
+ keptRoutes:=make([]ManagedRoute,0,len(intermediate.ManagedRoutes))
+ for _,route:=range intermediate.ManagedRoutes{
+  if _,depends:=linksToRemove[route.Device];depends{
+   removedRoutes[route.ID]=struct{}{}
+  }else{keptRoutes=append(keptRoutes,route)}
+ }
+ intermediate.ManagedRoutes=keptRoutes
+ keptFailovers:=make([]ManagedFailoverGroup,0,len(intermediate.FailoverGroups))
+ for _,group:=range intermediate.FailoverGroups{
+  _,primaryRemoved:=removedRoutes[group.PrimaryRouteID]
+  _,backupRemoved:=removedRoutes[group.BackupRouteID]
+  if primaryRemoved||backupRemoved{continue}
+  keptFailovers=append(keptFailovers,group)
+ }
+ intermediate.FailoverGroups=keptFailovers
+ intermediateJSON,_:=json.Marshal(intermediate)
+ atDesired:=bytes.Equal(currentJSON,desiredJSON)
+ atDrainedStage:=len(removedRoutes)>0&&bytes.Equal(currentJSON,intermediateJSON)
+ if !atDesired&&!atDrainedStage{
+  return TransactionResult{},fmt.Errorf("network contract changed since transaction %q; refusing stale rollback",id)
+ }
+ if atDesired&&len(removedRoutes)>0{
+  stageApprovals:=make([]string,0,len(removedRoutes)*2)
+  for routeID:=range removedRoutes{stageApprovals=append(stageApprovals,"route:"+routeID)}
+  for _,group:=range record.Desired.FailoverGroups{
+   _,primaryRemoved:=removedRoutes[group.PrimaryRouteID]
+   _,backupRemoved:=removedRoutes[group.BackupRouteID]
+   if primaryRemoved||backupRemoved{stageApprovals=append(stageApprovals,"failover:"+group.ID)}
   }
-  if len(removedRoutes)>0{
-   intermediate.ManagedRoutes=keptRoutes
-   stageApprovals:=make([]string,0,len(removedRoutes)*2)
-   for routeID:=range removedRoutes{stageApprovals=append(stageApprovals,"route:"+routeID)}
-   keptFailovers:=make([]ManagedFailoverGroup,0,len(intermediate.FailoverGroups))
-   for _,group:=range intermediate.FailoverGroups{
-    _,primaryRemoved:=removedRoutes[group.PrimaryRouteID]
-    _,backupRemoved:=removedRoutes[group.BackupRouteID]
-    if primaryRemoved||backupRemoved{
-     stageApprovals=append(stageApprovals,"failover:"+group.ID)
-     continue
-    }
-    keptFailovers=append(keptFailovers,group)
-   }
-   intermediate.FailoverGroups=keptFailovers
-   if _,stageErr:=m.applyContractLocked(ctx,nil,intermediate,stageApprovals);stageErr!=nil{
-    return TransactionResult{},fmt.Errorf("drain routes before historical rollback: %w",stageErr)
-   }
-   current=cloneContract(m.contract)
+  if _,stageErr:=m.applyContractLocked(ctx,nil,intermediate,stageApprovals);stageErr!=nil{
+   return TransactionResult{},fmt.Errorf("drain routes before historical rollback: %w",stageErr)
   }
+  current=cloneContract(m.contract)
+ }else if atDrainedStage{
+  // A previous attempt committed this exact drain. Continue from it
+  // instead of rejecting it as a stale contract or draining twice.
+  current=cloneContract(m.contract)
  }
 
  allowed:=make([]string,0)
