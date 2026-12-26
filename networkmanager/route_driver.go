@@ -185,7 +185,7 @@ func (d *IPRouteDriver) inspectManagedState(ctx context.Context,ipPath string)(r
 			if scopeErr!=nil{return routeDriverState{},scopeErr}
 			if !isManaged{continue}
 			if err:=validateManagedKernelRuleRecord(rawRules[index]);err!=nil{return routeDriverState{},fmt.Errorf("reserved policy rule priority %d: %w",priority,err)}
-			managedRule,err:=managedRuleFromInventory(family,record)
+			managedRule,err:=managedRuleFromInventory(family,record,rawRules[index])
 			if err!=nil{return routeDriverState{},err}
 			state.Rules=append(state.Rules,managedRule)
 		}
@@ -231,11 +231,17 @@ func validateManagedKernelRuleRecord(raw map[string]json.RawMessage)error{
 	return nil
 }
 
-func managedRuleFromInventory(family int,r ipRuleRecord)(ManagedRule,error){
+func managedRuleFromInventory(family int,r ipRuleRecord,rawInventory ...map[string]json.RawMessage)(ManagedRule,error){
 	priority,table:=parseJSONInt(r.Priority),parseJSONInt(r.Table)
 	if table<managedRouteTableMin||table>managedRouteTableMax{return ManagedRule{},fmt.Errorf("reserved rule priority %d points outside FeatherWings routing tables",priority)}
 	if r.Not{return ManagedRule{},fmt.Errorf("reserved rule priority %d uses unsupported inverted selector",priority)}
-	return ManagedRule{Family:family,Priority:priority,Source:inventoryPrefix(r.Src,r.SrcLen),Destination:inventoryPrefix(r.Dst,r.DstLen),Table:table,Mark:parseJSONUint(r.FwMark),MarkMask:parseJSONUint(r.FwMask),InputInterface:strings.TrimSpace(r.IIF),OutputInterface:strings.TrimSpace(r.OIF)},nil
+	mark:=parseJSONUint(r.FwMark)
+	markMask:=parseJSONUint(r.FwMask)
+	if mark!=0&&markMask==0&&len(rawInventory)>0{
+		_,hasMask:=rawInventory[0]["fwmask"]
+		if !hasMask{markMask=^uint32(0)}
+	}
+	return ManagedRule{Family:family,Priority:priority,Source:inventoryPrefix(r.Src,r.SrcLen),Destination:inventoryPrefix(r.Dst,r.DstLen),Table:table,Mark:mark,MarkMask:markMask,InputInterface:strings.TrimSpace(r.IIF),OutputInterface:strings.TrimSpace(r.OIF)},nil
 }
 func inventoryPrefix(value string,length *int)string{value=strings.TrimSpace(value);if value==""||value=="all"{return ""};if !strings.Contains(value,"/")&&length!=nil{value=fmt.Sprintf("%s/%d",value,*length)};if p,err:=netip.ParsePrefix(value);err==nil{return p.Masked().String()};return value}
 func parseJSONInt(raw json.RawMessage)int{if len(raw)==0{return 0};var n int;if json.Unmarshal(raw,&n)==nil{return n};var s string;if json.Unmarshal(raw,&s)==nil{n,_=strconv.Atoi(s)};return n}
