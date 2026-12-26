@@ -121,7 +121,13 @@ func New(options Options) (*Manager, error) {
 		if err:=cacheContractTopology(&stored);err!=nil{return nil,fmt.Errorf("validate stored FeatherProxy topology: %w",err)}
 		if err:=cacheContractTopology(&current);err!=nil{return nil,fmt.Errorf("validate current FeatherProxy topology: %w",err)}
 		if err:=ValidateContract(current);err!=nil{return nil,fmt.Errorf("stored network contract conflicts with current configuration: %w",err)}
-		if err:=ValidateTransition(stored,current,nil);err!=nil{return nil,fmt.Errorf("network contract migration is required: %w",err)}
+		migrationPrevious := cloneContract(stored)
+		customReservations := make([]Reservation, 0, len(stored.Reservations))
+		for _, reservation := range stored.Reservations {
+			if !isBuiltInWingsReservation(reservation) { customReservations = append(customReservations, reservation) }
+		}
+		migrationPrevious.Reservations = customReservations
+		if err:=ValidateTransition(migrationPrevious,current,nil);err!=nil{return nil,fmt.Errorf("network contract migration is required: %w",err)}
 		persistMergedReservations = !contractsPersistedEqual(Contract{Reservations: merged}, Contract{Reservations: stored.Reservations})
 	}
 	localNodeID := ""
