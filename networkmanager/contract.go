@@ -50,6 +50,26 @@ func ValidateContract(contract Contract) error {
 			}
 		}
 	}
+	routeIDs:=make(map[string]struct{},len(contract.ManagedRoutes))
+	routeDestinations:=make(map[string]string,len(contract.ManagedRoutes))
+	for _,route:=range contract.ManagedRoutes{
+		if err:=validateManagedRoute(route);err!=nil{return err}
+		if _,ok:=routeIDs[route.ID];ok{return fmt.Errorf("duplicate managed route ID %q",route.ID)}
+		routeIDs[route.ID]=struct{}{}
+		key:=fmt.Sprintf("%d|%s",route.Table,canonicalPrefix(route.Destination))
+		if existing,ok:=routeDestinations[key];ok{return fmt.Errorf("managed routes %q and %q share a destination and table",existing,route.ID)}
+		routeDestinations[key]=route.ID
+	}
+	ruleIDs:=make(map[string]struct{},len(contract.ManagedRules))
+	rulePriorities:=make(map[string]string,len(contract.ManagedRules))
+	for _,rule:=range contract.ManagedRules{
+		if err:=validateManagedRule(rule);err!=nil{return err}
+		if _,ok:=ruleIDs[rule.ID];ok{return fmt.Errorf("duplicate managed routing rule ID %q",rule.ID)}
+		ruleIDs[rule.ID]=struct{}{}
+		key:=fmt.Sprintf("%d|%d",rule.Family,rule.Priority)
+		if existing,ok:=rulePriorities[key];ok{return fmt.Errorf("managed routing rules %q and %q share a family and priority",existing,rule.ID)}
+		rulePriorities[key]=rule.ID
+	}
 	if len(contract.FeatherProxyTopology) > 0 {
 		if _, err := topologyForContract(contract); err != nil { return fmt.Errorf("invalid FeatherProxy topology: %w", err) }
 		// Proxy listeners are node-scoped. Their conflicts with host reservations are checked by EffectiveReservations with the local node identity.
@@ -107,6 +127,12 @@ func ValidateTransition(previous, desired Contract, allowedRemovals []string) er
 			return fmt.Errorf("public identity for endpoint %q is immutable", endpoint.ID)
 		}
 	}
+	desiredRoutes:=make(map[string]struct{},len(desired.ManagedRoutes))
+	for _,route:=range desired.ManagedRoutes{desiredRoutes[route.ID]=struct{}{}}
+	for _,route:=range previous.ManagedRoutes{if _,ok:=desiredRoutes[route.ID];!ok{if _,approved:=allowed["route:"+route.ID];!approved{return fmt.Errorf("managed route %q cannot be removed without explicit approval (approve route:%s)",route.ID,route.ID)}}}
+	desiredRules:=make(map[string]struct{},len(desired.ManagedRules))
+	for _,rule:=range desired.ManagedRules{desiredRules[rule.ID]=struct{}{}}
+	for _,rule:=range previous.ManagedRules{if _,ok:=desiredRules[rule.ID];!ok{if _,approved:=allowed["rule:"+rule.ID];!approved{return fmt.Errorf("managed routing rule %q cannot be removed without explicit approval (approve rule:%s)",rule.ID,rule.ID)}}}
 	if len(previous.FeatherProxyTopology) > 0 && len(desired.FeatherProxyTopology) == 0 {
 		return fmt.Errorf("FeatherProxy topology cannot be cleared implicitly")
 	}

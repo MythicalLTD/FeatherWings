@@ -112,7 +112,7 @@ func New(options Options) (*Manager, error) {
 	if options.Store!=nil {
 		stored,err:=options.Store.Load(context.Background());if err!=nil{return nil,fmt.Errorf("load network contract: %w",err)}
 		merged,err:=mergeProtectedReservations(stored.Reservations,protected);if err!=nil{return nil,err}
-		current=Contract{Reservations:merged,Endpoints:append([]Endpoint(nil),stored.Endpoints...),FeatherProxyTopology:append([]byte(nil),stored.FeatherProxyTopology...)}
+		current=Contract{Reservations:merged,Endpoints:append([]Endpoint(nil),stored.Endpoints...),ManagedRoutes:append([]ManagedRoute(nil),stored.ManagedRoutes...),ManagedRules:append([]ManagedRule(nil),stored.ManagedRules...),FeatherProxyTopology:append([]byte(nil),stored.FeatherProxyTopology...)}
 		if err:=cacheContractTopology(&stored);err!=nil{return nil,fmt.Errorf("validate stored FeatherProxy topology: %w",err)}
 		if err:=cacheContractTopology(&current);err!=nil{return nil,fmt.Errorf("validate current FeatherProxy topology: %w",err)}
 		if err:=ValidateContract(current);err!=nil{return nil,fmt.Errorf("stored network contract conflicts with current configuration: %w",err)}

@@ -44,9 +44,33 @@ type Endpoint struct {
 type Contract struct {
 	Reservations []Reservation `json:"reservations,omitempty"`
 	Endpoints []Endpoint `json:"endpoints,omitempty"`
+	ManagedRoutes []ManagedRoute `json:"managed_routes,omitempty"`
+	ManagedRules []ManagedRule `json:"managed_rules,omitempty"`
 	FeatherProxyTopology json.RawMessage `json:"featherproxy_topology,omitempty"`
 	allowedRemovals []string
 	validatedTopology *featherProxyTopology
+}
+
+type ManagedRoute struct {
+	ID string `json:"id"`
+	Destination string `json:"destination"`
+	Gateway string `json:"gateway,omitempty"`
+	Device string `json:"device"`
+	Table int `json:"table"`
+	Metric int `json:"metric,omitempty"`
+}
+
+type ManagedRule struct {
+	ID string `json:"id"`
+	Family int `json:"family"`
+	Priority int `json:"priority"`
+	Source string `json:"source,omitempty"`
+	Destination string `json:"destination,omitempty"`
+	Table int `json:"table"`
+	Mark uint32 `json:"mark,omitempty"`
+	MarkMask uint32 `json:"mark_mask,omitempty"`
+	InputInterface string `json:"input_interface,omitempty"`
+	OutputInterface string `json:"output_interface,omitempty"`
 }
 
 type Interface struct {

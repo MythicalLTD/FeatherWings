@@ -330,7 +330,7 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 		ProtectedPorts: protectedPorts,
 		AllocationFirewall: allocReconciler,
 		Store: contractStore,
-		Drivers: []networkmanager.Driver{networkmanager.NewFeatherProxyTopologyDriver(nil)},
+		Drivers: []networkmanager.Driver{networkmanager.NewIPRouteDriver(nil),networkmanager.NewFeatherProxyTopologyDriver(nil)},
 		HistoryStore: historyStore,
 		AllocationInventory: func(ctx context.Context) ([]networkmanager.AllocationBinding, error) {
 			servers:=manager.All();out:=make([]networkmanager.AllocationBinding,0)
