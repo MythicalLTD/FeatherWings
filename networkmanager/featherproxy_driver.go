@@ -122,6 +122,22 @@ func (d *featherProxyTopologyDriver) HealthCheckPlan(ctx context.Context, desire
 	return d.healthCheck(ctx, desired, plan)
 }
 
+func (d *featherProxyTopologyDriver) RecoveryCheckPlan(ctx context.Context, previous Contract, plan DriverPlan) error {
+	prepared,err:=decodeFeatherProxyDriverPlan(plan);if err!=nil{return err}
+	if prepared.Noop{return d.HealthCheck(ctx,previous)}
+	before,err:=decodeFeatherProxyTopology(prepared.Before);if err!=nil{return err}
+	client,err:=d.clientForPlan(plan);if err!=nil{return &FeatherProxyAgentError{Err:err}}
+	system,err:=client.System(ctx);if err!=nil{return &FeatherProxyAgentError{Err:err}}
+	currentRaw,err:=readFeatherProxyTopology(ctx,client);if err!=nil{return &FeatherProxyAgentError{Err:err}}
+	current,err:=decodeFeatherProxyTopology(currentRaw);if err!=nil{return fmt.Errorf("read recovered FeatherProxy topology: %w",err)}
+	if system.Revision!=current.Revision{return fmt.Errorf("FeatherProxy agent reports revision %d but recovered topology reports %d",system.Revision,current.Revision)}
+	if !sameFeatherProxyTopologyContent(before,current){return fmt.Errorf("FeatherProxy recovery content does not match the captured previous topology")}
+	if current.Revision<prepared.BeforeRevision || (current.Revision!=prepared.BeforeRevision && current.Revision<=prepared.AfterRevision) {
+		return fmt.Errorf("FeatherProxy recovery revision %d is not the captured baseline %d or a monotonic rollback revision newer than applied revision %d",current.Revision,prepared.BeforeRevision,prepared.AfterRevision)
+	}
+	return nil
+}
+
 func (d *featherProxyTopologyDriver) healthCheck(ctx context.Context, desired Contract, plan DriverPlan) error {
 	if len(desired.FeatherProxyTopology)==0{return nil}
 	expected,err:=topologyForContract(desired);if err!=nil{return err}
