@@ -212,7 +212,7 @@ func ValidateContract(contract Contract) error {
 		key:=strings.Join([]string{normalizeIPString(rule.PublicAddress),fmt.Sprint(rule.PublicPort),string(rule.Protocol)},"|")
 		if existing,ok:=natTuples[key];ok{return fmt.Errorf("managed NAT rules %q and %q use the same public listener",existing,rule.ID)}
 		natTuples[key]=rule.ID
-		for _,reservation:=range contract.Reservations{
+		for _,reservation:=range effectiveReservations{
 			if reservationOverlaps(reservation,rule.PublicAddress,rule.PublicPort,rule.Protocol){
 				return fmt.Errorf("managed NAT rule %q public listener conflicts with protected port %q",rule.ID,reservation.Name)
 			}
