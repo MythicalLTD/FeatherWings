@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/apex/log"
 	"github.com/gin-gonic/gin"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/mythicalltd/featherwings/config"
 	"github.com/mythicalltd/featherwings/firewall"
+	"github.com/mythicalltd/featherwings/networkmanager"
 	"github.com/mythicalltd/featherwings/router/middleware"
 	"github.com/mythicalltd/featherwings/router/tokens"
 	"github.com/mythicalltd/featherwings/server"
@@ -77,6 +79,10 @@ type incomingTransferFiles struct {
 	// pooled is set when the data directory lives on a storage pool shared with
 	// the source node. It is then the source's live data and is never deleted.
 	pooled bool
+	// quotaOwned is true only when this attempt created the destination quota project.
+	quotaOwned bool
+	// machineIDWritten is set only after this attempt may have created its machine-id file.
+	machineIDWritten bool
 	// receivedBackups are the backup files this transfer created, temporary or
 	// final. Backups that were already on this node are not listed.
 	receivedBackups []string
@@ -170,6 +176,7 @@ func postTransfers(c *gin.Context) {
 	}()
 
 	pooled := isPooledTransfer(c)
+	quotaOwned := false
 
 	// Get or create a new transfer instance for this server.
 	var (
@@ -213,6 +220,19 @@ func postTransfers(c *gin.Context) {
 			}
 		}
 
+		// Serialize quota initialization and registration with server creation.
+		// The same lock protects allocation preflight and topology commits.
+		unlockAllocations := networkmanager.LockAllocationMutation()
+		// Check ownership only after serialization with server creation and other transfers.
+		quotaOwned = cfg.System.Quotas.Enabled && !quotas.HasQuotaProject(id)
+		if _, ok := manager.Get(id); ok {
+			unlockAllocations()
+			c.AbortWithStatusJSON(http.StatusConflict, gin.H{
+				"error": "A server with this identifier already exists on this instance.",
+			})
+			return
+		}
+
 		// TODO: should this use the request context?
 		trnsfr = transfer.New(c, nil)
 
@@ -226,8 +246,8 @@ func postTransfers(c *gin.Context) {
 		if err != nil {
 			// Initializing the server can fail after its data directory and quota
 			// were created. Neither existed before (see above), so remove them.
-			if _, statErr := os.Lstat(dataDir); !pooled && statErr == nil {
-				if !removeFailedTransferFiles(trnsfr.Log(), id, dataDir, incomingTransferFiles{}) {
+			if _, statErr := os.Lstat(dataDir); quotaOwned || (!pooled && statErr == nil) {
+				if !removeFailedTransferFiles(trnsfr.Log(), id, dataDir, incomingTransferFiles{pooled: pooled, quotaOwned: quotaOwned}) {
 					keepClaim = true
 					trnsfr.Log().Error("could not remove the files of a failed transfer; new transfers of this server are refused until Wings is restarted")
 				}
@@ -243,13 +263,37 @@ func postTransfers(c *gin.Context) {
 				trnsfr.Log().WithError(err).Error("failed to initialize transfer; no server instance created")
 			}
 
+			unlockAllocations()
 			middleware.CaptureAndAbort(c, err)
 			return
 		}
 
 		i.Server().SetTransferring(true)
+		if network := networkmanager.Default(); network != nil {
+			bindings := networkmanager.BindingsFromAllocations(i.Server().ID(), i.Server().Config().AllocationsSnapshot())
+			if conflicts := network.CheckAllocationBindings(bindings); len(conflicts) > 0 {
+				trnsfr.Server = i.Server()
+				trnsfr.Server.CleanupForDestroy()
+				if !cleanupRejectedIncomingTransfer(trnsfr, incomingTransferFiles{pooled: pooled, quotaOwned: quotaOwned}) {
+					keepClaim = true
+					trnsfr.Log().Error("could not remove the files of a rejected incoming transfer; new transfers of this server are refused until Wings is restarted")
+				}
+				unlockAllocations()
+				c.AbortWithStatusJSON(http.StatusConflict, gin.H{
+					"error": "The requested server allocations conflict with protected FeatherWings infrastructure ports.",
+					"conflicts": conflicts,
+				})
+				return
+			}
+		}
 		if !manager.AddIfMissing(i.Server()) {
-			i.Server().CleanupForDestroy()
+			trnsfr.Server = i.Server()
+			trnsfr.Server.CleanupForDestroy()
+			if !cleanupRejectedIncomingTransfer(trnsfr, incomingTransferFiles{pooled: pooled, quotaOwned: quotaOwned}) {
+				keepClaim = true
+				trnsfr.Log().Error("could not remove the files of a rejected incoming transfer; new transfers of this server are refused until Wings is restarted")
+			}
+			unlockAllocations()
 			c.AbortWithStatusJSON(http.StatusConflict, gin.H{
 				"error": "A server with this identifier already exists on this instance.",
 			})
@@ -261,11 +305,17 @@ func postTransfers(c *gin.Context) {
 		if !transfer.Incoming().Add(trnsfr) {
 			manager.Remove(func(match *server.Server) bool { return match == i.Server() })
 			i.Server().CleanupForDestroy()
+			if !cleanupRejectedIncomingTransfer(trnsfr, incomingTransferFiles{pooled: pooled, quotaOwned: quotaOwned}) {
+				keepClaim = true
+				trnsfr.Log().Error("could not remove the files of a rejected incoming transfer; new transfers of this server are refused until Wings is restarted")
+			}
+			unlockAllocations()
 			c.AbortWithStatusJSON(http.StatusConflict, gin.H{
 				"error": "A transfer is already in progress for this server.",
 			})
 			return
 		}
+		unlockAllocations()
 	}
 
 	// Any errors past this point (until the transfer is complete) will abort
@@ -279,7 +329,7 @@ func postTransfers(c *gin.Context) {
 	var (
 		successful    bool
 		stagedBackups = make(map[string]string)
-		written       = incomingTransferFiles{pooled: pooled}
+		written       = incomingTransferFiles{pooled: pooled, quotaOwned: quotaOwned}
 	)
 	defer func() {
 		if !completeIncomingTransfer(manager, trnsfr, successful, written) {
@@ -288,6 +338,7 @@ func postTransfers(c *gin.Context) {
 	}()
 
 	if pooled {
+		written.machineIDWritten = machineIDFileWillBeCreated(trnsfr.Server.ID())
 		if err := trnsfr.Server.CreateEnvironment(); err != nil {
 			middleware.CaptureAndAbort(c, err)
 			return
@@ -556,6 +607,7 @@ out:
 	// stage, but we will just to be safe.
 
 	// Ensure the server environment gets configured.
+	written.machineIDWritten = machineIDFileWillBeCreated(trnsfr.Server.ID())
 	if err := trnsfr.Server.CreateEnvironment(); err != nil {
 		middleware.CaptureAndAbort(c, err)
 		return
@@ -605,16 +657,18 @@ func completeIncomingTransfer(manager *server.Manager, trnsfr *transfer.Transfer
 		if err := firewall.NewManager().DeleteAllRulesForServer(trnsfr.Server.ID()); err != nil {
 			trnsfr.Log().WithError(err).Warn("failed to delete firewall rules for failed transfer")
 		}
+		unlockAllocations := networkmanager.LockAllocationMutation()
 		manager.Remove(func(match *server.Server) bool {
 			return match == trnsfr.Server
 		})
 		trnsfr.Server.CleanupForDestroy()
 		// Remove the partial copy before telling the Panel, so a retry cannot race
-		// the cleanup.
+		// the cleanup or delete a replacement server's quota project.
 		if !cleanupFailedIncomingTransfer(trnsfr, written) {
 			cleanedUp = false
 			trnsfr.Log().Error("could not remove everything a failed transfer left on this node; new transfers of this server are refused until Wings is restarted")
 		}
+		unlockAllocations()
 	}
 
 	// Clear the transferring flag before telling the Panel, so the Panel can send
@@ -632,6 +686,27 @@ func completeIncomingTransfer(manager *server.Manager, trnsfr *transfer.Transfer
 		trnsfr.Server.Events().Publish(server.TransferStatusEvent, "success")
 	}
 	return cleanedUp
+}
+
+func machineIDFileWillBeCreated(id string) bool {
+	cfg := config.Get()
+	if !cfg.System.MachineID.Enable || cfg.System.MachineID.Directory == "" { return false }
+	_, err := os.Lstat(filepath.Join(cfg.System.MachineID.Directory, id))
+	return errors.Is(err, os.ErrNotExist)
+}
+
+// cleanupRejectedIncomingTransfer handles rejection before CreateEnvironment.
+// It closes the filesystem and removes attempt-owned files and quota state, but
+// never touches Docker or pooled server data.
+func cleanupRejectedIncomingTransfer(trnsfr *transfer.Transfer, written incomingTransferFiles) bool {
+	s := trnsfr.Server
+	if s == nil { return true }
+	dataDir := ""
+	if fs := s.Filesystem(); fs != nil {
+		dataDir = fs.Path()
+		if ufs := fs.UnixFS(); ufs != nil { _ = ufs.Close() }
+	}
+	return removeFailedTransferFiles(trnsfr.Log(), s.ID(), dataDir, written)
 }
 
 // cleanupFailedIncomingTransfer removes everything a failed incoming transfer left
@@ -685,31 +760,38 @@ func removeFailedTransferFiles(l *log.Entry, id, dataDir string, written incomin
 			l.WithError(err).Warn("failed to delete the server files of a failed transfer")
 			ok = false
 		}
-		if cfg.System.Quotas.Enabled {
-			if err := quotas.DelQuota(id); err != nil {
-				l.WithError(err).Warn("failed to remove the quota of a failed transfer")
-			}
+	}
+	if cfg.System.Quotas.Enabled && written.quotaOwned {
+		if err := quotas.DelQuota(id); err != nil {
+			l.WithError(err).Warn("failed to remove the quota of a failed transfer")
+			ok = false
 		}
 	}
 
 	for _, p := range written.receivedBackups {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			l.WithField("backup", filepath.Base(p)).WithError(err).Warn("failed to delete a backup received by a failed transfer")
+			ok = false
 		}
 	}
 	// Only removed when empty, so backups this node already had are kept.
 	if cfg.System.BackupDirectory != "" && len(written.receivedBackups) > 0 {
-		_ = os.Remove(filepath.Join(cfg.System.BackupDirectory, id))
+		if err := os.Remove(filepath.Join(cfg.System.BackupDirectory, id)); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTEMPTY) {
+			l.WithError(err).Warn("failed to remove the backup directory of a failed transfer")
+			ok = false
+		}
 	}
 
 	if written.installLogPath != "" {
 		if err := os.Remove(written.installLogPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			l.WithError(err).Warn("failed to delete the install log of a failed transfer")
+			ok = false
 		}
 	}
-	if cfg.System.MachineID.Enable && cfg.System.MachineID.Directory != "" {
+	if written.machineIDWritten && cfg.System.MachineID.Enable && cfg.System.MachineID.Directory != "" {
 		if err := os.Remove(filepath.Join(cfg.System.MachineID.Directory, id)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			l.WithError(err).Warn("failed to delete the machine-id file of a failed transfer")
+			ok = false
 		}
 	}
 

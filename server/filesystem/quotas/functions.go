@@ -89,6 +89,12 @@ func AddQuota(serverID int, serverUUID string) (err error) {
 	return errors.New("failed to set a quota")
 }
 
+// HasQuotaProject reports whether the UUID is already registered in the quota project database.
+func HasQuotaProject(serverUUID string) bool {
+	_, err := getProject(serverUUID)
+	return err == nil
+}
+
 // EnsureQuota makes sure the server is a quota project and that its data
 // directory carries the project, which is lost when the directory is removed
 // and made again.
@@ -136,11 +142,10 @@ func GetQuota(serverUUID string) (used int64, err error) {
 // DelQuota removes a server from the configured quotas
 func DelQuota(serverUUID string) (err error) {
 	if t := fsType.Load(); t == FSEXT4 || t == FSXFS {
-		fsProject, err := getProject(serverUUID)
-		if err != nil {
-			return err
-		}
-		return fsProject.removeProject()
+		// removeProject is idempotent: if initialization failed before the
+		// project was registered, cleanup should still succeed. File-write
+		// failures remain fatal and are returned to the caller.
+		return exfsProject{Name: serverUUID}.removeProject()
 	}
 	return
 }

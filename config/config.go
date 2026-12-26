@@ -240,6 +240,31 @@ type AllocationFirewallConfiguration struct {
 	Backend string `default:"auto" json:"backend" yaml:"backend"`
 }
 
+// NetworkPortReservation reserves an additional host listener from server allocations.
+type NetworkPortReservation struct {
+	Name string `json:"name" yaml:"name"`
+	Address string `json:"address" yaml:"address"`
+	Port int `json:"port" yaml:"port"`
+	Protocol string `default:"tcp" json:"protocol" yaml:"protocol"`
+	Owner string `json:"owner" yaml:"owner"`
+}
+
+// NetworkManagerConfiguration contains additional infrastructure listeners that
+// must never be reassigned to a game server allocation.
+type NetworkManagerConfiguration struct {
+	ProtectedPorts []NetworkPortReservation `json:"protected_ports" yaml:"protected_ports"`
+	DNS             NetworkManagerDNSConfiguration `json:"dns" yaml:"dns"`
+}
+
+// NetworkManagerDNSConfiguration configures an external DNS provider used by
+// explicitly managed public DNS records. The API token is deliberately omitted
+// from JSON serialization and is loaded from YAML/environment expansion.
+type NetworkManagerDNSConfiguration struct {
+	Provider string `json:"provider" yaml:"provider"`
+	ZoneID   string `json:"zone_id" yaml:"zone_id"`
+	APIToken string `json:"-" yaml:"api_token"`
+}
+
 // SystemConfiguration defines basic system configuration settings.
 type SystemConfiguration struct {
 	// CheckInstallExitCode marks a server installation as failed when the install
@@ -251,6 +276,9 @@ type SystemConfiguration struct {
 	// AllocationFirewall accepts the ports allocated to the servers on this node
 	// in the host firewall. Off by default.
 	AllocationFirewall AllocationFirewallConfiguration `json:"allocation_firewall" yaml:"allocation_firewall"`
+
+	// NetworkManager protects extra host listeners managed outside Wings.
+	NetworkManager NetworkManagerConfiguration `json:"network_manager" yaml:"network_manager"`
 
 	// The root directory where all of the featherpanel data is stored at.
 	RootDirectory string `default:"/var/lib/featherpanel" json:"-" yaml:"root_directory"`
@@ -1023,6 +1051,13 @@ func SetDebugViaFlag(d bool) {
 // by modifying the struct returned by this function. The only way to make
 // modifications is by using the Update() function and passing data through in
 // the callback.
+// IsInitialized reports whether the process-wide configuration has been loaded.
+func IsInitialized() bool {
+	mu.RLock()
+	defer mu.RUnlock()
+	return _config != nil
+}
+
 func Get() *Configuration {
 	mu.RLock()
 	// Create a copy of the struct so that all modifications made beyond this

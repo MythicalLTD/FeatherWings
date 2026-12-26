@@ -215,6 +215,21 @@ func (c *Configuration) GetPID() int {
 	return c.Pid
 }
 
+// AllocationsSnapshot returns a deep copy of the current host port mappings.
+func (c *Configuration) AllocationsSnapshot() environment.Allocations {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	current := c.Allocations
+	copy := environment.Allocations{ForceOutgoingIP: current.ForceOutgoingIP, Mappings: make(map[string][]int, len(current.Mappings))}
+	if current.DefaultMapping != nil {
+		copy.DefaultMapping = &environment.DefaultAllocationMapping{Ip: current.DefaultMapping.Ip, Port: current.DefaultMapping.Port}
+	}
+	for address, ports := range current.Mappings {
+		copy.Mappings[address] = append([]int(nil), ports...)
+	}
+	return copy
+}
+
 func (c *Configuration) SetSuspended(s bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

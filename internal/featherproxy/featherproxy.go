@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -85,13 +86,61 @@ func New(base, token string, timeout time.Duration) (*Client, error) {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, errors.Errorf("featherproxy: invalid url %q", base)
 	}
+	if u.User != nil {
+		return nil, errors.New("featherproxy: agent URL must not contain user information")
+	}
+	if u.Scheme == "http" {
+		host := strings.Trim(strings.ToLower(u.Hostname()), "[]")
+		ip := net.ParseIP(host)
+		local := host == "localhost" || strings.HasSuffix(host, ".localhost") || (ip != nil && ip.IsLoopback())
+		if !local {
+			return nil, errors.New("featherproxy: HTTPS is required for non-loopback agent URLs")
+		}
+	}
 	if token == "" {
 		return nil, errors.New("featherproxy: no API token configured")
 	}
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
-	return &Client{base: u, token: token, http: &http.Client{Timeout: timeout}}, nil
+	httpClient := &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) == 0 {
+				return errors.New("featherproxy: redirect without an originating request")
+			}
+			if len(via) >= 10 {
+				return errors.New("featherproxy: stopped after 10 redirects")
+			}
+			if req.URL.User != nil || !sameOrigin(via[0].URL, req.URL) {
+				return errors.New("featherproxy: refusing redirect outside the configured agent origin")
+			}
+			return nil
+		},
+	}
+	return &Client{base: u, token: token, http: httpClient}, nil
+}
+
+// sameOrigin compares the complete URL origin, including the effective port.
+// A strict origin match prevents bearer credentials from crossing schemes,
+// hosts, or ports during automatic redirects.
+func sameOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil || !strings.EqualFold(a.Scheme, b.Scheme) || !strings.EqualFold(a.Hostname(), b.Hostname()) {
+		return false
+	}
+	port := func(u *url.URL) string {
+		if p := u.Port(); p != "" {
+			return p
+		}
+		if strings.EqualFold(u.Scheme, "https") {
+			return "443"
+		}
+		if strings.EqualFold(u.Scheme, "http") {
+			return "80"
+		}
+		return ""
+	}
+	return port(a) == port(b)
 }
 
 // FromConfig builds a client from the Wings configuration. It returns
@@ -217,6 +266,7 @@ func (c *Client) Detach(ctx context.Context, uuid string) error {
 
 // Current builds a client from the current Wings configuration.
 func Current() (*Client, error) {
+	if !config.IsInitialized() { return nil, ErrDisabled }
 	return FromConfig(config.Get().FeatherProxy)
 }
 
