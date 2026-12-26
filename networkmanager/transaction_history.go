@@ -248,13 +248,14 @@ func contractsEqualExceptFeatherProxyRevision(current, previous Contract) (bool,
 	currentTopology,err:=topologyForContract(current);if err!=nil{return false,0,0,err}
 	previousTopology,err:=topologyForContract(previous);if err!=nil{return false,0,0,err}
 	if !sameFeatherProxyTopologyContent(currentTopology,previousTopology){return false,currentTopology.Revision,previousTopology.Revision,nil}
+	currentRevision,previousRevision:=currentTopology.Revision,previousTopology.Revision
 	currentCopy:=cloneContract(current)
 	previousCopy:=cloneContract(previous)
 	currentTopology.Revision=0
 	previousTopology.Revision=0
 	currentCopy.FeatherProxyTopology,err=json.Marshal(currentTopology);if err!=nil{return false,0,0,err}
 	previousCopy.FeatherProxyTopology,err=json.Marshal(previousTopology);if err!=nil{return false,0,0,err}
-	return contractsPersistedEqual(currentCopy,previousCopy),currentTopology.Revision,previousTopology.Revision,nil
+	return contractsPersistedEqual(currentCopy,previousCopy),currentRevision,previousRevision,nil
 }
 
 // RollbackTransaction restores the previous contract only if no later change has
