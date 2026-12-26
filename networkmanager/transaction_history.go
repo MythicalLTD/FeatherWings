@@ -368,8 +368,6 @@ func (m *Manager) RollbackTransaction(ctx context.Context,id string)(Transaction
  // Reconstruct the only permitted intermediate state from the committed
  // desired contract. This makes a route-drain stage resumable if the final
  // rollback fails after the drain has been committed.
- currentJSON,_:=json.Marshal(current)
- desiredJSON,_:=json.Marshal(record.Desired)
 
  // Drain routes before deleting a virtual link they reference. The kernel
  // removes dependent routes when a link disappears, which would otherwise
@@ -383,6 +381,7 @@ func (m *Manager) RollbackTransaction(ctx context.Context,id string)(Transaction
   if !retained{linksToRemove[link.Name]=struct{}{}}
  }
  intermediate:=cloneContract(record.Desired)
+ intermediate.Reservations=append([]Reservation(nil),current.Reservations...)
  removedRoutes:=make(map[string]struct{})
  keptRoutes:=make([]ManagedRoute,0,len(intermediate.ManagedRoutes))
  for _,route:=range intermediate.ManagedRoutes{
@@ -399,9 +398,8 @@ func (m *Manager) RollbackTransaction(ctx context.Context,id string)(Transaction
   keptFailovers=append(keptFailovers,group)
  }
  intermediate.FailoverGroups=keptFailovers
- intermediateJSON,_:=json.Marshal(intermediate)
- atDesired:=bytes.Equal(currentJSON,desiredJSON)
- atDrainedStage:=len(removedRoutes)>0&&bytes.Equal(currentJSON,intermediateJSON)
+ atDesired:=contractsPersistedEqualIgnoringReservations(current,record.Desired)
+ atDrainedStage:=len(removedRoutes)>0&&contractsPersistedEqualIgnoringReservations(current,intermediate)
  if !atDesired&&!atDrainedStage{
   return TransactionResult{},fmt.Errorf("network contract changed since transaction %q; refusing stale rollback",id)
  }
