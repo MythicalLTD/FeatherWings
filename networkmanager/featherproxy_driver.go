@@ -147,9 +147,9 @@ func (d *featherProxyTopologyDriver) Rollback(ctx context.Context, plan DriverPl
 	if err != nil { return fmt.Errorf("decode current FeatherProxy topology during rollback: %w", err) }
 	previous, err := decodeFeatherProxyTopology(prepared.Before)
 	if err != nil { return fmt.Errorf("decode previous FeatherProxy topology for rollback: %w", err) }
+	if sameFeatherProxyTopologyContent(current, previous) && current.Revision == prepared.BeforeRevision { return nil }
 	desired, err := decodeFeatherProxyTopology(prepared.After)
 	if err != nil { return fmt.Errorf("decode desired FeatherProxy topology for rollback: %w", err) }
-	if sameFeatherProxyTopologyContent(current, previous) && current.Revision == prepared.BeforeRevision { return nil }
 	if current.Revision != prepared.AfterRevision { return fmt.Errorf("FeatherProxy topology revision changed after apply (expected %d, got %d); refusing to overwrite a later write", prepared.AfterRevision, current.Revision) }
 	if !sameFeatherProxyTopologyContent(current, desired) { return fmt.Errorf("FeatherProxy topology changed unexpectedly during transaction; refusing to overwrite unknown state") }
 	if current.Revision == ^uint64(0) { return fmt.Errorf("FeatherProxy topology revision cannot be incremented for rollback") }
