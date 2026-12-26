@@ -192,12 +192,28 @@ func TestFeatherProxyListenersBecomeProtectedAllocationPorts(t *testing.T) {
 
 func TestManagerRejectsNewProxyListenerThatConflictsWithServerAllocation(t *testing.T) {
 	initial := topologyFixture(1, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565")
-	desired := []byte(strings.Replace(string(topologyFixture(2, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.11:25565")), `"proxies":[{"id":"proxy-a","node_id":"node-a","protocol":"tcp","listen":"203.0.113.10:25565","target":"10.20.0.11:25565"}]`, `"proxies":[{"id":"proxy-a","node_id":"node-a","protocol":"tcp","listen":"203.0.113.10:25565","target":"10.20.0.11:25565"},{"id":"proxy-b","node_id":"node-a","protocol":"tcp","listen":"203.0.113.11:25565","target":"10.20.0.12:25565"}]`, 1))
+	desired := []byte(strings.Replace(string(topologyFixture(2, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.11:25565")), `"proxies":[{"id":"proxy-a","node_id":"node-a","protocol":"tcp","listen":"203.0.113.10:25565","target":"10.20.0.11:25565"}]`, `"proxies":[{"id":"proxy-a","node_id":"node-a","protocol":"tcp","listen":"203.0.113.10:25565","target":"10.20.0.11:25565"},{"id":"proxy-b","node_id":"node-a","protocol":"tcp","listen":"203.0.113.11:25565","target":"10.20.0.10:25565"}]`, 1))
 	agent := &fakeTopologyAgent{raw: initial}
-	manager, err := New(Options{Inspector: fakeInspector{}, Drivers: []Driver{NewFeatherProxyTopologyDriver(agent)}, Allocations: func() []AllocationBinding { return []AllocationBinding{{ServerID:"server-a", Address:"0.0.0.0", Port:25565, Protocol:ProtocolTCP}} }})
+	manager, err := New(Options{Inspector: completeProxyInspector(), Drivers: []Driver{NewFeatherProxyTopologyDriver(agent)}, Allocations: func() []AllocationBinding { return []AllocationBinding{{ServerID:"server-a", Address:"0.0.0.0", Port:25565, Protocol:ProtocolTCP}} }})
 	if err != nil { t.Fatal(err) }
-	if _, err := manager.ApplyFeatherProxyTopology(context.Background(), desired); err == nil { t.Fatal("expected proxy listener allocation conflict") }
+	if _, err := manager.ApplyFeatherProxyTopology(context.Background(), desired); err == nil || !strings.Contains(err.Error(), "new public listeners conflict with existing server allocations") {
+		t.Fatalf("expected specific proxy listener allocation conflict, got %v", err)
+	}
 	if agent.puts != 0 { t.Fatalf("conflicting topology must not reach agent, got %d writes", agent.puts) }
+}
+
+func TestManagerAppliesNewProxyListenerWithoutAllocationConflict(t *testing.T) {
+	initial := topologyFixture(1, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565")
+	desired := []byte(strings.Replace(string(topologyFixture(2, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.11:25565")), `"proxies":[{"id":"proxy-a","node_id":"node-a","protocol":"tcp","listen":"203.0.113.10:25565","target":"10.20.0.11:25565"}]`, `"proxies":[{"id":"proxy-a","node_id":"node-a","protocol":"tcp","listen":"203.0.113.10:25565","target":"10.20.0.11:25565"},{"id":"proxy-b","node_id":"node-a","protocol":"tcp","listen":"203.0.113.11:25566","target":"10.20.0.10:25565"}]`, 1))
+	agent := &fakeTopologyAgent{raw: initial}
+	manager, err := New(Options{Inspector: completeProxyInspector(), Drivers: []Driver{NewFeatherProxyTopologyDriver(agent)}, Allocations: func() []AllocationBinding { return []AllocationBinding{{ServerID:"server-a", Address:"0.0.0.0", Port:25565, Protocol:ProtocolTCP}} }})
+	if err != nil { t.Fatal(err) }
+	if _, err := manager.ApplyFeatherProxyTopology(context.Background(), desired); err != nil {
+		t.Fatalf("nonconflicting proxy listener should reach and update the agent: %v", err)
+	}
+	if agent.puts != 1 || !equalJSON(agent.raw, desired) {
+		t.Fatalf("expected one successful agent update with desired topology, puts=%d raw=%s", agent.puts, agent.raw)
+	}
 }
 
 func TestFeatherProxyTopologyRulesMatchPanelRuleSubjects(t *testing.T) {
