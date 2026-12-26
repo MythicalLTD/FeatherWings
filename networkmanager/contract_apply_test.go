@@ -52,7 +52,7 @@ func TestDockerNetworkReplacementRequiresRouteDrain(t *testing.T) {
 		}},
 	}
 	desired:=cloneContract(previous)
-	desired.ManagedDockerNetworks[0].IPAMDriver="default"
+	desired.ManagedDockerNetworks[0].EnableIPv6=true
 	if err:=ValidateTransition(previous,desired,[]string{"docker-network:game-net"});err==nil||!strings.Contains(err.Error(),"remove or move the route in a separate transaction"){
 		t.Fatalf("expected route drain guard, got %v",err)
 	}
