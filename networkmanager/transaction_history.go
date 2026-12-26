@@ -299,18 +299,28 @@ func contractsEqualExceptFeatherProxyRevision(current, previous Contract) (bool,
 // for every identity removed by the reverse transition.
 func buildHistoricalFeatherProxyRollback(current, previous Contract) ([]byte, []string, error) {
 	if len(current.FeatherProxyTopology) == 0 && len(previous.FeatherProxyTopology) == 0 { return nil, nil, nil }
-	if len(current.FeatherProxyTopology) == 0 || len(previous.FeatherProxyTopology) == 0 {
-		return nil, nil, fmt.Errorf("historical rollback cannot implicitly clear or recreate an initially untracked FeatherProxy topology")
+	if len(current.FeatherProxyTopology) == 0 {
+		return nil, nil, fmt.Errorf("historical rollback cannot restore a FeatherProxy topology when the live contract has no topology checkpoint")
 	}
 	live, err := topologyForContract(current)
 	if err != nil { return nil, nil, fmt.Errorf("read current FeatherProxy topology for historical rollback: %w", err) }
-	target, err := topologyForContract(previous)
-	if err != nil { return nil, nil, fmt.Errorf("read previous FeatherProxy topology for historical rollback: %w", err) }
-	if sameFeatherProxyTopologyContent(live, target) {
-		target.Revision = live.Revision
-	} else {
+	var target featherProxyTopology
+	if len(previous.FeatherProxyTopology) == 0 {
 		if live.Revision == ^uint64(0) { return nil, nil, fmt.Errorf("FeatherProxy topology revision cannot be incremented for historical rollback") }
 		target.Revision = live.Revision + 1
+		target.Mesh.Subnet = "100.96.0.0/16"
+		target.Peers = []featherProxyPeer{}
+		target.Networks = []featherProxyNetwork{}
+		target.Proxies = []featherProxyProxy{}
+	} else {
+		target, err = topologyForContract(previous)
+		if err != nil { return nil, nil, fmt.Errorf("read previous FeatherProxy topology for historical rollback: %w", err) }
+		if sameFeatherProxyTopologyContent(live, target) {
+			target.Revision = live.Revision
+		} else {
+			if live.Revision == ^uint64(0) { return nil, nil, fmt.Errorf("FeatherProxy topology revision cannot be incremented for historical rollback") }
+			target.Revision = live.Revision + 1
+		}
 	}
 	approvals := make([]string, 0)
 	previousPeers := make(map[string]struct{}, len(target.Peers))
