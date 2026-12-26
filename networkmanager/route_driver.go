@@ -237,9 +237,8 @@ func managedRuleFromInventory(family int,r ipRuleRecord,rawInventory ...map[stri
 	if r.Not{return ManagedRule{},fmt.Errorf("reserved rule priority %d uses unsupported inverted selector",priority)}
 	mark:=parseJSONUint(r.FwMark)
 	markMask:=parseJSONUint(r.FwMask)
-	if mark!=0&&markMask==0&&len(rawInventory)>0{
-		_,hasMask:=rawInventory[0]["fwmask"]
-		if !hasMask{markMask=^uint32(0)}
+	if len(r.FwMark)>0&&len(r.FwMask)==0{
+		markMask=^uint32(0)
 	}
 	return ManagedRule{Family:family,Priority:priority,Source:inventoryPrefix(r.Src,r.SrcLen),Destination:inventoryPrefix(r.Dst,r.DstLen),Table:table,Mark:mark,MarkMask:markMask,InputInterface:strings.TrimSpace(r.IIF),OutputInterface:strings.TrimSpace(r.OIF)},nil
 }
