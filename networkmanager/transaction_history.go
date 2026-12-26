@@ -293,6 +293,60 @@ func contractsEqualExceptFeatherProxyRevision(current, previous Contract) (bool,
 
 // RollbackTransaction restores the previous contract only if no later change has
 // altered the managed contract. Calling this endpoint is explicit approval.
+
+// buildHistoricalFeatherProxyRollback restores the previous topology contents
+// under a fresh monotonic revision and creates the namespaced approvals required
+// for every identity removed by the reverse transition.
+func buildHistoricalFeatherProxyRollback(current, previous Contract) ([]byte, []string, error) {
+	if len(current.FeatherProxyTopology) == 0 && len(previous.FeatherProxyTopology) == 0 { return nil, nil, nil }
+	if len(current.FeatherProxyTopology) == 0 || len(previous.FeatherProxyTopology) == 0 {
+		return nil, nil, fmt.Errorf("historical rollback cannot implicitly clear or recreate an initially untracked FeatherProxy topology")
+	}
+	live, err := topologyForContract(current)
+	if err != nil { return nil, nil, fmt.Errorf("read current FeatherProxy topology for historical rollback: %w", err) }
+	target, err := topologyForContract(previous)
+	if err != nil { return nil, nil, fmt.Errorf("read previous FeatherProxy topology for historical rollback: %w", err) }
+	if live.Revision == ^uint64(0) { return nil, nil, fmt.Errorf("FeatherProxy topology revision cannot be incremented for historical rollback") }
+	if sameFeatherProxyTopologyContent(live, target) {
+		target.Revision = live.Revision
+	} else {
+		target.Revision = live.Revision + 1
+	}
+	approvals := make([]string, 0)
+	previousPeers := make(map[string]struct{}, len(target.Peers))
+	for _, peer := range target.Peers { previousPeers[peer.ID] = struct{}{} }
+	for _, peer := range live.Peers {
+		if _, retained := previousPeers[peer.ID]; !retained { approvals = append(approvals, "featherproxy:peer:"+peer.ID) }
+	}
+	previousNetworks := make(map[string]featherProxyNetwork, len(target.Networks))
+	for _, network := range target.Networks { previousNetworks[network.ID] = network }
+	for _, network := range live.Networks {
+		oldNetwork, retained := previousNetworks[network.ID]
+		if !retained {
+			approvals = append(approvals, "featherproxy:network:"+network.ID)
+			continue
+		}
+		oldMembers := make(map[string]struct{}, len(oldNetwork.Members))
+		for _, member := range oldNetwork.Members { oldMembers[member.ServerUUID] = struct{}{} }
+		for _, member := range network.Members {
+			if _, retained := oldMembers[member.ServerUUID]; !retained {
+				approvals = append(approvals, "featherproxy:member:"+network.ID+":"+member.ServerUUID)
+			}
+		}
+	}
+	previousProxies := make(map[string]featherProxyProxy, len(target.Proxies))
+	for _, proxy := range target.Proxies { previousProxies[proxy.ID] = proxy }
+	for _, proxy := range live.Proxies {
+		oldProxy, retained := previousProxies[proxy.ID]
+		if !retained || oldProxy.NodeID != proxy.NodeID {
+			approvals = append(approvals, "featherproxy:proxy:"+proxy.ID)
+		}
+	}
+	document, err := json.Marshal(target)
+	if err != nil { return nil, nil, fmt.Errorf("encode historical FeatherProxy rollback topology: %w", err) }
+	return document, approvals, nil
+}
+
 func (m *Manager) RollbackTransaction(ctx context.Context,id string)(TransactionResult,error){
  if ctx==nil { ctx=context.Background() }
  if m==nil { return TransactionResult{},fmt.Errorf("network manager is not initialized") }
@@ -438,12 +492,11 @@ func (m *Manager) RollbackTransaction(ctx context.Context,id string)(Transaction
   for _,oldGroup:=range record.Previous.FailoverGroups{if oldGroup.ID==group.ID&&sameManagedFailoverConfig(oldGroup,group){retained=true;break}}
   if !retained{allowed=append(allowed,"failover:"+group.ID)}
  }
- oldTopology,oldErr:=topologyForContract(record.Previous)
- liveTopology,liveErr:=topologyForContract(current)
- if oldErr==nil&&liveErr==nil {
-  oldPeers:=make(map[string]struct{},len(oldTopology.Peers))
-  for _,peer:=range oldTopology.Peers { oldPeers[peer.ID]=struct{}{} }
-  for _,peer:=range liveTopology.Peers { if _,ok:=oldPeers[peer.ID];!ok { allowed=append(allowed,peer.ID) } }
- }
- return m.applyContractLocked(ctx,nil,record.Previous,allowed)
+ rollbackTarget := cloneContract(record.Previous)
+ rollbackTarget.Reservations = append([]Reservation(nil), current.Reservations...)
+ topologyDocument, topologyApprovals, topologyErr := buildHistoricalFeatherProxyRollback(current, rollbackTarget)
+ if topologyErr != nil { return TransactionResult{}, topologyErr }
+ if topologyDocument != nil { rollbackTarget.FeatherProxyTopology = topologyDocument }
+ allowed = append(allowed, topologyApprovals...)
+ return m.applyContractLocked(ctx,nil,rollbackTarget,allowed)
 }
