@@ -253,7 +253,7 @@ func TestCloudflareDNSProviderUsesDedicatedVerifiedTransport(t *testing.T) {
 	original := http.DefaultTransport
 	http.DefaultTransport = &http.Transport{TLSClientConfig:&tls.Config{MinVersion:tls.VersionTLS10}}
 	defer func(){ http.DefaultTransport = original }()
-	provider, err := NewCloudflareDNSProvider("zone-id","api-token",nil)
+	provider, err := NewCloudflareDNSProvider("api-token","zone-id",nil)
 	if err != nil { t.Fatal(err) }
 	transport, ok := provider.client.Transport.(*http.Transport)
 	if !ok || transport == http.DefaultTransport || transport.TLSClientConfig == nil || transport.TLSClientConfig.InsecureSkipVerify || transport.TLSClientConfig.MinVersion != tls.VersionTLS12 {
