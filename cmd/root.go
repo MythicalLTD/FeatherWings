@@ -323,6 +323,9 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 		})
 	}
 	contractStore, err := networkmanager.NewFileContractStore(filepath.Join(config.Get().System.RootDirectory, "network-contract.json"))
+	if err != nil { log.WithError(err).Fatal("failed to initialize network contract store"); return }
+	historyStore, err := networkmanager.NewFileTransactionHistoryStore(filepath.Join(config.Get().System.RootDirectory, "network-transactions.json"))
+	if err != nil { log.WithError(err).Fatal("failed to initialize network transaction history"); return }
 	if err != nil {
 		log.WithError(err).Fatal("failed to initialize network contract store")
 		return
@@ -333,6 +336,7 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 		AllocationFirewall: allocReconciler,
 		Store: contractStore,
 		Drivers: []networkmanager.Driver{networkmanager.NewFeatherProxyTopologyDriver(nil)},
+		HistoryStore: historyStore,
 		AllocationInventory: func(ctx context.Context) ([]networkmanager.AllocationBinding, error) {
 			servers:=manager.All();out:=make([]networkmanager.AllocationBinding,0)
 			for _,serv:=range servers {

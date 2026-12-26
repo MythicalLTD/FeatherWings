@@ -1,0 +1,139 @@
+package networkmanager
+
+import (
+ "bytes"
+ "context"
+ "encoding/json"
+ "fmt"
+ "io"
+ "os"
+ "path/filepath"
+ "strings"
+ "sync"
+ "time"
+)
+
+const transactionHistoryVersion = 1
+const maxTransactionHistoryEntries = 100
+const maxTransactionHistorySize = 32 << 20
+
+type TransactionRecord struct {
+ ID string `json:"id"`
+ StartedAt time.Time `json:"started_at"`
+ CompletedAt time.Time `json:"completed_at"`
+ Previous Contract `json:"previous"`
+ Desired Contract `json:"desired"`
+ Result TransactionResult `json:"result"`
+ Error string `json:"error,omitempty"`
+}
+
+type TransactionHistoryStore interface {
+ Load(context.Context) ([]TransactionRecord,error)
+ Save(context.Context,[]TransactionRecord) error
+}
+
+type transactionHistoryDocument struct {
+ Version int `json:"version"`
+ Transactions []TransactionRecord `json:"transactions"`
+}
+
+type FileTransactionHistoryStore struct { path string; mu sync.Mutex }
+
+func NewFileTransactionHistoryStore(path string) (*FileTransactionHistoryStore,error) {
+ path=filepath.Clean(strings.TrimSpace(path))
+ if path=="."||path==""||!filepath.IsAbs(path) { return nil,fmt.Errorf("transaction history path must be absolute") }
+ return &FileTransactionHistoryStore{path:path},nil
+}
+
+func (s *FileTransactionHistoryStore) Load(ctx context.Context) ([]TransactionRecord,error) {
+ if s==nil { return nil,fmt.Errorf("transaction history store is not initialized") }
+ if err:=ctx.Err();err!=nil{return nil,err}
+ s.mu.Lock();defer s.mu.Unlock()
+ info,err:=os.Lstat(s.path)
+ if os.IsNotExist(err){return []TransactionRecord{},nil}
+ if err!=nil{return nil,fmt.Errorf("stat transaction history: %w",err)}
+ if info.Mode()&os.ModeSymlink!=0||!info.Mode().IsRegular(){return nil,fmt.Errorf("transaction history must be a regular, non-symlink file")}
+ if info.Size()>maxTransactionHistorySize{return nil,fmt.Errorf("transaction history exceeds size limit")}
+ file,err:=os.Open(s.path);if err!=nil{return nil,err};defer file.Close()
+ data,err:=io.ReadAll(io.LimitReader(file,maxTransactionHistorySize+1));if err!=nil{return nil,err}
+ if len(data)>maxTransactionHistorySize{return nil,fmt.Errorf("transaction history exceeds size limit")}
+ decoder:=json.NewDecoder(bytes.NewReader(data));decoder.DisallowUnknownFields()
+ var doc transactionHistoryDocument
+ if err:=decoder.Decode(&doc);err!=nil{return nil,fmt.Errorf("decode transaction history: %w",err)}
+ var trailing any
+ if err:=decoder.Decode(&trailing);err!=io.EOF{return nil,fmt.Errorf("transaction history contains trailing data")}
+ if doc.Version!=transactionHistoryVersion{return nil,fmt.Errorf("unsupported transaction history version %d",doc.Version)}
+ if len(doc.Transactions)>maxTransactionHistoryEntries{return nil,fmt.Errorf("transaction history contains too many entries")}
+ for _,record:=range doc.Transactions {
+  if strings.TrimSpace(record.ID)==""{return nil,fmt.Errorf("transaction history entry has no ID")}
+  if err:=ValidateContract(record.Previous);err!=nil{return nil,fmt.Errorf("invalid previous contract in transaction %s: %w",record.ID,err)}
+  if err:=ValidateContract(record.Desired);err!=nil{return nil,fmt.Errorf("invalid desired contract in transaction %s: %w",record.ID,err)}
+ }
+ return doc.Transactions,nil
+}
+
+func (s *FileTransactionHistoryStore) Save(ctx context.Context,records []TransactionRecord) error {
+ if s==nil{return fmt.Errorf("transaction history store is not initialized")}
+ if err:=ctx.Err();err!=nil{return err}
+ if len(records)>maxTransactionHistoryEntries{records=records[:maxTransactionHistoryEntries]}
+ var encoded bytes.Buffer
+ enc:=json.NewEncoder(&encoded);enc.SetEscapeHTML(false)
+ if err:=enc.Encode(transactionHistoryDocument{Version:transactionHistoryVersion,Transactions:records});err!=nil{return err}
+ data:=bytes.TrimSuffix(encoded.Bytes(),[]byte("\n"))
+ if len(data)>maxTransactionHistorySize{return fmt.Errorf("transaction history exceeds size limit")}
+ s.mu.Lock();defer s.mu.Unlock()
+ dir:=filepath.Dir(s.path)
+ if err:=os.MkdirAll(dir,0700);err!=nil{return err}
+ if info,err:=os.Lstat(s.path);err==nil {
+  if info.Mode()&os.ModeSymlink!=0||!info.Mode().IsRegular(){return fmt.Errorf("transaction history must be a regular, non-symlink file")}
+ } else if !os.IsNotExist(err){return err}
+ tmp,err:=os.CreateTemp(dir,".network-transactions-*");if err!=nil{return err}
+ name:=tmp.Name();cleanup:=func(){_ = os.Remove(name)}
+ if err:=tmp.Chmod(0600);err!=nil{_ = tmp.Close();cleanup();return err}
+ if _,err:=tmp.Write(data);err!=nil{_ = tmp.Close();cleanup();return err}
+ if err:=tmp.Sync();err!=nil{_ = tmp.Close();cleanup();return err}
+ if err:=tmp.Close();err!=nil{cleanup();return err}
+ if err:=ctx.Err();err!=nil{cleanup();return err}
+ if err:=os.Rename(name,s.path);err!=nil{cleanup();return err}
+ d,err:=os.Open(dir);if err!=nil{return err};defer d.Close()
+ return d.Sync()
+}
+
+func (m *Manager) ListTransactions(ctx context.Context) ([]TransactionRecord,error) {
+ if m==nil||m.historyStore==nil{return []TransactionRecord{},nil}
+ return m.historyStore.Load(ctx)
+}
+func (m *Manager) GetTransaction(ctx context.Context,id string)(TransactionRecord,bool,error) {
+ records,err:=m.ListTransactions(ctx);if err!=nil{return TransactionRecord{},false,err}
+ for _,record:=range records{if record.ID==id{return record,true,nil}}
+ return TransactionRecord{},false,nil
+}
+func (m *Manager) appendTransactionRecord(ctx context.Context,record TransactionRecord)error{
+ if m==nil||m.historyStore==nil{return nil}
+ records,err:=m.historyStore.Load(ctx);if err!=nil{return err}
+ records=append([]TransactionRecord{record},records...)
+ if len(records)>maxTransactionHistoryEntries{records=records[:maxTransactionHistoryEntries]}
+ return m.historyStore.Save(ctx,records)
+}
+
+// RollbackTransaction restores the previous contract only if no later change has
+// altered the managed contract. Calling this endpoint is explicit approval.
+func (m *Manager) RollbackTransaction(ctx context.Context,id string)(TransactionResult,error){
+ record,found,err:=m.GetTransaction(ctx,id);if err!=nil{return TransactionResult{},err}
+ if !found{return TransactionResult{},fmt.Errorf("network transaction %q not found",id)}
+ if !record.Result.Committed{return TransactionResult{},fmt.Errorf("network transaction %q did not commit",id)}
+ current:=m.CurrentContract()
+ currentJSON,_:=json.Marshal(current);desiredJSON,_:=json.Marshal(record.Desired)
+ if !bytes.Equal(currentJSON,desiredJSON){return TransactionResult{},fmt.Errorf("network contract changed since transaction %q; refusing stale rollback",id)}
+ oldIDs:=make(map[string]struct{},len(record.Previous.Endpoints))
+ for _,endpoint:=range record.Previous.Endpoints{oldIDs[endpoint.ID]=struct{}{}}
+ allowed:=make([]string,0)
+ for _,endpoint:=range current.Endpoints{if _,ok:=oldIDs[endpoint.ID];!ok{allowed=append(allowed,endpoint.ID)}}
+ oldTopology,oldErr:=topologyForContract(record.Previous);liveTopology,liveErr:=topologyForContract(current)
+ if oldErr==nil&&liveErr==nil{
+  oldPeers:=make(map[string]struct{},len(oldTopology.Peers))
+  for _,peer:=range oldTopology.Peers{oldPeers[peer.ID]=struct{}{}}
+  for _,peer:=range liveTopology.Peers{if _,ok:=oldPeers[peer.ID];!ok{allowed=append(allowed,peer.ID)}}
+ }
+ return m.ApplyContract(ctx,nil,record.Previous,allowed)
+}

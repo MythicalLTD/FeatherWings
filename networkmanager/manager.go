@@ -43,6 +43,7 @@ type Options struct {
 	Allocations func() []AllocationBinding
 	AllocationInventory func(context.Context) ([]AllocationBinding, error)
 	Store ContractStore
+	HistoryStore TransactionHistoryStore
 	Drivers []Driver
 }
 
@@ -85,6 +86,7 @@ type Manager struct {
 	allocations func() []AllocationBinding
 	allocationInventory func(context.Context) ([]AllocationBinding, error)
 	store ContractStore
+	historyStore TransactionHistoryStore
 	mu sync.RWMutex
 	contract Contract
 	coordinator *Coordinator
@@ -172,7 +174,8 @@ func New(options Options) (*Manager, error) {
 	if err != nil { return nil, fmt.Errorf("resolve protected network listeners: %w", err) }
 	if err := validateEffectiveReservationOverlaps(effective, reservationNodeID); err != nil { return nil, fmt.Errorf("resolved protected network listeners conflict: %w", err) }
 	if persistMergedReservations && options.Store != nil { if err := options.Store.Save(context.Background(), current); err != nil { return nil, fmt.Errorf("persist protected network listeners: %w", err) } }
-	return &Manager{inspector:inspector,protected:effective,allocationFirewall:options.AllocationFirewall,allocations:options.Allocations,allocationInventory:options.AllocationInventory,store:options.Store,contract:cloneContract(current),coordinator:coordinator,localNodeID:localNodeID,provisionalNodeID:provisionalNodeID,proxyBaselineUnavailable:proxyBaselineUnavailable},nil
+	if options.HistoryStore != nil { if _, err := options.HistoryStore.Load(context.Background()); err != nil { return nil, fmt.Errorf("load network transaction history: %w", err) } }
+	return &Manager{inspector:inspector,protected:effective,allocationFirewall:options.AllocationFirewall,allocations:options.Allocations,allocationInventory:options.AllocationInventory,store:options.Store,historyStore:options.HistoryStore,contract:cloneContract(current),coordinator:coordinator,localNodeID:localNodeID,provisionalNodeID:provisionalNodeID,proxyBaselineUnavailable:proxyBaselineUnavailable},nil
 }
 
 func inspectFresh(inspector Inspector, ctx context.Context) (HostSnapshot, error) {
@@ -357,6 +360,7 @@ func (m *Manager) applyContractLocked(ctx context.Context, coordinator *Coordina
 		if localNodeID == "" { localNodeID = m.provisionalNodeID }
 		if localNodeID == "" { topology,decodeErr:=topologyForContract(desired);if decodeErr!=nil{return TransactionResult{},decodeErr};if len(topology.Peers)==1{localNodeID=topology.Peers[0].ID} }
 	}
+	startedAt := time.Now().UTC()
 	transaction,err:=coordinator.Prepare(ctx,previous,desired,allowedRemovals);if err!=nil{return TransactionResult{},err}
 	for _, plan := range transaction.DriverPlans {
 		if plan.featherProxyNodeID == "" { continue }
@@ -500,6 +504,12 @@ func (m *Manager) applyContractLocked(ctx context.Context, coordinator *Coordina
 		}
 		m.protected = appendUniqueReservations(m.protected, uncertain)
 		m.proxyBaselineUnavailable = true
+	}
+	if result.TransactionID == "" { result.TransactionID = transaction.ID }
+	record := TransactionRecord{ID:transaction.ID, StartedAt:startedAt, CompletedAt:time.Now().UTC(), Previous:cloneContract(previous), Desired:cloneContract(desired), Result:result}
+	if err != nil { record.Error = err.Error() }
+	if historyErr := m.appendTransactionRecord(context.WithoutCancel(ctx), record); historyErr != nil {
+		if err == nil { err = fmt.Errorf("transaction %s completed but history could not be persisted: %w", transaction.ID, historyErr) } else { err = fmt.Errorf("%w; persist transaction history: %v", err, historyErr) }
 	}
 	return result,err
 }

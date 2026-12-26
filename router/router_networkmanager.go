@@ -239,3 +239,62 @@ func postNetworkManagerApply(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, result)
 }
+
+
+// getNetworkManagerTransactions returns the durable, bounded transaction history.
+// @Summary Network Manager transaction history
+// @Tags Network
+// @Produce json
+// @Success 200 {array} networkmanager.TransactionRecord
+// @Failure 503 {object} ErrorResponse
+// @Security NodeToken
+// @Router /api/network/manager/transactions [get]
+func getNetworkManagerTransactions(c *gin.Context) {
+ manager:=networkmanager.Default()
+ if manager==nil { c.AbortWithStatusJSON(http.StatusServiceUnavailable,ErrorResponse{Error:"network manager is not initialized"});return }
+ records,err:=manager.ListTransactions(c.Request.Context())
+ if err!=nil { c.AbortWithStatusJSON(http.StatusServiceUnavailable,ErrorResponse{Error:err.Error()});return }
+ c.JSON(http.StatusOK,records)
+}
+
+// getNetworkManagerTransaction returns a single transaction record.
+// @Summary Get Network Manager transaction
+// @Tags Network
+// @Produce json
+// @Param id path string true "Transaction ID"
+// @Success 200 {object} networkmanager.TransactionRecord
+// @Failure 404 {object} ErrorResponse
+// @Failure 503 {object} ErrorResponse
+// @Security NodeToken
+// @Router /api/network/manager/transactions/{id} [get]
+func getNetworkManagerTransaction(c *gin.Context) {
+ manager:=networkmanager.Default()
+ if manager==nil { c.AbortWithStatusJSON(http.StatusServiceUnavailable,ErrorResponse{Error:"network manager is not initialized"});return }
+ record,found,err:=manager.GetTransaction(c.Request.Context(),c.Param("id"))
+ if err!=nil { c.AbortWithStatusJSON(http.StatusServiceUnavailable,ErrorResponse{Error:err.Error()});return }
+ if !found { c.AbortWithStatusJSON(http.StatusNotFound,ErrorResponse{Error:"network transaction not found"});return }
+ c.JSON(http.StatusOK,record)
+}
+
+// postNetworkManagerTransactionRollback explicitly restores the previous contract.
+// @Summary Roll back a Network Manager transaction
+// @Tags Network
+// @Produce json
+// @Param id path string true "Transaction ID"
+// @Success 200 {object} networkmanager.TransactionResult
+// @Failure 404 {object} ErrorResponse
+// @Failure 409 {object} ErrorResponse
+// @Failure 503 {object} ErrorResponse
+// @Security NodeToken
+// @Router /api/network/manager/transactions/{id}/rollback [post]
+func postNetworkManagerTransactionRollback(c *gin.Context) {
+ manager:=networkmanager.Default()
+ if manager==nil { c.AbortWithStatusJSON(http.StatusServiceUnavailable,ErrorResponse{Error:"network manager is not initialized"});return }
+ result,err:=manager.RollbackTransaction(c.Request.Context(),c.Param("id"))
+ if err!=nil {
+  status:=http.StatusConflict
+  if strings.Contains(err.Error(),"not found") { status=http.StatusNotFound }
+  c.AbortWithStatusJSON(status,ErrorResponse{Error:err.Error()});return
+ }
+ c.JSON(http.StatusOK,result)
+}
