@@ -115,16 +115,16 @@ definitions:
     type: object
   backup.AdapterType:
     enum:
-    - restic
     - kopia
+    - restic
     - wings
     - s3
     - pbs
     - resumable
     type: string
     x-enum-varnames:
-    - ResticAdapter
     - KopiaAdapter
+    - ResticAdapter
     - LocalBackupAdapter
     - S3BackupAdapter
     - PBSBackupAdapter
