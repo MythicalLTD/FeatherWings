@@ -89,7 +89,7 @@ func (d *IPForwardingDriver) Plan(ctx context.Context,previous,desired Contract)
 	}
 	if d.configPath != "" && runtime.GOOS == "linux" {
 		state.ConfigPath = d.configPath
-		baseline, existed, _, err := readForwardingConfig(d.configPath)
+		baseline, existed, err := readForwardingConfig(d.configPath)
 		if err != nil { return DriverPlan{}, err }
 		expectedPrevious := renderForwardingConfig(forwardingTargets(previous.ManagedForwarding))
 		if existed && !bytes.Equal(baseline, expectedPrevious) {
