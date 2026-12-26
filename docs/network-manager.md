@@ -100,7 +100,7 @@ Host-mutating backends implement `Driver` with `Plan`, `Preflight`, `Apply`, `He
 
 The FeatherProxy topology driver is registered at Wings startup. The existing Panel request `PUT /api/featherproxy/topology` is intercepted and routed through the Network Manager. It verifies the live revision before applying, preserves peer public keys and public endpoints, network subnets and assigned server IPs, and public L4 listener identities. Internal mesh addresses, relay selection, keepalive, private proxy targets, and routing policy may change within those invariants.
 
-FeatherProxy rollback restores the previous topology contents under a new monotonically increasing revision, then updates the persisted contract to the revision confirmed by the agent. If the agent cannot confirm rollback, the manager reports the error and does not claim that the node is synchronized. An in-flight journal is persisted before the first driver mutation and updated after commit or rollback. If Wings exits mid-transaction, the next startup blocks new mutations. If the desired contract was already persisted after all health checks, the journal is completed automatically; otherwise the authenticated verify-recovery endpoint must confirm that every driver matches the previous contract. Divergent state remains blocked for manual repair: inspect the transaction and driver status, restore the host to the recorded previous contract using the host's normal administrative tools, then call verify-recovery again. The endpoint deliberately does not overwrite unknown external state.
+FeatherProxy rollback restores the previous topology contents under a new monotonically increasing revision, then updates the persisted contract to the revision confirmed by the agent. If the agent cannot confirm rollback, the manager reports the error and does not claim that the node is synchronized. An in-flight journal is persisted before the first driver mutation and updated after commit or rollback. If Wings exits mid-transaction, the next startup blocks new mutations. If the desired contract was already persisted after all health checks, the journal is completed automatically; otherwise the authenticated verify-recovery endpoint must confirm that every driver matches the previous contract. Divergent state remains blocked for manual repair.
 
 The existing allocation firewall remains a separate reconciler and owns its `FEATHER-ALLOC` chains under Docker's `DOCKER-USER` chain when iptables is available. The Network Manager additionally registers dedicated drivers for virtual links/addresses, policy routes, explicit IP forwarding, nftables firewall/DNAT/SNAT, Docker networks, and FeatherProxy topology. It does not modify UFW, firewalld, Docker-owned tables, physical interfaces, global routing tables, or tunnel configuration. UFW/firewalld are detected but remain independently authoritative; a rule accepted by the Network Manager table can still be dropped by another base chain.
 
@@ -125,7 +125,7 @@ All endpoints are protected by the Wings node authorization middleware.
 
 ## Contract persistence
 
-The endpoint contract is stored in `system.root_directory/network-contract.json`, written through a temporary file and atomic rename with mode `0600`. The file is schema-versioned and rejects symlinks, unknown fields, oversized content, trailing data, and invalid contracts. Public endpoint identities (including DNS hostnames) are protected metadata; no DNS provider is configured or modified by Wings in this implementation. A dedicated endpoint/DNS driver is still required before those contracts can create or update DNS records.
+The endpoint contract is stored in `system.root_directory/network-contract.json`, written through a temporary file and atomic rename with mode `0600`. The file is schema-versioned and rejects symlinks, unknown fields, oversized content, trailing data, and invalid contracts. Public endpoint identities (including DNS hostnames) remain protected metadata. Managed DNS records are separate explicit resources and are reconciled through the configured DNS provider.
 
 Topology removals require explicit approval through HTTP query parameters, separate from the topology body. Repeat `approve_removal` once for each approved identity. For example:
 
@@ -159,3 +159,35 @@ IP forwarding is global host state and is never enabled implicitly. To allow IPv
 ### Outbound SNAT and masquerade
 
 Declare `managed_snat_rules` for traffic leaving private networks. Use `to_address` for fixed SNAT or omit it for masquerade; an output interface is mandatory. Every rule must specify a source or destination CIDR so translation cannot accidentally affect all host traffic. IPv4/IPv6 forwarding must already be enabled or explicitly set in `managed_forwarding`.
+
+### Managed DNS records
+
+Cloudflare is the first supported DNS provider. Configure it under `system.network_manager.dns`; keep the token in an environment variable or a root-readable `file://` secret rather than a literal in the YAML file:
+
+```yaml
+system:
+  network_manager:
+    dns:
+      provider: cloudflare
+      zone_id: YOUR_CLOUDFLARE_ZONE_ID
+      api_token: "$CLOUDFLARE_API_TOKEN"
+```
+
+The contract can declare `managed_dns_records` with stable IDs, lowercase fully-qualified names, record types `A`, `AAAA`, `CNAME`, or `TXT`, content, TTL (`1` for automatic or `60`–`86400` seconds), and optional Cloudflare proxying for A/AAAA/CNAME records. Example:
+
+```json
+{
+  "managed_dns_records": [
+    {
+      "id": "panel-web",
+      "name": "panel.example.com",
+      "type": "A",
+      "content": "203.0.113.10",
+      "ttl": 300,
+      "proxied": true
+    }
+  ]
+}
+```
+
+Every managed record is tagged with a provider comment containing its Network Manager ID. The driver never adopts or deletes an unowned record, rejects unexpected duplicates and drift, rechecks provider state before mutation, and includes create/update/delete operations in transaction rollback. Changing or removing an existing record requires explicit approval (`dns:<id>`). The Cloudflare token needs DNS edit permission for the configured zone. No DNS records are changed unless they are explicitly declared in the contract.

@@ -40,8 +40,8 @@ import (
 	"github.com/mythicalltd/featherwings/internal/cron"
 	"github.com/mythicalltd/featherwings/internal/database"
 	"github.com/mythicalltd/featherwings/internal/network"
-	"github.com/mythicalltd/featherwings/networkmanager"
 	"github.com/mythicalltd/featherwings/loggers/cli"
+	"github.com/mythicalltd/featherwings/networkmanager"
 	"github.com/mythicalltd/featherwings/remote"
 	"github.com/mythicalltd/featherwings/router"
 	"github.com/mythicalltd/featherwings/server"
@@ -301,7 +301,9 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 	autoTLS, _ := cmd.Flags().GetBool("auto-tls")
 	if autoTLS {
 		tlsHostname, _ := cmd.Flags().GetString("tls-hostname")
-		if tlsHostname == "" { autoTLS = false }
+		if tlsHostname == "" {
+			autoTLS = false
+		}
 	}
 	if autoTLS {
 		protectedPorts = append(protectedPorts, networkmanager.Reservation{
@@ -317,44 +319,81 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 	}
 	for _, configured := range config.Get().System.NetworkManager.ProtectedPorts {
 		protocol := networkmanager.Protocol(strings.ToLower(strings.TrimSpace(configured.Protocol)))
-		if protocol == "" { protocol = networkmanager.ProtocolTCP }
+		if protocol == "" {
+			protocol = networkmanager.ProtocolTCP
+		}
 		protectedPorts = append(protectedPorts, networkmanager.Reservation{
 			Name: configured.Name, Address: configured.Address, Port: configured.Port, Protocol: protocol, Owner: configured.Owner,
 		})
 	}
 	contractStore, err := networkmanager.NewFileContractStore(filepath.Join(config.Get().System.RootDirectory, "network-contract.json"))
-	if err != nil { log.WithError(err).Fatal("failed to initialize network contract store"); return }
+	if err != nil {
+		log.WithError(err).Fatal("failed to initialize network contract store")
+		return
+	}
 	historyStore, err := networkmanager.NewFileTransactionHistoryStore(filepath.Join(config.Get().System.RootDirectory, "network-transactions.json"))
-	if err != nil { log.WithError(err).Fatal("failed to initialize network transaction history"); return }
+	if err != nil {
+		log.WithError(err).Fatal("failed to initialize network transaction history")
+		return
+	}
+	forwardingDriver := networkmanager.NewIPForwardingDriver(nil)
+
 	dockerNetworkDriver, dockerNetworkDriverErr := networkmanager.NewDockerNetworkDriverFromEnvironment()
 	if dockerNetworkDriverErr != nil {
 		log.WithError(dockerNetworkDriverErr).Warn("Docker Network Manager integration is unavailable")
 	}
+	dnsConfig := config.Get().System.NetworkManager.DNS
+	var dnsProvider networkmanager.DNSRecordProvider
+	switch strings.ToLower(strings.TrimSpace(dnsConfig.Provider)) {
+	case "":
+	case "cloudflare":
+		token, expandErr := config.Expand(dnsConfig.APIToken)
+		if expandErr != nil {
+			log.WithError(expandErr).Fatal("failed to resolve Cloudflare DNS API token")
+			return
+		}
+		dnsProvider, err = networkmanager.NewCloudflareDNSProvider(dnsConfig.ZoneID, token, nil)
+		if err != nil {
+			log.WithError(err).Fatal("failed to initialize Cloudflare DNS provider")
+			return
+		}
+	default:
+		log.WithField("provider", dnsConfig.Provider).Fatal("unsupported Network Manager DNS provider")
+		return
+	}
 	networkManager, err := networkmanager.New(networkmanager.Options{
-		ProtectedPorts: protectedPorts,
+		ProtectedPorts:     protectedPorts,
 		AllocationFirewall: allocReconciler,
-		Store: contractStore,
+		Store:              contractStore,
 		Drivers: []networkmanager.Driver{
 			networkmanager.NewIPLinkDriver(nil),
-			networkmanager.NewIPForwardingDriver(nil),
+			forwardingDriver,
 			networkmanager.NewIPRouteDriver(nil),
 			dockerNetworkDriver,
 			networkmanager.NewNFTablesDriver(nil),
 			networkmanager.NewFeatherProxyTopologyDriver(nil),
+			networkmanager.NewDNSDriver(dnsProvider),
 		},
 		HistoryStore: historyStore,
 		AllocationInventory: func(ctx context.Context) ([]networkmanager.AllocationBinding, error) {
-			servers:=manager.All();out:=make([]networkmanager.AllocationBinding,0)
-			for _,serv:=range servers {
-				allocation:=serv.Config().AllocationsSnapshot()
-				out=append(out,networkmanager.BindingsFromAllocations(serv.ID(),allocation)...)
-				if published,ok:=serv.Environment.(interface{PublishedPortBindings(context.Context)([]environment.PublishedPortBinding,error)});ok{
-					bindings,inspectErr:=published.PublishedPortBindings(ctx)
-					if inspectErr!=nil{return nil,fmt.Errorf("inspect effective Docker port bindings for server %s: %w",serv.ID(),inspectErr)}
-					for _,binding:=range bindings{out=append(out,networkmanager.AllocationBinding{ServerID:serv.ID(),Address:binding.Address,Port:binding.Port,Protocol:networkmanager.Protocol(binding.Protocol)})}
+			servers := manager.All()
+			out := make([]networkmanager.AllocationBinding, 0)
+			for _, serv := range servers {
+				allocation := serv.Config().AllocationsSnapshot()
+				out = append(out, networkmanager.BindingsFromAllocations(serv.ID(), allocation)...)
+				if published, ok := serv.Environment.(interface {
+					PublishedPortBindings(context.Context) ([]environment.PublishedPortBinding, error)
+				}); ok {
+					bindings, inspectErr := published.PublishedPortBindings(ctx)
+					if inspectErr != nil {
+						return nil, fmt.Errorf("inspect effective Docker port bindings for server %s: %w", serv.ID(), inspectErr)
+					}
+					for _, binding := range bindings {
+						out = append(out, networkmanager.AllocationBinding{ServerID: serv.ID(), Address: binding.Address, Port: binding.Port, Protocol: networkmanager.Protocol(binding.Protocol)})
+					}
 				}
 			}
-			return out,nil
+			return out, nil
 		},
 	})
 	if err != nil {
@@ -364,7 +403,7 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 	networkmanager.SetDefault(networkManager)
 	go networkManager.RunFailoverMonitor(cmd.Context(), networkmanager.FailoverMonitorOptions{
 		ProbeRunner: networkmanager.ICMPFailoverProbeRunner{},
-		Interval: time.Second,
+		Interval:    time.Second,
 		OnUpdate: func(status networkmanager.FailoverStatus, monitorErr error) {
 			if monitorErr != nil {
 				log.WithError(monitorErr).WithField("failover_group", status.GroupID).Error("network path failover failed")
