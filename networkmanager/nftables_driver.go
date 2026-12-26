@@ -115,6 +115,9 @@ func (d *NFTablesDriver) Rollback(ctx context.Context, _ DriverPlan, token Rollb
 	if err := json.Unmarshal(token, &rollback); err != nil { return fmt.Errorf("decode nftables rollback token: %w", err) }
 	path, err := d.runner.LookPath("nft")
 	if err != nil { return fmt.Errorf("locate nftables for rollback: %w", err) }
+	if err := d.verifyTable(ctx, path, rollback.Desired); err != nil {
+		return fmt.Errorf("refusing nftables rollback because managed state drifted: %w", err)
+	}
 	script, err := d.buildScript(ctx, path, rollback.Previous)
 	if err != nil { return err }
 	input, ok := d.runner.(InputCommandRunner)
@@ -324,10 +327,14 @@ func validateManagedFirewallRule(rule ManagedFirewallRule)error{
 	if rule.Protocol!=""&&rule.Protocol!=ProtocolTCP&&rule.Protocol!=ProtocolUDP{return fmt.Errorf("managed firewall rule %q protocol must be tcp or udp",rule.ID)}
 	if (rule.SourcePort>0||rule.DestinationPort>0)&&rule.Protocol==""{return fmt.Errorf("managed firewall rule %q needs tcp or udp when matching ports",rule.ID)}
 	hasSelector:=rule.Source!=""||rule.Destination!=""||rule.Protocol!=""||rule.SourcePort!=0||rule.DestinationPort!=0||rule.InputInterface!=""||rule.OutputInterface!=""
+	selectorFamily:=0
 	for label,value:=range map[string]string{"source":rule.Source,"destination":rule.Destination}{
 		if value==""{continue};prefix,err:=netip.ParsePrefix(value)
 		if err!=nil||prefix!=prefix.Masked(){return fmt.Errorf("managed firewall rule %q %s must be a canonical CIDR",rule.ID,label)}
-		if rule.Family!=0&&familyForAddr(prefix.Addr())!=rule.Family{return fmt.Errorf("managed firewall rule %q %s family does not match",rule.ID,label)}
+		family:=familyForAddr(prefix.Addr())
+		if rule.Family!=0&&family!=rule.Family{return fmt.Errorf("managed firewall rule %q %s family does not match",rule.ID,label)}
+		if selectorFamily!=0&&selectorFamily!=family{return fmt.Errorf("managed firewall rule %q source and destination address families differ",rule.ID)}
+		selectorFamily=family
 	}
 	for label,port:=range map[string]int{"source":rule.SourcePort,"destination":rule.DestinationPort}{if port<0||port>65535{return fmt.Errorf("managed firewall rule %q %s port is invalid",rule.ID,label)}}
 	if !validOptionalInterfaceName(rule.InputInterface)||!validOptionalInterfaceName(rule.OutputInterface){return fmt.Errorf("managed firewall rule %q has an invalid interface selector",rule.ID)}

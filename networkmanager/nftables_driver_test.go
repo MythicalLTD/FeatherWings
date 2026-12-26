@@ -39,3 +39,13 @@ func TestNFTablesRenderingUsesDedicatedTableAndOwnedRuleIDs(t *testing.T) {
 	if !strings.Contains(pre,"prerouting ip daddr 203.0.113.10 udp dport 27015 dnat to 10.80.0.10:27015"){t.Fatalf("unexpected NAT rule: %s",pre)}
 	if !strings.Contains(forward,"forward ct status dnat ip daddr 10.80.0.10 udp dport 27015 accept"){t.Fatalf("unexpected forward rule: %s",forward)}
 }
+
+func TestManagedFirewallRuleRejectsMixedAddressFamilies(t *testing.T) {
+	rule := ManagedFirewallRule{
+		ID:"mixed-family", Direction:"input", Action:"accept",
+		Source:"192.0.2.0/24", Destination:"2001:db8::/32",
+	}
+	if err:=validateManagedFirewallRule(rule);err==nil||!strings.Contains(err.Error(),"families differ") {
+		t.Fatalf("expected mixed address family rejection, got %v",err)
+	}
+}
