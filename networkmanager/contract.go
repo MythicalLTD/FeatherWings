@@ -648,28 +648,23 @@ func isWildcard(address string) bool {
 
 // mergeProtectedReservations preserves previously protected listeners and appends new configured ones.
 // Custom reservations cannot be removed or changed implicitly. Built-in Wings listeners may move; their old identities remain protected.
+// mergeProtectedReservations preserves explicit custom reservations while
+// replacing configuration-derived built-in Wings listeners with the current
+// startup configuration. A process restart closes the old listener sockets, so
+// stale built-in addresses must not remain protected indefinitely.
 func mergeProtectedReservations(previous, configured []Reservation) ([]Reservation, error) {
-	merged := append([]Reservation(nil), previous...)
-	byName := make(map[string]Reservation, len(previous))
+	merged := make([]Reservation, 0, len(previous)+len(configured))
+	byName := make(map[string]Reservation, len(previous)+len(configured))
 	for _, reservation := range previous {
+		if isBuiltInWingsReservation(reservation) { continue }
 		if _, exists := byName[reservation.Name]; exists { return nil, fmt.Errorf("duplicate stored protected port name %q", reservation.Name) }
 		byName[reservation.Name] = reservation
+		merged = append(merged, reservation)
 	}
 	for _, reservation := range configured {
 		if existing, exists := byName[reservation.Name]; exists {
 			if sameReservation(existing, reservation) { continue }
-			if !isBuiltInWingsReservation(reservation) { return nil, fmt.Errorf("protected port %q changed; an explicit migration is required", reservation.Name) }
-		}
-		alreadyPresent := false
-		for _, existing := range merged { if sameReservation(existing, reservation) { alreadyPresent = true; break } }
-		if alreadyPresent { continue }
-		if _, nameTaken := byName[reservation.Name]; nameTaken {
-			digest := sha256.Sum256([]byte(normalizeAddress(reservation.Address) + "|" + fmt.Sprint(reservation.Port) + "|" + string(reservation.Protocol)))
-			reservation.Name += "-config-" + hex.EncodeToString(digest[:4])
-			if existing, exists := byName[reservation.Name]; exists {
-				if sameReservation(existing, reservation) { continue }
-				return nil, fmt.Errorf("cannot preserve changed built-in listener %q: generated reservation name is already in use", reservation.Name)
-			}
+			return nil, fmt.Errorf("configured protected port %q conflicts with an explicit reservation", reservation.Name)
 		}
 		byName[reservation.Name] = reservation
 		merged = append(merged, reservation)
@@ -683,6 +678,7 @@ func isBuiltInWingsReservation(r Reservation) bool {
 }
 
 func isBuiltInWingsName(name string) bool {
+	if index := strings.Index(name, "-config-"); index >= 0 { name = name[:index] }
 	switch name {
 	case "wings-api", "wings-sftp", "wings-fastdl", "wings-metrics", "wings-auto-tls-http-challenge", "wings-pprof": return true
 	default: return false

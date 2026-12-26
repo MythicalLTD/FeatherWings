@@ -122,7 +122,7 @@ func New(options Options) (*Manager, error) {
 		if err:=cacheContractTopology(&current);err!=nil{return nil,fmt.Errorf("validate current FeatherProxy topology: %w",err)}
 		if err:=ValidateContract(current);err!=nil{return nil,fmt.Errorf("stored network contract conflicts with current configuration: %w",err)}
 		if err:=ValidateTransition(stored,current,nil);err!=nil{return nil,fmt.Errorf("network contract migration is required: %w",err)}
-		persistMergedReservations = len(merged) > len(stored.Reservations)
+		persistMergedReservations = !contractsPersistedEqual(Contract{Reservations: merged}, Contract{Reservations: stored.Reservations})
 	}
 	localNodeID := ""
 	provisionalNodeID := ""

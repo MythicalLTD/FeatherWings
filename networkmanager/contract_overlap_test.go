@@ -81,14 +81,20 @@ func TestFindAllocationConflictsResolvesHostnameReservations(t *testing.T) {
 	if len(conflicts) != 1 { t.Fatalf("expected hostname-resolved allocation conflict, got %#v", conflicts) }
 }
 
-func TestMergeProtectedReservationsAllowsBuiltInListenerRebind(t *testing.T) {
-	previous := []Reservation{{Name: "wings-api", Address: "0.0.0.0", Port: 8080, Protocol: ProtocolTCP, Owner: "featherwings"}}
-	configured := []Reservation{{Name: "wings-api", Address: "127.0.0.1", Port: 8080, Protocol: ProtocolTCP, Owner: "featherwings"}}
+func TestMergeProtectedReservationsReplacesMovedBuiltInListener(t *testing.T) {
+	previous := []Reservation{
+		{Name:"wings-api",Address:"0.0.0.0",Port:8080,Protocol:ProtocolTCP,Owner:"featherwings"},
+		{Name:"wings-api-config-deadbeef",Address:"127.0.0.1",Port:8080,Protocol:ProtocolTCP,Owner:"featherwings"},
+		{Name:"custom-agent",Address:"127.0.0.1",Port:9000,Protocol:ProtocolTCP,Owner:"operator"},
+	}
+	configured := []Reservation{{Name:"wings-api",Address:"127.0.0.1",Port:8081,Protocol:ProtocolTCP,Owner:"featherwings"}}
 	merged, err := mergeProtectedReservations(previous, configured)
-	if err != nil { t.Fatalf("expected built-in listener rebind to be retained, got %v", err) }
-	if len(merged) != 2 { t.Fatalf("expected old and new listener identities to remain protected, got %d", len(merged)) }
-	if merged[0].Name != "wings-api" || merged[1].Name == "wings-api" { t.Fatalf("expected original name and stable alias, got %#v", merged) }
-	if err := ValidateContract(Contract{Reservations: merged}); err != nil { t.Fatalf("historical and active identities for one built-in listener should validate: %v", err) }
+	if err != nil { t.Fatalf("expected built-in listener move to be accepted, got %v", err) }
+	if len(merged)!=2 { t.Fatalf("expected stale built-in identities removed and custom reservation preserved, got %#v",merged) }
+	if merged[0].Name!="custom-agent" || merged[1].Name!="wings-api" || merged[1].Port!=8081 {
+		t.Fatalf("unexpected merged listener reservations: %#v",merged)
+	}
+	if err := ValidateContract(Contract{Reservations:merged}); err != nil { t.Fatalf("merged current reservations should validate: %v",err) }
 }
 
 
