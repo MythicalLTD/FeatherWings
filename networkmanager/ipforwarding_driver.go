@@ -157,11 +157,25 @@ func (d *IPForwardingDriver) Apply(ctx context.Context,plan DriverPlan)(Rollback
 }
 
 func (d *IPForwardingDriver) HealthCheckPlan(ctx context.Context, desired Contract, plan DriverPlan) error {
+	if err := d.HealthCheck(ctx, desired); err != nil { return err }
+	if len(plan.Opaque) == 0 { return nil }
+	var state forwardingState
+	if err := json.Unmarshal(plan.Opaque, &state); err != nil { return fmt.Errorf("decode forwarding health-check plan: %w", err) }
+	if state.ConfigPath != "" {
+		target := renderForwardingConfig(forwardingTargets(desired.ManagedForwarding))
+		return verifyForwardingConfigValue(state.ConfigPath, target, len(target) > 0)
+	}
+	return nil
+}
+
+// RecoveryCheckPlan verifies the sysctl values and persistence file against
+// the baseline captured before an interrupted transaction began.
+func (d *IPForwardingDriver) RecoveryCheckPlan(ctx context.Context, previous Contract, plan DriverPlan) error {
 	var state forwardingState
 	if len(plan.Opaque) > 0 {
 		if err := json.Unmarshal(plan.Opaque, &state); err != nil { return fmt.Errorf("decode forwarding recovery plan: %w", err) }
 	}
-	target := forwardingTargets(desired.ManagedForwarding)
+	target := forwardingTargets(previous.ManagedForwarding)
 	if len(target) > 0 {
 		if runtime.GOOS != "linux" { return fmt.Errorf("managed IP forwarding is supported only on Linux") }
 		path, err := d.runner.LookPath("sysctl")
