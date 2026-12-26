@@ -4700,8 +4700,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": true
+                            "$ref": "#/definitions/router.serverSchedulesSwaggerRequest"
                         }
                     }
                 ],
@@ -6475,19 +6474,19 @@ const docTemplate = `{
             "type": "string",
             "enum": [
                 "restic",
-                "kopia",
                 "wings",
                 "s3",
                 "pbs",
-                "resumable"
+                "resumable",
+                "kopia"
             ],
             "x-enum-varnames": [
                 "ResticAdapter",
-                "KopiaAdapter",
                 "LocalBackupAdapter",
                 "S3BackupAdapter",
                 "PBSBackupAdapter",
-                "ResumableBackupAdapter"
+                "ResumableBackupAdapter",
+                "KopiaAdapter"
             ]
         },
         "bandwidth.Config": {

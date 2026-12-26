@@ -116,19 +116,19 @@ definitions:
   backup.AdapterType:
     enum:
     - restic
-    - kopia
     - wings
     - s3
     - pbs
     - resumable
+    - kopia
     type: string
     x-enum-varnames:
     - ResticAdapter
-    - KopiaAdapter
     - LocalBackupAdapter
     - S3BackupAdapter
     - PBSBackupAdapter
     - ResumableBackupAdapter
+    - KopiaAdapter
   bandwidth.Config:
     properties:
       bonus_bytes:
@@ -6333,8 +6333,7 @@ paths:
         name: data
         required: true
         schema:
-          additionalProperties: true
-          type: object
+          $ref: '#/definitions/router.serverSchedulesSwaggerRequest'
       produces:
       - application/json
       responses:
