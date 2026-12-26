@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/containerd/errdefs"
 	"github.com/docker/docker/api/types/network"
 )
 
@@ -71,6 +70,10 @@ func TestDockerNetworkCreateOptionsUsesPinnedIPv6AndIPAM(t *testing.T) {
 	}
 }
 
+type fakeDockerNotFound struct{}
+func (fakeDockerNotFound) Error()string{return "network not found"}
+func (fakeDockerNotFound) NotFound(){}
+
 type fakeDockerNetworkAPI struct {
 	networks map[string]network.Inspect
 	nextID int
@@ -89,7 +92,7 @@ func (f *fakeDockerNetworkAPI) NetworkList(context.Context,network.ListOptions)(
 }
 func (f *fakeDockerNetworkAPI) NetworkInspect(_ context.Context,id string,_ network.InspectOptions)(network.Inspect,error){
 	for _,item:=range f.networks{if item.ID==id||item.Name==id{return item,nil}}
-	return network.Inspect{},errdefs.ErrNotFound
+	return network.Inspect{},fakeDockerNotFound{}
 }
 func (f *fakeDockerNetworkAPI) NetworkCreate(_ context.Context,name string,options network.CreateOptions)(network.CreateResponse,error){
 	if options.EnableIPv6==nil{return network.CreateResponse{},errors.New("IPv6 configuration pointer was not supplied")}
@@ -110,7 +113,7 @@ func (f *fakeDockerNetworkAPI) NetworkRemove(_ context.Context,id string)error{
 	for name,item:=range f.networks{
 		if item.ID==id{delete(f.networks,name);f.removed++;return nil}
 	}
-	return errdefs.ErrNotFound
+	return fakeDockerNotFound{}
 }
 func (f *fakeDockerNetworkAPI) NetworkConnect(_ context.Context,networkID,containerID string,settings *network.EndpointSettings)error{
 	for name,item:=range f.networks{
@@ -126,18 +129,18 @@ func (f *fakeDockerNetworkAPI) NetworkConnect(_ context.Context,networkID,contai
 		f.connected++
 		return nil
 	}
-	return errdefs.ErrNotFound
+	return fakeDockerNotFound{}
 }
 func (f *fakeDockerNetworkAPI) NetworkDisconnect(_ context.Context,networkID,containerID string,_ bool)error{
 	for name,item:=range f.networks{
 		if item.ID!=networkID{continue}
-		if _,ok:=item.Containers[containerID];!ok{return errdefs.ErrNotFound}
+		if _,ok:=item.Containers[containerID];!ok{return fakeDockerNotFound{}}
 		delete(item.Containers,containerID)
 		f.networks[name]=item
 		f.disconnected++
 		return nil
 	}
-	return errdefs.ErrNotFound
+	return fakeDockerNotFound{}
 }
 
 func TestDockerNetworkDriverCreateHealthAndRollback(t *testing.T){
