@@ -1,6 +1,10 @@
 package networkmanager
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -101,4 +105,92 @@ func TestIPv6WildcardProtectedListenerIsConservativelyDualStack(t *testing.T) {
 	reservation:=Reservation{Name:"dual-stack-service",Address:"::",Port:8443,Protocol:ProtocolTCP,Owner:"host-service"}
 	if !firewallFamilyMayMatchReservation(4,reservation){t.Fatal("IPv6 wildcard may accept IPv4 traffic on a dual-stack socket")}
 	if !firewallDestinationMayMatchReservation("192.0.2.0/24",reservation){t.Fatal("IPv4 source rule may affect a dual-stack wildcard listener")}
+}
+
+type nftTestRunner struct {
+	exists bool
+	tableJSON []byte
+	checkScripts int
+	applyScripts int
+	lastScript string
+}
+
+var nftTestCommentPattern=regexp.MustCompile(`comment "([^"]+)"`)
+
+func (r *nftTestRunner) LookPath(name string)(string,error){
+	if name!="nft"{return "",errors.New("not found")}
+	return "/usr/sbin/nft",nil
+}
+
+func (r *nftTestRunner) Run(_ context.Context,_ string,args ...string)([]byte,error){
+	if len(args)==5&&args[0]=="-j"&&args[1]=="list"&&args[2]=="table"&&args[3]==networkManagerNFTFamily&&args[4]==networkManagerNFTTable{
+		if !r.exists{return nil,errors.New("No such file or directory")}
+		return append([]byte(nil),r.tableJSON...),nil
+	}
+	return nil,errors.New("unexpected nft command")
+}
+
+func (r *nftTestRunner) RunWithInput(_ context.Context,_ string,input []byte,args ...string)([]byte,error){
+	r.lastScript=string(input)
+	if len(args)>0&&args[0]=="-c"{
+		r.checkScripts++
+		return []byte("validated"),nil
+	}
+	r.applyScripts++
+	if strings.Contains(r.lastScript,"delete table "+networkManagerNFTFamily+" "+networkManagerNFTTable){
+		r.exists=false
+		r.tableJSON=nil
+	}
+	if strings.TrimSpace(r.lastScript)==""||!strings.Contains(r.lastScript,"add table "+networkManagerNFTFamily+" "+networkManagerNFTTable){
+		return []byte("applied"),nil
+	}
+	r.exists=true
+	var objects []any
+	for _,line:=range strings.Split(r.lastScript,"\n"){
+		line=strings.TrimSpace(line)
+		if strings.HasPrefix(line,"add table "){
+			match:=nftTestCommentPattern.FindStringSubmatch(line)
+			if len(match)!=2{return nil,errors.New("missing table comment")}
+			objects=append(objects,map[string]any{"table":map[string]string{
+				"family":networkManagerNFTFamily,"name":networkManagerNFTTable,"comment":match[1],
+			}})
+		}
+		if strings.HasPrefix(line,"add chain "){
+			fields:=strings.Fields(line)
+			if len(fields)<5{return nil,errors.New("invalid chain")}
+			objects=append(objects,map[string]any{"chain":map[string]string{
+				"family":networkManagerNFTFamily,"table":networkManagerNFTTable,"name":fields[4],
+			}})
+		}
+		if strings.HasPrefix(line,"add rule "){
+			match:=nftTestCommentPattern.FindStringSubmatch(line)
+			if len(match)!=2{return nil,errors.New("missing rule comment")}
+			objects=append(objects,map[string]any{"rule":map[string]any{
+				"family":networkManagerNFTFamily,"table":networkManagerNFTTable,
+				"expr":[]map[string]string{{"comment":match[1]}},
+			}})
+		}
+	}
+	r.tableJSON, _=json.Marshal(map[string]any{"nftables":objects})
+	return []byte("applied"),nil
+}
+
+func TestNFTablesDriverPreflightApplyHealthAndRollback(t *testing.T){
+	runner:=&nftTestRunner{}
+	driver:=NewNFTablesDriver(runner)
+	desired:=Contract{ManagedFirewallRules:[]ManagedFirewallRule{{
+		ID:"allow-web",Priority:10,Family:4,Direction:"input",Action:"accept",
+		Protocol:ProtocolTCP,DestinationPort:443,
+	}}}
+	plan,err:=driver.Plan(context.Background(),Contract{},desired)
+	if err!=nil{t.Fatal(err)}
+	if err:=driver.Preflight(context.Background(),plan);err!=nil{t.Fatal(err)}
+	if runner.checkScripts!=1{t.Fatalf("expected one nftables check-only batch, got %d",runner.checkScripts)}
+	token,err:=driver.Apply(context.Background(),plan)
+	if err!=nil{t.Fatal(err)}
+	if runner.applyScripts!=1||!runner.exists{t.Fatalf("nftables table was not atomically applied: %#v",runner)}
+	if strings.Contains(runner.lastScript,"flush ruleset"){t.Fatal("driver must not flush the global ruleset")}
+	if err:=driver.HealthCheck(context.Background(),desired);err!=nil{t.Fatal(err)}
+	if err:=driver.Rollback(context.Background(),plan,token);err!=nil{t.Fatal(err)}
+	if runner.exists{t.Fatal("rollback did not remove the manager-owned nftables table")}
 }
