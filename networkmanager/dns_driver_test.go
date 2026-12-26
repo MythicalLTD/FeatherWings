@@ -2,6 +2,7 @@ package networkmanager
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -244,6 +245,19 @@ func TestDNSDriverRollbackRefusesToOverwriteProviderDrift(t *testing.T) {
 	}
 	if provider.records[0].Content != "203.0.113.99" {
 		t.Fatalf("rollback overwrote external provider state: %#v", provider.records[0])
+	}
+}
+
+
+func TestCloudflareDNSProviderUsesDedicatedVerifiedTransport(t *testing.T) {
+	original := http.DefaultTransport
+	http.DefaultTransport = &http.Transport{TLSClientConfig:&tls.Config{InsecureSkipVerify:true}}
+	defer func(){ http.DefaultTransport = original }()
+	provider, err := NewCloudflareDNSProvider("zone-id","api-token",nil)
+	if err != nil { t.Fatal(err) }
+	transport, ok := provider.client.Transport.(*http.Transport)
+	if !ok || transport == http.DefaultTransport || transport.TLSClientConfig == nil || transport.TLSClientConfig.InsecureSkipVerify {
+		t.Fatal("Cloudflare DNS must use its own certificate-verifying transport")
 	}
 }
 
