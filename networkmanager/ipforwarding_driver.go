@@ -99,6 +99,21 @@ func (d *IPForwardingDriver) Apply(ctx context.Context,plan DriverPlan)(Rollback
 	return RollbackToken(token),nil
 }
 
+func (d *IPForwardingDriver) HealthCheckPlan(ctx context.Context,desired Contract,plan DriverPlan)error{
+	if desired.ManagedForwarding!=nil{return d.HealthCheck(ctx,desired)}
+	if len(plan.Changes)==0{return nil}
+	var state forwardingState
+	if err:=json.Unmarshal(plan.Opaque,&state);err!=nil{return fmt.Errorf("decode forwarding recovery plan: %w",err)}
+	if len(state.Target)==0{return nil}
+	if runtime.GOOS!="linux"{return fmt.Errorf("managed IP forwarding is supported only on Linux")}
+	path,err:=d.runner.LookPath("sysctl");if err!=nil{return fmt.Errorf("locate sysctl for forwarding recovery: %w",err)}
+	for key,baseline:=range state.Baseline{
+		current,err:=d.readValue(ctx,path,key);if err!=nil{return err}
+		if current!=baseline{return fmt.Errorf("%s is %t after interrupted transaction; expected pre-transaction value %t",key,current,baseline)}
+	}
+	return nil
+}
+
 func (d *IPForwardingDriver) HealthCheck(ctx context.Context,desired Contract)error{
 	target:=forwardingTargets(desired.ManagedForwarding)
 	if len(target)==0{return nil}

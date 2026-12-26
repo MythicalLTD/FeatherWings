@@ -190,6 +190,7 @@ func Configure(m *wserver.Manager, client remote.Client) *gin.Engine {
 	protected.GET("/api/network/manager/transactions", getNetworkManagerTransactions)
 	protected.GET("/api/network/manager/transactions/:id", getNetworkManagerTransaction)
 	protected.POST("/api/network/manager/transactions/:id/rollback", postNetworkManagerTransactionRollback)
+	protected.POST("/api/network/manager/transactions/:id/verify-recovery", postNetworkManagerTransactionRecovery)
 
 	protected.GET("/api/servers", getAllServers)
 	protected.POST("/api/servers", postCreateServer)

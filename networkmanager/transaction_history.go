@@ -145,6 +145,60 @@ func cloneDriverPlans(plans []DriverPlan)[]DriverPlan{
  return out
 }
 
+
+// VerifyInterruptedTransaction only clears a crash-recovery block after every
+// configured driver confirms that the host matches the transaction's previous
+// contract. It never mutates host networking state.
+func (m *Manager) VerifyInterruptedTransaction(ctx context.Context,id string)(TransactionRecoveryStatus,error){
+	if ctx==nil{ctx=context.Background()}
+	if m==nil{return TransactionRecoveryStatus{},fmt.Errorf("network manager is not initialized")}
+	unlockAllocations,err:=LockAllocationMutationContext(ctx)
+	if err!=nil{return TransactionRecoveryStatus{},err}
+	defer unlockAllocations()
+	if err:=waitForContextLock(ctx,m.mu.TryLock);err!=nil{return TransactionRecoveryStatus{},err}
+	defer m.mu.Unlock()
+	if m.historyStore==nil{return TransactionRecoveryStatus{},fmt.Errorf("network transaction history is not configured")}
+	var record *TransactionRecord
+	for i:=range m.recoveryPending{
+		if m.recoveryPending[i].ID==id{
+			copy:=m.recoveryPending[i]
+			record=&copy
+			break
+		}
+	}
+	if record==nil{return TransactionRecoveryStatus{},fmt.Errorf("interrupted network transaction %q is not pending recovery",id)}
+	if !contractsPersistedEqual(m.contract,record.Previous){
+		return TransactionRecoveryStatus{},fmt.Errorf("current persisted contract does not match the previous side of interrupted transaction %q; automatic recovery verification is unsafe",id)
+	}
+	if m.coordinator==nil||len(record.DriverPlans)!=len(m.coordinator.drivers){
+		return TransactionRecoveryStatus{},fmt.Errorf("interrupted transaction %q does not contain a complete driver plan; manual recovery is required",id)
+	}
+	for i,driver:=range m.coordinator.drivers{
+		plan:=record.DriverPlans[i]
+		if plan.Driver!=driver.Name(){return TransactionRecoveryStatus{},fmt.Errorf("interrupted transaction %q has a mismatched driver plan at index %d",id,i)}
+		if err:=ctx.Err();err!=nil{return TransactionRecoveryStatus{},err}
+		var healthErr error
+		if planAware,ok:=driver.(interface{HealthCheckPlan(context.Context,Contract,DriverPlan)error});ok{
+			healthErr=planAware.HealthCheckPlan(ctx,record.Previous,plan)
+		}else{
+			healthErr=driver.HealthCheck(ctx,record.Previous)
+		}
+		if healthErr!=nil{return TransactionRecoveryStatus{},fmt.Errorf("driver %s has not returned to the previous contract: %w",driver.Name(),healthErr)}
+	}
+	record.Phase="rolled_back"
+	record.CompletedAt=time.Now().UTC()
+	recoveryMessage:="interrupted transaction verified: every configured driver matches the previous contract"
+	if record.Error!=""{record.Error+="; "+recoveryMessage}else{record.Error=recoveryMessage}
+	record.Result.Committed=false
+	if err:=m.appendTransactionRecord(context.WithoutCancel(ctx),*record);err!=nil{
+		return TransactionRecoveryStatus{},fmt.Errorf("persist verified recovery state: %w",err)
+	}
+	remaining:=make([]TransactionRecord,0,len(m.recoveryPending)-1)
+	for _,pending:=range m.recoveryPending{if pending.ID!=id{remaining=append(remaining,pending)}}
+	m.recoveryPending=remaining
+	return TransactionRecoveryStatus{TransactionID:id,Phase:record.Phase,StartedAt:record.StartedAt,Error:record.Error},nil
+}
+
 // RollbackTransaction restores the previous contract only if no later change has
 // altered the managed contract. Calling this endpoint is explicit approval.
 func (m *Manager) RollbackTransaction(ctx context.Context,id string)(TransactionResult,error){
@@ -155,6 +209,7 @@ func (m *Manager) RollbackTransaction(ctx context.Context,id string)(Transaction
  defer unlockAllocations()
  if err:=waitForContextLock(ctx,m.mu.TryLock);err!=nil { return TransactionResult{},err }
  defer m.mu.Unlock()
+ if len(m.recoveryPending)>0{return TransactionResult{},fmt.Errorf("network transaction recovery is pending; verify transaction %q before rollback",m.recoveryPending[0].ID)}
  if m.historyStore==nil { return TransactionResult{},fmt.Errorf("network transaction history is not configured") }
  records,err:=m.historyStore.Load(ctx)
  if err!=nil { return TransactionResult{},err }

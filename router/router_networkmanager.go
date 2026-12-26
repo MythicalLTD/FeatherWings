@@ -317,3 +317,27 @@ func getNetworkManagerFailover(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, manager.FailoverStatuses())
 }
+
+// postNetworkManagerTransactionRecovery verifies that an interrupted transaction
+// has returned to its previous host state before allowing further mutations.
+// @Summary Verify interrupted Network Manager transaction recovery
+// @Tags Network
+// @Produce json
+// @Param id path string true "Transaction ID"
+// @Success 200 {object} networkmanager.TransactionRecoveryStatus
+// @Failure 404 {object} ErrorResponse
+// @Failure 409 {object} ErrorResponse
+// @Security NodeToken
+// @Router /api/network/manager/transactions/{id}/verify-recovery [post]
+func postNetworkManagerTransactionRecovery(c *gin.Context){
+	manager:=networkmanager.Default()
+	if manager==nil{c.AbortWithStatusJSON(http.StatusServiceUnavailable,ErrorResponse{Error:"network manager is not initialized"});return}
+	status,err:=manager.VerifyInterruptedTransaction(c.Request.Context(),c.Param("id"))
+	if err!=nil{
+		code:=http.StatusConflict
+		if strings.Contains(err.Error(),"not pending recovery"){code=http.StatusNotFound}
+		c.AbortWithStatusJSON(code,ErrorResponse{Error:err.Error()});return
+	}
+	c.JSON(http.StatusOK,status)
+}
+
