@@ -1497,7 +1497,12 @@
                             "additionalProperties": true
                         }
                     }
-                }
+                },
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ]
             }
         },
         "/api/servers": {
@@ -1608,7 +1613,12 @@
                             "type": "string"
                         }
                     }
-                }
+                },
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ]
             }
         },
         "/api/servers/{server}": {
@@ -1860,7 +1870,12 @@
                             "$ref": "#/definitions/router.ErrorResponse"
                         }
                     }
-                }
+                },
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ]
             }
         },
         "/api/servers/{server}/backup/{backup}/restore": {
@@ -2826,7 +2841,12 @@
                             "additionalProperties": true
                         }
                     }
-                }
+                },
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ]
             }
         },
         "/api/servers/{server}/files/decompress": {
@@ -2971,7 +2991,12 @@
                             }
                         }
                     }
-                }
+                },
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ]
             }
         },
         "/api/servers/{server}/files/lines": {
@@ -3026,7 +3051,12 @@
                             "$ref": "#/definitions/filesystem.LinesResult"
                         }
                     }
-                }
+                },
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ]
             }
         },
         "/api/servers/{server}/files/list-directory": {
@@ -3168,7 +3198,12 @@
                             "additionalProperties": true
                         }
                     }
-                }
+                },
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ]
             }
         },
         "/api/servers/{server}/files/pull": {
@@ -3602,7 +3637,12 @@
                             "additionalProperties": true
                         }
                     }
-                }
+                },
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ]
             }
         },
         "/api/servers/{server}/files/stat": {
@@ -3643,7 +3683,12 @@
                             "additionalProperties": true
                         }
                     }
-                }
+                },
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ]
             }
         },
         "/api/servers/{server}/files/write": {
@@ -4255,7 +4300,12 @@
                             "$ref": "#/definitions/router.ErrorResponse"
                         }
                     }
-                }
+                },
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ]
             }
         },
         "/api/servers/{server}/logs": {
@@ -5127,7 +5177,12 @@
                             "additionalProperties": true
                         }
                     }
-                }
+                },
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ]
             }
         },
         "/api/system": {
@@ -5343,7 +5398,12 @@
                             "additionalProperties": true
                         }
                     }
-                }
+                },
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ]
             }
         },
         "/api/system/logs/{file}/ws": {
@@ -5380,7 +5440,12 @@
                             "$ref": "#/definitions/router.ErrorResponse"
                         }
                     }
-                }
+                },
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ]
             }
         },
         "/api/system/node-backup": {
@@ -5698,7 +5763,12 @@
                             "type": "string"
                         }
                     }
-                }
+                },
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ]
             }
         },
         "/api/system/terminal/exec": {
@@ -6705,7 +6775,7 @@
             "type": "object",
             "properties": {
                 "compressionLevel": {
-                    "description": "CompressionLevel determines how much backups created by wings should be compressed.\n\n\"none\" -\u003e no compression will be applied\n\"best_speed\" -\u003e uses gzip level 1 for fast speed\n\"best_compression\" -\u003e uses gzip level 9 for minimal disk space useage\n\nDefaults to \"best_speed\" (level 1)",
+                    "description": "CompressionLevel determines how much backups created by wings should be compressed.\n\n\"none\" -> no compression will be applied\n\"best_speed\" -> uses gzip level 1 for fast speed\n\"best_compression\" -> uses gzip level 9 for minimal disk space useage\n\nDefaults to \"best_speed\" (level 1)",
                     "type": "string",
                     "default": "best_speed"
                 },
@@ -10424,7 +10494,7 @@
                     "type": "integer"
                 },
                 "network": {
-                    "description": "Current network transmit in \u0026 out for a container.",
+                    "description": "Current network transmit in & out for a container.",
                     "allOf": [
                         {
                             "$ref": "#/definitions/environment.NetworkStats"
@@ -10722,7 +10792,7 @@
     },
     "securityDefinitions": {
         "NodeToken": {
-            "description": "Supply the node's bearer token from `config.yml` using the `Authorization: Bearer \u003ctoken\u003e` header.",
+            "description": "Supply the node's bearer token from `config.yml` using the `Authorization: Bearer <token>` header.",
             "type": "apiKey",
             "name": "Authorization",
             "in": "header"
