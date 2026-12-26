@@ -541,3 +541,67 @@ func (d *NFTablesDriver) ensureIPForwarding(ctx context.Context, contract Contra
 	}
 	return nil
 }
+
+func sortedSNATRules(items []ManagedSNATRule) []ManagedSNATRule {
+	out := append([]ManagedSNATRule(nil), items...)
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+func renderNFTSNATRule(rule ManagedSNATRule) (string, error) {
+	parts := make([]string, 0, 6)
+	if rule.Source != "" {
+		prefix, err := netip.ParsePrefix(rule.Source)
+		if err != nil { return "", err }
+		parts = append(parts, nftAddressKeyword(prefix.Addr().Is4(), "saddr"), prefix.Masked().String())
+	}
+	if rule.Destination != "" {
+		prefix, err := netip.ParsePrefix(rule.Destination)
+		if err != nil { return "", err }
+		parts = append(parts, nftAddressKeyword(prefix.Addr().Is4(), "daddr"), prefix.Masked().String())
+	}
+	parts = append(parts, "oifname", strconv.Quote(rule.OutputInterface))
+	if rule.ToAddress == "" {
+		parts = append(parts, "masquerade")
+	} else {
+		address, err := netip.ParseAddr(rule.ToAddress)
+		if err != nil { return "", err }
+		parts = append(parts, "snat", "to", address.String())
+	}
+	parts = append(parts, "comment", strconv.Quote("fw-nm:snat:"+rule.ID))
+	return "postrouting " + strings.Join(parts, " "), nil
+}
+
+func validateManagedSNATRule(rule ManagedSNATRule) error {
+	if !validManagedID(rule.ID) { return fmt.Errorf("managed SNAT rule ID %q is invalid", rule.ID) }
+	if rule.Source == "" && rule.Destination == "" {
+		return fmt.Errorf("managed SNAT rule %q must specify a source or destination CIDR", rule.ID)
+	}
+	if !validInterfaceName(rule.OutputInterface) {
+		return fmt.Errorf("managed SNAT rule %q requires a valid output interface", rule.ID)
+	}
+	family := 0
+	for label, value := range map[string]string{"source": rule.Source, "destination": rule.Destination} {
+		if value == "" { continue }
+		prefix, err := netip.ParsePrefix(value)
+		if err != nil || prefix != prefix.Masked() {
+			return fmt.Errorf("managed SNAT rule %q %s must be a canonical CIDR", rule.ID, label)
+		}
+		currentFamily := familyForAddr(prefix.Addr())
+		if family != 0 && family != currentFamily {
+			return fmt.Errorf("managed SNAT rule %q source and destination families differ", rule.ID)
+		}
+		family = currentFamily
+	}
+	if rule.ToAddress != "" {
+		address, err := netip.ParseAddr(rule.ToAddress)
+		if err != nil || address.IsUnspecified() || address.IsMulticast() ||
+			(address.Is4() && address == netip.MustParseAddr("255.255.255.255")) {
+			return fmt.Errorf("managed SNAT rule %q translation address must be unicast", rule.ID)
+		}
+		if family != 0 && familyForAddr(address) != family {
+			return fmt.Errorf("managed SNAT rule %q translation address family does not match selectors", rule.ID)
+		}
+	}
+	return nil
+}
