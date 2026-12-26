@@ -117,6 +117,9 @@ func (d *NFTablesDriver) HealthCheck(ctx context.Context, desired Contract) erro
 }
 func (d *NFTablesDriver) HealthCheckPlan(ctx context.Context, desired Contract, plan DriverPlan) error {
 	if len(plan.Changes) == 0 { return nil }
+	if _, err := d.runner.LookPath("nft"); err != nil {
+		return fmt.Errorf("nftables is unavailable; cannot verify a transaction that changed firewall/NAT state: %w", err)
+	}
 	return d.HealthCheck(ctx, desired)
 }
 

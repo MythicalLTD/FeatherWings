@@ -101,6 +101,7 @@ func (d *DockerNetworkDriver) HealthCheck(ctx context.Context,desired Contract)e
 }
 func (d *DockerNetworkDriver) HealthCheckPlan(ctx context.Context,desired Contract,plan DriverPlan)error{
 	if len(plan.Changes)==0{return nil}
+	if d==nil||d.api==nil{return fmt.Errorf("Docker Engine API client is unavailable; cannot verify a transaction that changed Docker networks")}
 	return d.HealthCheck(ctx,desired)
 }
 func (d *DockerNetworkDriver) Rollback(ctx context.Context,_ DriverPlan,token RollbackToken)error{

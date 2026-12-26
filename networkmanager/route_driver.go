@@ -82,6 +82,8 @@ func (d *IPRouteDriver) HealthCheck(ctx context.Context,desired Contract)error{
 }
 func (d *IPRouteDriver) HealthCheckPlan(ctx context.Context,desired Contract,plan DriverPlan)error{
 	if len(plan.Changes)==0{return nil}
+	if runtime.GOOS!="linux"{return fmt.Errorf("managed routes and policy rules are supported only on Linux")}
+	if _,err:=d.runner.LookPath("ip");err!=nil{return fmt.Errorf("iproute2 is unavailable; cannot verify a transaction that changed routes or policy rules: %w",err)}
 	return d.HealthCheck(ctx,desired)
 }
 func (d *IPRouteDriver) Rollback(ctx context.Context,_ DriverPlan,token RollbackToken)error{
