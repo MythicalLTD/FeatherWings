@@ -66,7 +66,7 @@ func ValidateContract(contract Contract) error {
 		if _,ok:=addressIDs[address.ID];ok{return fmt.Errorf("duplicate managed address ID %q",address.ID)}
 		addressIDs[address.ID]=struct{}{}
 		if _,ok:=linkIDs[address.LinkID];!ok{return fmt.Errorf("managed address %q references unknown link %q",address.ID,address.LinkID)}
-		key:=address.LinkID+"|"+canonicalPrefix(address.Prefix)
+		key:=address.LinkID+"|"+canonicalInterfacePrefix(address.Prefix)
 		if existing,ok:=addressPrefixes[key];ok{return fmt.Errorf("managed addresses %q and %q duplicate a prefix on the same link",existing,address.ID)}
 		addressPrefixes[key]=address.ID
 	}

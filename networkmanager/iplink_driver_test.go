@@ -36,3 +36,11 @@ func TestIPLinkPlanIsDeclarative(t *testing.T) {
 	if err!=nil{t.Fatal(err)}
 	if len(plan.Changes)!=1||plan.Changes[0].Resource!="link:mesh"{t.Fatalf("unexpected link plan: %#v",plan.Changes)}
 }
+
+func TestManagedAddressesPreserveHostBits(t *testing.T) {
+	one:=ManagedAddress{ID:"one",LinkID:"mesh",Prefix:"10.80.0.1/24"}
+	two:=ManagedAddress{ID:"two",LinkID:"mesh",Prefix:"10.80.0.2/24"}
+	if err:=validateManagedAddress(one);err!=nil{t.Fatalf("host address with prefix rejected: %v",err)}
+	if sameManagedAddress(one,two){t.Fatal("different host addresses in the same subnet must not compare equal")}
+	if canonicalInterfacePrefix(one.Prefix)!="10.80.0.1/24"{t.Fatalf("host bits lost: %s",canonicalInterfacePrefix(one.Prefix))}
+}

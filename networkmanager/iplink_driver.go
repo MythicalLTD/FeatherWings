@@ -103,6 +103,7 @@ func (d *IPLinkDriver) Apply(ctx context.Context,plan DriverPlan)(RollbackToken,
 	if !sameIPLinkState(live,payload.Previous){return nil,fmt.Errorf("managed link state changed after preflight")}
 	token,err:=json.Marshal(ipLinkRollbackToken{Previous:payload.Previous,Desired:payload.Desired})
 	if err!=nil{return nil,fmt.Errorf("encode interface rollback token: %w",err)}
+	if err:=d.verifyNoBridgePorts(ctx,path,payload.Previous.Links,payload.Desired.Links);err!=nil{return nil,err}
 	if err:=d.applyDelta(ctx,path,payload.Previous,payload.Desired);err!=nil{
 		live,inspectErr:=d.inspectState(ctx,path)
 		if inspectErr==nil{
@@ -140,6 +141,7 @@ func (d *IPLinkDriver) Rollback(ctx context.Context,_ DriverPlan,token RollbackT
 	live,err:=d.inspectState(ctx,path);if err!=nil{return err}
 	live,err=correlateLiveAddressIDs(live,rollback.Previous,rollback.Desired);if err!=nil{return err}
 	if err:=validateRecoverableLinkState(live,rollback.Previous,rollback.Desired);err!=nil{return fmt.Errorf("refusing interface rollback because managed state drifted: %w",err)}
+	if err:=d.verifyNoBridgePorts(ctx,path,live.Links,rollback.Previous.Links);err!=nil{return err}
 	return d.applyDelta(ctx,path,live,rollback.Previous)
 }
 
@@ -182,7 +184,7 @@ func addressChanges(oldList,newList []ManagedAddress)[]Change{
 func linkSummary(v ManagedLink)string{b,_:=json.Marshal(v);return string(b)}
 func addressSummary(v ManagedAddress)string{b,_:=json.Marshal(v);return string(b)}
 func sameManagedLinkConfig(a,b ManagedLink)bool{return a.ID==b.ID&&a.Name==b.Name&&a.Kind==b.Kind&&a.Parent==b.Parent&&a.VLANID==b.VLANID&&(b.MTU==0||a.MTU==b.MTU)&&a.Up==b.Up}
-func sameManagedAddress(a,b ManagedAddress)bool{return a.ID==b.ID&&a.LinkID==b.LinkID&&canonicalPrefix(a.Prefix)==canonicalPrefix(b.Prefix)}
+func sameManagedAddress(a,b ManagedAddress)bool{return a.ID==b.ID&&a.LinkID==b.LinkID&&canonicalInterfacePrefix(a.Prefix)==canonicalInterfacePrefix(b.Prefix)}
 
 func (d *IPLinkDriver) inspectState(ctx context.Context,path string)(ipLinkDriverState,error){
 	raw,err:=d.runner.Run(ctx,path,"-j","-d","link","show")
@@ -295,13 +297,13 @@ func sameIPLinkState(actual,expected ipLinkDriverState)bool{
 	sortIPLinkState(&a);sortIPLinkState(&b)
 	if len(a.Links)!=len(b.Links)||len(a.Addresses)!=len(b.Addresses){return false}
 	for i:=range a.Links{if !sameManagedLinkConfig(a.Links[i],b.Links[i]){return false}}
-	for i:=range a.Addresses{if a.Addresses[i].LinkID!=b.Addresses[i].LinkID||canonicalPrefix(a.Addresses[i].Prefix)!=canonicalPrefix(b.Addresses[i].Prefix){return false}}
+	for i:=range a.Addresses{if a.Addresses[i].LinkID!=b.Addresses[i].LinkID||canonicalInterfacePrefix(a.Addresses[i].Prefix)!=canonicalInterfacePrefix(b.Addresses[i].Prefix){return false}}
 	return true
 }
 func correlateLiveAddressIDs(live ipLinkDriverState,previous,desired ipLinkDriverState)(ipLinkDriverState,error){
 	known:=make(map[string]string)
 	for _,address:=range append(append([]ManagedAddress(nil),previous.Addresses...),desired.Addresses...){
-		key:=address.LinkID+"|"+canonicalPrefix(address.Prefix)
+		key:=address.LinkID+"|"+canonicalInterfacePrefix(address.Prefix)
 		if existing,ok:=known[key];ok&&existing!=address.ID{return ipLinkDriverState{},fmt.Errorf("managed address ID mapping is ambiguous for %s",key)}
 		known[key]=address.ID
 	}
@@ -342,10 +344,16 @@ func validateManagedLink(v ManagedLink)error{
 	if v.MTU!=0&&(v.MTU<576||v.MTU>65535){return fmt.Errorf("managed link %q MTU is outside 576-65535",v.ID)}
 	return nil
 }
+func canonicalInterfacePrefix(value string)string{
+	prefix,err:=netip.ParsePrefix(strings.TrimSpace(value))
+	if err!=nil{return strings.TrimSpace(value)}
+	return prefix.String()
+}
+
 func validateManagedAddress(v ManagedAddress)error{
 	if !validManagedID(v.ID)||!validManagedID(v.LinkID){return fmt.Errorf("managed address or link ID is invalid")}
 	prefix,err:=netip.ParsePrefix(v.Prefix)
-	if err!=nil||prefix!=prefix.Masked(){return fmt.Errorf("managed address %q must be a canonical CIDR prefix",v.ID)}
-	if prefix.Addr().IsUnspecified()||prefix.Addr().IsMulticast(){return fmt.Errorf("managed address %q must be a unicast prefix",v.ID)}
+	if err!=nil{return fmt.Errorf("managed address %q must be an IP address with a prefix length",v.ID)}
+	if prefix.Addr().IsUnspecified()||prefix.Addr().IsMulticast(){return fmt.Errorf("managed address %q must be a unicast interface address",v.ID)}
 	return nil
 }
