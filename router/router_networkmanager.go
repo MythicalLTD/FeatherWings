@@ -57,3 +57,116 @@ func postNetworkManagerReconcile(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, plan)
 }
+
+
+// networkManagerStatus loads the manager snapshot shared by the read-only inventory endpoints.
+func networkManagerStatus(c *gin.Context) (*networkmanager.Manager, networkmanager.Status, bool) {
+	manager := networkmanager.Default()
+	if manager == nil {
+		c.AbortWithStatusJSON(http.StatusServiceUnavailable, ErrorResponse{Error: "network manager is not initialized"})
+		return nil, networkmanager.Status{}, false
+	}
+	status, err := manager.Status(c.Request.Context())
+	if err != nil {
+		c.AbortWithStatusJSON(http.StatusServiceUnavailable, ErrorResponse{Error: err.Error()})
+		return nil, networkmanager.Status{}, false
+	}
+	return manager, status, true
+}
+
+// getNetworkManagerInterfaces returns the host interface inventory.
+// @Summary Network Manager interfaces
+// @Tags Network
+// @Produce json
+// @Success 200 {array} networkmanager.Interface
+// @Failure 503 {object} ErrorResponse
+// @Security NodeToken
+// @Router /api/network/manager/interfaces [get]
+func getNetworkManagerInterfaces(c *gin.Context) {
+	_, status, ok := networkManagerStatus(c)
+	if ok { c.JSON(http.StatusOK, status.Host.Interfaces) }
+}
+
+// getNetworkManagerRoutes returns the host route inventory.
+// @Summary Network Manager routes
+// @Tags Network
+// @Produce json
+// @Success 200 {array} networkmanager.Route
+// @Failure 503 {object} ErrorResponse
+// @Security NodeToken
+// @Router /api/network/manager/routes [get]
+func getNetworkManagerRoutes(c *gin.Context) {
+	_, status, ok := networkManagerStatus(c)
+	if ok { c.JSON(http.StatusOK, status.Host.Routes) }
+}
+
+// getNetworkManagerRules returns the host policy-routing rules.
+// @Summary Network Manager policy routing rules
+// @Tags Network
+// @Produce json
+// @Success 200 {array} networkmanager.RoutingRule
+// @Failure 503 {object} ErrorResponse
+// @Security NodeToken
+// @Router /api/network/manager/rules [get]
+func getNetworkManagerRules(c *gin.Context) {
+	_, status, ok := networkManagerStatus(c)
+	if ok { c.JSON(http.StatusOK, status.Host.Rules) }
+}
+
+// getNetworkManagerListeners returns the host listener inventory and completeness flag.
+// @Summary Network Manager listeners
+// @Tags Network
+// @Produce json
+// @Success 200 {object} map[string]interface{}
+// @Failure 503 {object} ErrorResponse
+// @Security NodeToken
+// @Router /api/network/manager/listeners [get]
+func getNetworkManagerListeners(c *gin.Context) {
+	_, status, ok := networkManagerStatus(c)
+	if ok {
+		c.JSON(http.StatusOK, gin.H{"complete": status.Host.ListenerInventoryComplete, "listeners": status.Host.Listeners, "protected_ports": status.ProtectedPorts})
+	}
+}
+
+// getNetworkManagerDockerNetworks returns the Docker network inventory.
+// @Summary Network Manager Docker networks
+// @Tags Network
+// @Produce json
+// @Success 200 {array} networkmanager.DockerNetwork
+// @Failure 503 {object} ErrorResponse
+// @Security NodeToken
+// @Router /api/network/manager/docker [get]
+func getNetworkManagerDockerNetworks(c *gin.Context) {
+	_, status, ok := networkManagerStatus(c)
+	if ok { c.JSON(http.StatusOK, status.Host.DockerNetworks) }
+}
+
+// getNetworkManagerFirewall returns the detected host firewall capabilities.
+// @Summary Network Manager firewall status
+// @Tags Network
+// @Produce json
+// @Success 200 {object} networkmanager.FirewallSnapshot
+// @Failure 503 {object} ErrorResponse
+// @Security NodeToken
+// @Router /api/network/manager/firewall [get]
+func getNetworkManagerFirewall(c *gin.Context) {
+	_, status, ok := networkManagerStatus(c)
+	if ok { c.JSON(http.StatusOK, status.Host.Firewall) }
+}
+
+// getNetworkManagerContract returns the persisted Network Manager contract.
+// @Summary Network Manager contract
+// @Tags Network
+// @Produce json
+// @Success 200 {object} networkmanager.Contract
+// @Failure 503 {object} ErrorResponse
+// @Security NodeToken
+// @Router /api/network/manager/contract [get]
+func getNetworkManagerContract(c *gin.Context) {
+	manager := networkmanager.Default()
+	if manager == nil {
+		c.AbortWithStatusJSON(http.StatusServiceUnavailable, ErrorResponse{Error: "network manager is not initialized"})
+		return
+	}
+	c.JSON(http.StatusOK, manager.CurrentContract())
+}
