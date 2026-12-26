@@ -19,10 +19,12 @@ const maxTransactionHistorySize = 32 << 20
 
 type TransactionRecord struct {
  ID string `json:"id"`
+ Phase string `json:"phase,omitempty"`
  StartedAt time.Time `json:"started_at"`
- CompletedAt time.Time `json:"completed_at"`
+ CompletedAt time.Time `json:"completed_at,omitempty"`
  Previous Contract `json:"previous"`
  Desired Contract `json:"desired"`
+ DriverPlans []DriverPlan `json:"driver_plans,omitempty"`
  Result TransactionResult `json:"result"`
  Error string `json:"error,omitempty"`
 }
@@ -113,12 +115,34 @@ func (m *Manager) GetTransaction(ctx context.Context,id string)(TransactionRecor
  for _,record:=range records{if record.ID==id{return record,true,nil}}
  return TransactionRecord{},false,nil
 }
-func (m *Manager) appendTransactionRecord(ctx context.Context,record TransactionRecord)error{
- if m==nil||m.historyStore==nil{return nil}
- records,err:=m.historyStore.Load(ctx);if err!=nil{return err}
+func upsertTransactionRecord(ctx context.Context,store TransactionHistoryStore,record TransactionRecord)error{
+ if store==nil{return nil}
+ records,err:=store.Load(ctx);if err!=nil{return err}
+ for i:=range records{
+  if records[i].ID==record.ID{
+   records=append(records[:i],records[i+1:]...)
+   break
+  }
+ }
  records=append([]TransactionRecord{record},records...)
  if len(records)>maxTransactionHistoryEntries{records=records[:maxTransactionHistoryEntries]}
- return m.historyStore.Save(ctx,records)
+ return store.Save(ctx,records)
+}
+
+func (m *Manager) appendTransactionRecord(ctx context.Context,record TransactionRecord)error{
+ if m==nil||m.historyStore==nil{return nil}
+ return upsertTransactionRecord(ctx,m.historyStore,record)
+}
+
+func cloneDriverPlans(plans []DriverPlan)[]DriverPlan{
+ out:=make([]DriverPlan,len(plans))
+ for i,plan:=range plans{
+  out[i]=plan
+  out[i].Changes=append([]Change(nil),plan.Changes...)
+  out[i].Warnings=append([]string(nil),plan.Warnings...)
+  out[i].Opaque=append(json.RawMessage(nil),plan.Opaque...)
+ }
+ return out
 }
 
 // RollbackTransaction restores the previous contract only if no later change has

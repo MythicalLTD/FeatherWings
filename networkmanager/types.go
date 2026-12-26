@@ -314,4 +314,12 @@ type Status struct {
 	AllocationConflicts []PortConflict `json:"allocation_conflicts,omitempty"`
 	AllocationFirewall *allocfw.Status `json:"allocation_firewall,omitempty"`
 	FailoverGroups []FailoverStatus `json:"failover_groups,omitempty"`
+	RecoveryPending []TransactionRecoveryStatus `json:"recovery_pending,omitempty"`
+}
+
+type TransactionRecoveryStatus struct {
+	TransactionID string `json:"transaction_id"`
+	Phase string `json:"phase"`
+	StartedAt time.Time `json:"started_at"`
+	Error string `json:"error,omitempty"`
 }
