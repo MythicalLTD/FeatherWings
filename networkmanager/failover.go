@@ -130,10 +130,13 @@ func (m *Manager) RunFailoverMonitor(ctx context.Context,options FailoverMonitor
 					m.publishFailoverStatus(status);if options.OnUpdate!=nil{options.OnUpdate(status,err)}
 					continue
 				}
-				results:=make(chan outcome,2)
-				go func(){a,b,c,e:=options.ProbeRunner.Probe(ctx,primary.Device,group.ProbeTarget,group.TimeoutSeconds,group.ProbeCount);results<-outcome{a,b,c,e}}()
-				go func(){a,b,c,e:=options.ProbeRunner.Probe(ctx,backup.Device,group.ProbeTarget,group.TimeoutSeconds,group.ProbeCount);results<-outcome{a,b,c,e}}()
-				p,b:=<-results,<-results
+				primaryResultCh:=make(chan outcome,1)
+				backupResultCh:=make(chan outcome,1)
+				go func(){a,b,c,e:=options.ProbeRunner.Probe(ctx,primary.Device,group.ProbeTarget,group.TimeoutSeconds,group.ProbeCount);primaryResultCh<-outcome{a,b,c,e}}()
+				go func(){a,b,c,e:=options.ProbeRunner.Probe(ctx,backup.Device,group.ProbeTarget,group.TimeoutSeconds,group.ProbeCount);backupResultCh<-outcome{a,b,c,e}}()
+				var p,b outcome
+				select{case p=<-primaryResultCh:case <-ctx.Done():return}
+				select{case b=<-backupResultCh:case <-ctx.Done():return}
 				primaryHealthy:=p.up&&p.loss<=float64(group.MaxLossPercent)&&(group.MaxLatencyMillis==0||p.latency<=float64(group.MaxLatencyMillis))
 				backupHealthy:=b.up&&b.loss<=float64(group.MaxLossPercent)&&(group.MaxLatencyMillis==0||b.latency<=float64(group.MaxLatencyMillis))
 				state:=states[group.ID]

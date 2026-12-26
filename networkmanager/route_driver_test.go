@@ -7,12 +7,12 @@ import (
 	"testing"
 )
 
-func TestManagedRouteValidationRestrictsTablesAndDefaultRoute(t *testing.T) {
+func TestManagedRouteValidationAllowsDefaultsOnlyInReservedTables(t *testing.T) {
 	c:=Contract{ManagedRoutes:[]ManagedRoute{{ID:"mesh",Destination:"10.80.0.0/16",Gateway:"10.80.0.1",Device:"wg0",Table:10080,Metric:10}}}
 	if e:=ValidateContract(c);e!=nil{t.Fatalf("valid route rejected: %v",e)}
 	c.ManagedRoutes[0].Destination="0.0.0.0/0"
-	if e:=ValidateContract(c);e==nil||!strings.Contains(e.Error(),"default route"){t.Fatalf("expected default route rejection, got %v",e)}
-	c.ManagedRoutes[0].Destination="10.80.0.0/16";c.ManagedRoutes[0].Table=254
+	if e:=ValidateContract(c);e!=nil{t.Fatalf("default route in reserved table rejected: %v",e)}
+	c.ManagedRoutes[0].Table=254
 	if e:=ValidateContract(c);e==nil||!strings.Contains(e.Error(),"reserved range"){t.Fatalf("expected table range rejection, got %v",e)}
 }
 
@@ -45,4 +45,20 @@ func TestManagedKernelRouteRejectsUnsupportedRouteAttributes(t *testing.T) {
 	if err:=validateManagedKernelRouteRecord(record,map[string]json.RawMessage{"dst":nil,"gateway":nil,"dev":nil,"table":nil,"protocol":nil,"scope":nil,"type":nil,"metric":nil});err!=nil{t.Fatalf("supported route rejected: %v",err)}
 	if err:=validateManagedKernelRouteRecord(record,map[string]json.RawMessage{"dst":nil,"multipath":nil});err==nil{t.Fatal("expected multipath route rejection")}
 	if err:=validateManagedKernelRuleRecord(map[string]json.RawMessage{"priority":nil,"table":nil,"uidrange":nil});err==nil{t.Fatal("expected unsupported policy selector rejection")}
+}
+
+func TestManagedRoutesAllowParallelPathsWithDifferentMetrics(t *testing.T) {
+	c:=Contract{ManagedRoutes:[]ManagedRoute{
+		{ID:"primary",Destination:"0.0.0.0/0",Gateway:"192.0.2.1",Device:"eth0",Table:10080,Metric:100},
+		{ID:"backup",Destination:"0.0.0.0/0",Gateway:"198.51.100.1",Device:"eth1",Table:10080,Metric:200},
+	}}
+	if err:=ValidateContract(c);err!=nil{t.Fatalf("parallel routes with unique metrics rejected: %v",err)}
+	c.ManagedRoutes[1].Metric=100
+	if err:=ValidateContract(c);err==nil||!strings.Contains(err.Error(),"share a destination and table"){t.Fatalf("expected duplicate kernel route-key rejection, got %v",err)}
+}
+
+func TestManagedRouteKernelKeyIncludesMetric(t *testing.T) {
+	a:=ManagedRoute{Destination:"0.0.0.0/0",Table:10080,Metric:100}
+	b:=ManagedRoute{Destination:"0.0.0.0/0",Table:10080,Metric:200}
+	if managedRouteKernelKey(a)==managedRouteKernelKey(b){t.Fatal("route metrics must distinguish kernel route keys")}
 }
