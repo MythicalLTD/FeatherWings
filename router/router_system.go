@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync"
 	"time"
 
 	"github.com/apex/log"
@@ -302,10 +303,8 @@ func postCreateServer(c *gin.Context) {
 	// Serialize registration with topology commits so allocation preflight and
 	// insertion cannot race a newly protected public listener.
 	unlockAllocations := networkmanager.LockAllocationMutation()
-	allocationLockHeld := true
-	releaseAllocationLock := func() {
-		if allocationLockHeld { allocationLockHeld = false; unlockAllocations() }
-	}
+	var allocationUnlockOnce sync.Once
+	releaseAllocationLock := func() { allocationUnlockOnce.Do(unlockAllocations) }
 	defer releaseAllocationLock()
 
 	// Recheck after acquiring the shared lock; another registration may have
