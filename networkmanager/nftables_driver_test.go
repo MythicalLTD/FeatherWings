@@ -166,7 +166,7 @@ func (r *nftTestRunner) RunWithInput(_ context.Context,_ string,input []byte,arg
 				case "type":chain["type"]=value
 				case "hook":chain["hook"]=value
 				case "priority":
-					switch value{case "filter":chain["prio"]=0;case "dstnat":chain["prio"]=-100;default:return nil,errors.New("unsupported fake priority")}
+					switch value{case "filter":chain["prio"]=0;case "dstnat":chain["prio"]=-100;case "srcnat":chain["prio"]=100;default:return nil,errors.New("unsupported fake priority")}
 				case "policy":chain["policy"]=value
 				}
 			}
@@ -245,4 +245,53 @@ func TestProtectedListenerChecksAllResolvedAddressFamilies(t *testing.T) {
 	if firewallDestinationMayMatchReservation("198.51.100.0/24",reservation){
 		t.Fatal("unrelated IPv4 prefix must not match the protected listener")
 	}
+}
+
+func TestManagedSNATValidationAndRendering(t *testing.T) {
+	rule:=ManagedSNATRule{ID:"private-egress",Source:"10.80.0.0/16",OutputInterface:"wan0"}
+	if err:=validateManagedSNATRule(rule);err!=nil{t.Fatalf("valid masquerade rule rejected: %v",err)}
+	line,err:=renderNFTSNATRule(rule);if err!=nil{t.Fatal(err)}
+	if !strings.Contains(line,"postrouting ip saddr 10.80.0.0/16 oifname \"wan0\" masquerade")||
+		!strings.Contains(line,"fw-nm:snat:private-egress"){
+		t.Fatalf("unexpected masquerade rule: %s",line)
+	}
+	rule.ToAddress="203.0.113.10"
+	line,err=renderNFTSNATRule(rule);if err!=nil{t.Fatal(err)}
+	if !strings.Contains(line,"snat to 203.0.113.10"){t.Fatalf("unexpected fixed SNAT rule: %s",line)}
+	rule.ToAddress="2001:db8::10"
+	if err:=validateManagedSNATRule(rule);err==nil{t.Fatal("expected mixed address family rejection")}
+}
+
+func TestManagedSNATRemovalRequiresApproval(t *testing.T) {
+	previous:=Contract{ManagedSNATRules:[]ManagedSNATRule{{
+		ID:"egress",Source:"10.80.0.0/16",OutputInterface:"wan0",
+	}}}
+	if err:=ValidateTransition(previous,Contract{},nil);err==nil||!strings.Contains(err.Error(),"snat:egress"){
+		t.Fatalf("expected explicit SNAT removal approval, got %v",err)
+	}
+	if err:=ValidateTransition(previous,Contract{},[]string{"snat:egress"});err!=nil{
+		t.Fatalf("approved SNAT removal rejected: %v",err)
+	}
+}
+
+func TestNFTablesDriverPlansAndAppliesSNATPostroutingChain(t *testing.T) {
+	runner:=&nftTestRunner{}
+	driver:=NewNFTablesDriver(runner)
+	desired:=Contract{ManagedSNATRules:[]ManagedSNATRule{{
+		ID:"private-egress",Source:"10.80.0.0/16",OutputInterface:"wan0",
+	}}}
+	plan,err:=driver.Plan(context.Background(),Contract{},desired)
+	if err!=nil{t.Fatal(err)}
+	if len(plan.Changes)!=1||plan.Changes[0].Resource!="snat:private-egress"{
+		t.Fatalf("unexpected SNAT plan: %#v",plan.Changes)
+	}
+	if err:=driver.Preflight(context.Background(),plan);err!=nil{t.Fatal(err)}
+	token,err:=driver.Apply(context.Background(),plan)
+	if err!=nil{t.Fatal(err)}
+	if !strings.Contains(runner.lastScript,"postrouting { type nat hook postrouting priority srcnat; policy accept; }"){
+		t.Fatalf("postrouting SNAT chain was not created: %s",runner.lastScript)
+	}
+	if err:=driver.HealthCheck(context.Background(),desired);err!=nil{t.Fatal(err)}
+	if err:=driver.Rollback(context.Background(),plan,token);err!=nil{t.Fatal(err)}
+	if runner.exists{t.Fatal("SNAT rollback did not remove the manager-owned table")}
 }

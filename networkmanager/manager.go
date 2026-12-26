@@ -255,7 +255,7 @@ func (m *Manager) Status(ctx context.Context)(Status,error){
 	if len(status.AllocationConflicts)>0{status.Warnings=append(status.Warnings,fmt.Sprintf("%d server allocation(s) conflict with protected infrastructure ports",len(status.AllocationConflicts)))}
 	if m.allocationFirewall!=nil{firewallStatus:=m.allocationFirewall.Status(ctx);status.AllocationFirewall=&firewallStatus}
 	status.FailoverGroups=m.FailoverStatuses()
-	if len(contract.ManagedFirewallRules)>0||len(contract.ManagedNATRules)>0{
+	if len(contract.ManagedFirewallRules)>0||len(contract.ManagedNATRules)>0||len(contract.ManagedSNATRules)>0{
 		if !host.Firewall.NftablesAvailable{
 			status.Warnings=append(status.Warnings,"managed firewall/NAT rules are configured but nftables is unavailable")
 		}
@@ -270,11 +270,20 @@ func (m *Manager) Status(ctx context.Context)(Status,error){
 		address,parseErr:=netip.ParseAddr(rule.TargetAddress)
 		if parseErr!=nil{continue}
 		if address.Is6(){
-			if !host.Firewall.IPv6ForwardingKnown||!host.Firewall.IPv6Forwarding{
-				status.Warnings=append(status.Warnings,"IPv6 DNAT is configured but kernel IPv6 forwarding is disabled or could not be inspected")
-			}
-		}else if !host.Firewall.IPv4ForwardingKnown||!host.Firewall.IPv4Forwarding{
-			status.Warnings=append(status.Warnings,"IPv4 DNAT is configured but kernel IPv4 forwarding is disabled or could not be inspected")
+			if !host.Firewall.IPv6ForwardingKnown||!host.Firewall.IPv6Forwarding{status.Warnings=append(status.Warnings,"IPv6 DNAT is configured but kernel IPv6 forwarding is disabled or could not be inspected")}
+		}else if !host.Firewall.IPv4ForwardingKnown||!host.Firewall.IPv4Forwarding{status.Warnings=append(status.Warnings,"IPv4 DNAT is configured but kernel IPv4 forwarding is disabled or could not be inspected")}
+	}
+	for _,rule:=range contract.ManagedSNATRules{
+		family:=0
+		for _,selector:=range []string{rule.Source,rule.Destination}{
+			if selector==""{continue}
+			prefix,parseErr:=netip.ParsePrefix(selector)
+			if parseErr==nil{family=familyForAddr(prefix.Addr());break}
+		}
+		if family==6{
+			if !host.Firewall.IPv6ForwardingKnown||!host.Firewall.IPv6Forwarding{status.Warnings=append(status.Warnings,"IPv6 SNAT is configured but kernel IPv6 forwarding is disabled or could not be inspected")}
+		}else if family==4{
+			if !host.Firewall.IPv4ForwardingKnown||!host.Firewall.IPv4Forwarding{status.Warnings=append(status.Warnings,"IPv4 SNAT is configured but kernel IPv4 forwarding is disabled or could not be inspected")}
 		}
 	}
 	if status.Host.FeatherProxy != nil && status.Host.FeatherProxy.Enabled && status.Host.FeatherProxy.Available {

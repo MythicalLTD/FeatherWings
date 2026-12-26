@@ -117,7 +117,7 @@ func (d *NFTablesDriver) Apply(ctx context.Context, plan DriverPlan) (RollbackTo
 func (d *NFTablesDriver) HealthCheck(ctx context.Context, desired Contract) error {
 	path, err := d.runner.LookPath("nft")
 	if err != nil {
-		if len(desired.ManagedFirewallRules) == 0 && len(desired.ManagedNATRules) == 0 { return nil }
+		if len(desired.ManagedFirewallRules) == 0 && len(desired.ManagedNATRules) == 0 && len(desired.ManagedSNATRules) == 0 { return nil }
 		return err
 	}
 	if err := d.ensureIPForwarding(ctx, desired); err != nil { return err }

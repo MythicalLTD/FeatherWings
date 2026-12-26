@@ -61,7 +61,7 @@ Example contract fragment:
 
 Network Manager owns only the "inet featherwings_nm" table. Firewall rules are placed in dedicated input, forward, or output base chains; inbound port forwards use a dedicated prerouting NAT chain and add a matching forward-chain accept rule. Applying a change validates an nftables batch and publishes it as one transaction. The driver never flushes the global ruleset and never edits UFW, firewalld, Docker, or allocation-firewall chains. Existing host firewall policies may still reject traffic after a Network Manager accept rule; operators must keep the system firewall's own forwarding policy consistent. DNAT is rejected unless the corresponding kernel forwarding sysctl is already enabled or explicitly set to true in the contract's `managed_forwarding` policy.
 
-The table carries an ownership marker and contract fingerprint. The driver rejects an unowned table, unexpected chains/rules, or a stale fingerprint before replacement. Rule removals or changes require explicit approvals (firewall:ID or nat:ID). NAT support is inbound DNAT only; it does not automatically configure global IP forwarding, SNAT/masquerade, or an upstream router.
+The table carries an ownership marker and contract fingerprint. The driver rejects an unowned table, unexpected chains/rules, or a stale fingerprint before replacement. Rule removals or changes require explicit approvals (firewall:ID or nat:ID). Inbound DNAT and outbound SNAT/masquerade are supported inside the dedicated Network Manager table. SNAT rules require a source or destination CIDR and an explicit output interface. SNAT does not implicitly accept traffic in the forward filter chain; declare a matching firewall forward rule when traffic should be permitted. The manager does not configure an upstream router.
 
 ## Managed Docker networks
 
@@ -155,3 +155,7 @@ Managed links that are still referenced by managed routes must be drained in two
 ### IP forwarding policy
 
 IP forwarding is global host state and is never enabled implicitly. To allow IPv4 DNAT, set `managed_forwarding.ipv4: true`; for IPv6 DNAT, set `managed_forwarding.ipv6: true`. Each family is optional, and `false` explicitly disables that sysctl. The forwarding driver captures the pre-transaction value, verifies it again before writing, and can restore it during rollback. The current implementation writes the live kernel sysctl; it does not persist a sysctl drop-in across reboot. Hosts that need forwarding to survive reboot must also configure the same values through their system sysctl configuration. Removing the policy releases management but intentionally leaves the current kernel setting unchanged.
+
+### Outbound SNAT and masquerade
+
+Declare `managed_snat_rules` for traffic leaving private networks. Use `to_address` for fixed SNAT or omit it for masquerade; an output interface is mandatory. Every rule must specify a source or destination CIDR so translation cannot accidentally affect all host traffic. IPv4/IPv6 forwarding must already be enabled or explicitly set in `managed_forwarding`.
