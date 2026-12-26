@@ -10,6 +10,8 @@ import (
 	"github.com/mythicalltd/featherwings/server/schedules"
 )
 
+type serverSchedulesSwaggerRequest struct { Schedules []map[string]interface{} `json:"schedules"` }
+
 type serverSchedulesRequest struct {
 	Schedules []schedules.Schedule `json:"schedules"`
 }
@@ -85,7 +87,7 @@ func applyServerSchedules(c *gin.Context, replace bool) {
 // @Accept json
 // @Produce json
 // @Param server path string true "Server identifier"
-// @Param data body map[string]interface{} true "Schedule definitions"
+// @Param data body serverSchedulesSwaggerRequest true "Schedule definitions"
 // @Success 200 {object} map[string]any
 // @Failure 422 {object} ErrorResponse
 // @Router /api/servers/{server}/schedules [put]
@@ -112,7 +114,7 @@ func postServerSchedulesSync(c *gin.Context) { applyServerSchedules(c, false) }
 // @Accept json
 // @Produce json
 // @Param server path string true "Server identifier"
-// @Param data body map[string]interface{} false "Optional trigger options; force bypasses online and schedule conditions"
+// @Param data body serverScheduleTriggerRequest false "Optional trigger options; force bypasses online and schedule conditions"
 // @Param schedule path string true "Schedule UUID"
 // @Success 202 {object} map[string]any
 // @Failure 404 {object} ErrorResponse
