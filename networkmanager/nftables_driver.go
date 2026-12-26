@@ -252,7 +252,7 @@ func (d *NFTablesDriver) buildScript(ctx context.Context, path string, expected,
 	}
 	var script strings.Builder
 	if current.Exists { script.WriteString("delete table " + networkManagerNFTFamily + " " + networkManagerNFTTable + "\n") }
-	if len(target.ManagedFirewallRules)==0 && len(target.ManagedNATRules)==0 && len(target.ManagedSNATRules)==0 && len(target.ManagedSNATRules)==0 { return []byte(script.String()), nil }
+	if len(target.ManagedFirewallRules)==0 && len(target.ManagedNATRules)==0 && len(target.ManagedSNATRules)==0 { return []byte(script.String()), nil }
 	fingerprint, err := nftContractFingerprint(target)
 	if err != nil { return nil, err }
 	script.WriteString("add table " + networkManagerNFTFamily + " " + networkManagerNFTTable + " { comment " + strconv.Quote(networkManagerNFTMarker+fingerprint) + "; }\n")
