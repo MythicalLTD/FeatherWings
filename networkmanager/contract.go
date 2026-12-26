@@ -181,13 +181,16 @@ func ValidateContract(contract Contract) error {
 		}
 	}
 
+	effectiveReservations, err := EffectiveReservations(contract)
+	if err != nil { return fmt.Errorf("derive effective protected listeners: %w", err) }
+
 	firewallIDs:=make(map[string]struct{},len(contract.ManagedFirewallRules))
 	for _,rule:=range contract.ManagedFirewallRules{
 		if err:=validateManagedFirewallRule(rule);err!=nil{return err}
 		if _,ok:=firewallIDs[rule.ID];ok{return fmt.Errorf("duplicate managed firewall rule ID %q",rule.ID)}
 		firewallIDs[rule.ID]=struct{}{}
 		if rule.Direction=="input"&&(rule.Action=="drop"||rule.Action=="reject"){
-			for _,reservation:=range contract.Reservations{
+			for _,reservation:=range effectiveReservations{
 				if rule.Protocol!=""&&rule.Protocol!=reservation.Protocol{continue}
 				if rule.DestinationPort>0&&rule.DestinationPort!=reservation.Port{continue}
 				if rule.Family!=0&&!firewallFamilyMayMatchReservation(rule.Family,reservation){continue}
@@ -217,11 +220,7 @@ func ValidateContract(contract Contract) error {
 				return fmt.Errorf("managed NAT rule %q target conflicts with protected port %q",rule.ID,reservation.Name)
 			}
 		}
-		for _,endpoint:=range contract.Endpoints{
-			if portsOverlap(endpoint.Public.Address,endpoint.Public.Port,endpoint.Public.Protocol,rule.PublicAddress,rule.PublicPort,rule.Protocol){
-				return fmt.Errorf("managed NAT rule %q conflicts with public endpoint %q",rule.ID,endpoint.ID)
-			}
-		}
+		
 	}
 	snatIDs := make(map[string]struct{}, len(contract.ManagedSNATRules))
 	snatKeys := make(map[string]string, len(contract.ManagedSNATRules))
@@ -242,10 +241,6 @@ func ValidateContract(contract Contract) error {
 		key := record.Type + "|" + record.Name
 		if existing, exists := dnsNames[key]; exists { return fmt.Errorf("managed DNS records %q and %q share a name and type", existing, record.ID) }
 		dnsNames[key] = record.ID
-	}
-	if len(contract.FeatherProxyTopology) > 0 {
-		if _, err := topologyForContract(contract); err != nil { return fmt.Errorf("invalid FeatherProxy topology: %w", err) }
-		// Proxy listeners are node-scoped. Their conflicts with host reservations are checked by EffectiveReservations with the local node identity.
 	}
 	return nil
 }
