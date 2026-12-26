@@ -299,6 +299,11 @@ func validateManagedDockerNetwork(v ManagedDockerNetwork)error{
 	if !dockerNetworkDriverPattern.MatchString(v.Driver){return fmt.Errorf("managed Docker network %q has an invalid driver",v.ID)}
 	for key:=range v.Labels{if key==dockerNetworkManagerLabel||key==dockerNetworkIDLabel{return fmt.Errorf("managed Docker network %q uses a reserved ownership label",v.ID)}}
 	if err:=validateDockerStringMap("network options",v.Options);err!=nil{return fmt.Errorf("managed Docker network %q: %w",v.ID,err)}
+	if strings.EqualFold(v.Driver,"bridge"){
+		if bridgeName:=strings.TrimSpace(v.Options["com.docker.network.bridge.name"]);bridgeName!=""&&!validInterfaceName(bridgeName){
+			return fmt.Errorf("managed Docker network %q has an invalid Linux bridge name",v.ID)
+		}
+	}
 	if err:=validateDockerStringMap("network labels",v.Labels);err!=nil{return fmt.Errorf("managed Docker network %q: %w",v.ID,err)}
 	if err:=validateDockerStringMap("IPAM options",v.IPAMOptions);err!=nil{return fmt.Errorf("managed Docker network %q: %w",v.ID,err)}
 	for i,item:=range v.IPAM{

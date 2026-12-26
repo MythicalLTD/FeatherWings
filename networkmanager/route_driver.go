@@ -21,7 +21,11 @@ const (
 )
 
 type routeDriverState struct { Routes []ManagedRoute `json:"routes,omitempty"`; Rules []ManagedRule `json:"rules,omitempty"` }
-type routeDriverPlan struct { Previous routeDriverState `json:"previous"`; Desired routeDriverState `json:"desired"` }
+type routeDriverPlan struct {
+	Previous routeDriverState `json:"previous"`
+	Desired routeDriverState `json:"desired"`
+	PlannedDevices []string `json:"planned_devices,omitempty"`
+}
 type routeRollbackToken struct { Previous routeDriverState `json:"previous"`; Desired routeDriverState `json:"desired"` }
 
 // IPRouteDriver manages only FeatherWings-owned routes and policy rules.
@@ -35,7 +39,7 @@ func (d *IPRouteDriver) Name() string { return "linux-iproute" }
 
 func (d *IPRouteDriver) Plan(_ context.Context, previous, desired Contract) (DriverPlan,error) {
 	before,after:=routeStateFromContract(previous),routeStateFromContract(desired)
-	opaque,err:=json.Marshal(routeDriverPlan{Previous:before,Desired:after})
+	opaque,err:=json.Marshal(routeDriverPlan{Previous:before,Desired:after,PlannedDevices:plannedNetworkDevices(desired)})
 	if err!=nil{return DriverPlan{},fmt.Errorf("encode iproute plan: %w",err)}
 	changes:=append(managedRouteChanges(before.Routes,after.Routes),managedRuleChanges(before.Rules,after.Rules)...)
 	sort.Slice(changes,func(i,j int)bool{return changes[i].Resource<changes[j].Resource})
@@ -47,11 +51,11 @@ func (d *IPRouteDriver) Preflight(ctx context.Context,plan DriverPlan)error{
 	if len(plan.Changes)==0{return nil}
 	if runtime.GOOS!="linux"{return fmt.Errorf("managed routes and policy rules are supported only on Linux")}
 	ipPath,err:=d.runner.LookPath("ip");if err!=nil{return fmt.Errorf("iproute2 is required for managed routes and policy rules: %w",err)}
-	desiredManagedLinks:=make(map[string]struct{},len(payload.Desired.ManagedLinks))
-	for _,link:=range payload.Desired.ManagedLinks{desiredManagedLinks[link.Name]=struct{}{}}
-	for _,route:=range payload.Desired.Routes{
-		if _,linkErr:=net.InterfaceByName(route.Device);linkErr!=nil{
-			if _,planned:=desiredManagedLinks[route.Device];!planned{return fmt.Errorf("managed route %q references unavailable interface %q: %w",route.ID,route.Device,linkErr)}
+	plannedDevices:=make(map[string]struct{},len(payload.PlannedDevices))
+	for _,device:=range payload.PlannedDevices{plannedDevices[device]=struct{}{}}
+	for _,managedRoute:=range payload.Desired.Routes{
+		if _,linkErr:=net.InterfaceByName(managedRoute.Device);linkErr!=nil{
+			if _,planned:=plannedDevices[managedRoute.Device];!planned{return fmt.Errorf("managed route %q references unavailable interface %q",managedRoute.ID,managedRoute.Device)}
 		}
 	}
 	live,err:=d.inspectManagedState(ctx,ipPath);if err!=nil{return fmt.Errorf("inspect existing managed routes and rules: %w",err)}
@@ -98,6 +102,19 @@ func decodeRouteDriverPlan(plan DriverPlan)(routeDriverPlan,error){
 	if err:=ValidateContract(Contract{ManagedRoutes:payload.Desired.Routes,ManagedRules:payload.Desired.Rules});err!=nil{return payload,fmt.Errorf("invalid desired iproute state: %w",err)}
 	return payload,nil
 }
+func plannedNetworkDevices(contract Contract)[]string{
+	devices:=make(map[string]struct{})
+	for _,link:=range contract.ManagedLinks{devices[link.Name]=struct{}{}}
+	for _,managedNetwork:=range contract.ManagedDockerNetworks{
+		if !strings.EqualFold(managedNetwork.Driver,"bridge"){continue}
+		if name:=strings.TrimSpace(managedNetwork.Options["com.docker.network.bridge.name"]);name!=""{devices[name]=struct{}{}}
+	}
+	out:=make([]string,0,len(devices))
+	for name:=range devices{out=append(out,name)}
+	sort.Strings(out)
+	return out
+}
+
 func routeStateFromContract(c Contract)routeDriverState{return routeDriverState{Routes:append([]ManagedRoute(nil),c.ManagedRoutes...),Rules:append([]ManagedRule(nil),c.ManagedRules...)}}
 
 func managedRouteChanges(oldList,newList []ManagedRoute)[]Change{

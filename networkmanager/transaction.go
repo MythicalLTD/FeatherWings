@@ -77,7 +77,11 @@ func NewCoordinator(drivers ...Driver) (*Coordinator, error) {
 		if _, exists := seen[name]; exists { return nil, fmt.Errorf("duplicate network driver %q", name) }
 		seen[name] = struct{}{}
 	}
-	sort.Slice(copyDrivers, func(i, j int) bool { return copyDrivers[i].Name() < copyDrivers[j].Name() })
+	sort.SliceStable(copyDrivers, func(i,j int) bool {
+		left,right:=networkDriverOrder(copyDrivers[i].Name()),networkDriverOrder(copyDrivers[j].Name())
+		if left!=right{return left<right}
+		return copyDrivers[i].Name()<copyDrivers[j].Name()
+	})
 	return &Coordinator{drivers: copyDrivers}, nil
 }
 
@@ -166,4 +170,16 @@ func (c *Coordinator) execute(ctx context.Context, transaction PreparedTransacti
 	}
 	result.Committed = true
 	return result, nil
+}
+
+func networkDriverOrder(name string)int{
+	switch name{
+	case "linux-interfaces":return 10
+	case "docker-networks":return 20
+	case "linux-forwarding":return 30
+	case "linux-iproute":return 40
+	case "nftables":return 50
+	case "featherproxy-topology":return 60
+	default:return 100
+	}
 }
