@@ -147,18 +147,29 @@ func (d *DockerNetworkDriver) verifyTransitionLiveState(ctx context.Context,prev
 	for id:=range previousNetworks{allowedIDs[id]=struct{}{}}
 	for id:=range desiredNetworks{allowedIDs[id]=struct{}{}}
 
+	verifyLive:=func(live network.Inspect)error{
+		id:=live.Labels[dockerNetworkIDLabel]
+		if !dockerNetworkOwnedBy(live,id){return fmt.Errorf("Docker network %q is missing a valid Network Manager ownership label",live.Name)}
+		if _,ok:=allowedIDs[id];!ok{return fmt.Errorf("Docker network %q has an ID outside both sides of the transaction",live.Name)}
+		old,oldOK:=previousNetworks[id]
+		next,nextOK:=desiredNetworks[id]
+		matches:=(oldOK&&live.Name==old.Name&&sameDockerNetworkConfig(live,old))||
+			(nextOK&&live.Name==next.Name&&sameDockerNetworkConfig(live,next))
+		if !matches{return fmt.Errorf("Docker network %q matches neither side of the transaction",live.Name)}
+		return verifyDockerEndpointsAgainstTransition(live,id,knownAttachments)
+	}
+
+	// Check both names from either side. The live resource may legitimately
+	// carry the previous or desired logical ID when replacing a network name.
+	checkedNames:=make(map[string]struct{})
 	for _,spec:=range append(append([]ManagedDockerNetwork(nil),previous.ManagedDockerNetworks...),desired.ManagedDockerNetworks...){
+		if _,done:=checkedNames[spec.Name];done{continue}
+		checkedNames[spec.Name]=struct{}{}
 		live,found,err:=d.inspectByName(ctx,spec.Name)
 		if err!=nil{return err}
-		if !found{continue}
-		if !dockerNetworkOwnedBy(live,spec.ID){
-			return fmt.Errorf("Docker network name %q is occupied by a resource outside this transaction",spec.Name)
+		if found{
+			if err:=verifyLive(live);err!=nil{return err}
 		}
-		old,oldOK:=previousNetworks[spec.ID]
-		next,nextOK:=desiredNetworks[spec.ID]
-		matches:=oldOK&&sameDockerNetworkConfig(live,old)||nextOK&&sameDockerNetworkConfig(live,next)
-		if !matches{return fmt.Errorf("Docker network %q matches neither side of the transaction",spec.Name)}
-		if err:=verifyDockerEndpointsAgainstTransition(live,spec.ID,knownAttachments);err!=nil{return err}
 	}
 
 	listed,err:=d.api.NetworkList(ctx,network.ListOptions{})
@@ -169,11 +180,7 @@ func (d *DockerNetworkDriver) verifyTransitionLiveState(ctx context.Context,prev
 		if _,ok:=allowedIDs[id];!ok{return fmt.Errorf("untracked FeatherWings Docker network %q is present during rollback",summary.Name)}
 		live,err:=d.api.NetworkInspect(ctx,summary.ID,network.InspectOptions{})
 		if err!=nil{return fmt.Errorf("inspect Docker network %q during rollback verification: %w",summary.Name,err)}
-		old,oldOK:=previousNetworks[id]
-		next,nextOK:=desiredNetworks[id]
-		matches:=(oldOK&&sameDockerNetworkConfig(live,old))||(nextOK&&sameDockerNetworkConfig(live,next))
-		if !matches{return fmt.Errorf("Docker network %q has an unrecognized configuration during rollback",summary.Name)}
-		if err:=verifyDockerEndpointsAgainstTransition(live,id,knownAttachments);err!=nil{return err}
+		if err:=verifyLive(live);err!=nil{return err}
 	}
 	return nil
 }
