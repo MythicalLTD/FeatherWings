@@ -305,23 +305,22 @@
         },
         "/api/featherproxy/{path}": {
             "get": {
-                "tags": [
-                    "FeatherProxy"
-                ],
-                "produces": [
-                    "application/json"
-                ],
                 "security": [
                     {
                         "NodeToken": []
                     }
                 ],
-                "description": "Read-only requests forwarded to the local FeatherProxy agent.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "FeatherProxy"
+                ],
                 "summary": "Read FeatherProxy agent state",
                 "parameters": [
                     {
                         "type": "string",
-                        "description": "Agent route, for example system, topology, or servers/{uuid}",
+                        "description": "Agent route, for example system, topology, peers, networks, proxies, or servers/{uuid}",
                         "name": "path",
                         "in": "path",
                         "required": true
@@ -356,12 +355,6 @@
                 }
             },
             "put": {
-                "tags": [
-                    "FeatherProxy"
-                ],
-                "produces": [
-                    "application/json"
-                ],
                 "security": [
                     {
                         "NodeToken": []
@@ -369,6 +362,12 @@
                 ],
                 "consumes": [
                     "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "FeatherProxy"
                 ],
                 "summary": "Update FeatherProxy topology",
                 "parameters": [
@@ -380,9 +379,9 @@
                         "required": true
                     },
                     {
+                        "description": "Desired FeatherProxy topology object",
                         "name": "topology",
                         "in": "body",
-                        "description": "Desired FeatherProxy topology object",
                         "required": true,
                         "schema": {
                             "type": "object",
@@ -447,16 +446,16 @@
                 }
             },
             "post": {
-                "tags": [
-                    "FeatherProxy"
-                ],
-                "produces": [
-                    "application/json"
-                ],
                 "security": [
                     {
                         "NodeToken": []
                     }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "FeatherProxy"
                 ],
                 "summary": "Attach server to FeatherProxy private networks",
                 "parameters": [
@@ -497,16 +496,16 @@
                 }
             },
             "delete": {
-                "tags": [
-                    "FeatherProxy"
-                ],
-                "produces": [
-                    "application/json"
-                ],
                 "security": [
                     {
                         "NodeToken": []
                     }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "FeatherProxy"
                 ],
                 "summary": "Detach server from FeatherProxy private networks",
                 "parameters": [
@@ -4585,6 +4584,14 @@
         },
         "/api/servers/{server}/schedules": {
             "get": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
                 "tags": [
                     "Server Schedules"
                 ],
@@ -4606,14 +4613,20 @@
                             "additionalProperties": true
                         }
                     }
-                },
+                }
+            },
+            "put": {
                 "security": [
                     {
                         "NodeToken": []
                     }
-                ]
-            },
-            "put": {
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
                 "tags": [
                     "Server Schedules"
                 ],
@@ -4627,21 +4640,13 @@
                         "required": true
                     },
                     {
+                        "description": "Schedule definitions",
                         "name": "data",
                         "in": "body",
-                        "description": "Schedule definitions",
                         "required": true,
                         "schema": {
                             "type": "object",
-                            "properties": {
-                                "schedules": {
-                                    "type": "array",
-                                    "items": {
-                                        "type": "object",
-                                        "additionalProperties": true
-                                    }
-                                }
-                            }
+                            "additionalProperties": true
                         }
                     }
                 ],
@@ -4659,7 +4664,11 @@
                             "$ref": "#/definitions/router.ErrorResponse"
                         }
                     }
-                },
+                }
+            }
+        },
+        "/api/servers/{server}/schedules/sync": {
+            "post": {
                 "security": [
                     {
                         "NodeToken": []
@@ -4667,11 +4676,10 @@
                 ],
                 "consumes": [
                     "application/json"
-                ]
-            }
-        },
-        "/api/servers/{server}/schedules/sync": {
-            "post": {
+                ],
+                "produces": [
+                    "application/json"
+                ],
                 "tags": [
                     "Server Schedules"
                 ],
@@ -4685,21 +4693,13 @@
                         "required": true
                     },
                     {
+                        "description": "Schedule definitions",
                         "name": "data",
                         "in": "body",
-                        "description": "Schedule definitions",
                         "required": true,
                         "schema": {
                             "type": "object",
-                            "properties": {
-                                "schedules": {
-                                    "type": "array",
-                                    "items": {
-                                        "type": "object",
-                                        "additionalProperties": true
-                                    }
-                                }
-                            }
+                            "additionalProperties": true
                         }
                     }
                 ],
@@ -4717,15 +4717,7 @@
                             "$ref": "#/definitions/router.ErrorResponse"
                         }
                     }
-                },
-                "security": [
-                    {
-                        "NodeToken": []
-                    }
-                ],
-                "consumes": [
-                    "application/json"
-                ]
+                }
             }
         },
         "/api/servers/{server}/schedules/{schedule}": {
@@ -4760,12 +4752,7 @@
                             "$ref": "#/definitions/router.ErrorResponse"
                         }
                     }
-                },
-                "security": [
-                    {
-                        "NodeToken": []
-                    }
-                ]
+                }
             }
         },
         "/api/servers/{server}/schedules/{schedule}/abort": {
@@ -4806,16 +4793,22 @@
                             "$ref": "#/definitions/router.ErrorResponse"
                         }
                     }
-                },
-                "security": [
-                    {
-                        "NodeToken": []
-                    }
-                ]
+                }
             }
         },
         "/api/servers/{server}/schedules/{schedule}/trigger": {
             "post": {
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
                 "tags": [
                     "Server Schedules"
                 ],
@@ -4829,25 +4822,20 @@
                         "required": true
                     },
                     {
+                        "description": "Optional trigger options; force bypasses online and schedule conditions",
+                        "name": "data",
+                        "in": "body",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    {
                         "type": "string",
                         "description": "Schedule UUID",
                         "name": "schedule",
                         "in": "path",
                         "required": true
-                    },
-                    {
-                        "name": "data",
-                        "in": "body",
-                        "description": "Optional trigger options; force bypasses online and schedule conditions",
-                        "required": false,
-                        "schema": {
-                            "type": "object",
-                            "properties": {
-                                "force": {
-                                    "type": "boolean"
-                                }
-                            }
-                        }
                     }
                 ],
                 "responses": {
@@ -4870,15 +4858,7 @@
                             "$ref": "#/definitions/router.ErrorResponse"
                         }
                     }
-                },
-                "security": [
-                    {
-                        "NodeToken": []
-                    }
-                ],
-                "consumes": [
-                    "application/json"
-                ]
+                }
             }
         },
         "/api/servers/{server}/sync": {
@@ -6483,20 +6463,20 @@
         "backup.AdapterType": {
             "type": "string",
             "enum": [
+                "kopia",
                 "restic",
                 "wings",
                 "s3",
                 "pbs",
-                "resumable",
-                "kopia"
+                "resumable"
             ],
             "x-enum-varnames": [
+                "KopiaAdapter",
                 "ResticAdapter",
                 "LocalBackupAdapter",
                 "S3BackupAdapter",
                 "PBSBackupAdapter",
-                "ResumableBackupAdapter",
-                "KopiaAdapter"
+                "ResumableBackupAdapter"
             ]
         },
         "bandwidth.Config": {
@@ -6718,7 +6698,7 @@
             "type": "object",
             "properties": {
                 "compressionLevel": {
-                    "description": "CompressionLevel determines how much backups created by wings should be compressed.\n\n\"none\" -> no compression will be applied\n\"best_speed\" -> uses gzip level 1 for fast speed\n\"best_compression\" -> uses gzip level 9 for minimal disk space useage\n\nDefaults to \"best_speed\" (level 1)",
+                    "description": "CompressionLevel determines how much backups created by wings should be compressed.\n\n\"none\" -\u003e no compression will be applied\n\"best_speed\" -\u003e uses gzip level 1 for fast speed\n\"best_compression\" -\u003e uses gzip level 9 for minimal disk space useage\n\nDefaults to \"best_speed\" (level 1)",
                     "type": "string",
                     "default": "best_speed"
                 },
@@ -7747,8 +7727,7 @@
                     }
                 },
                 "featherproxy_topology": {
-                    "type": "object",
-                    "additionalProperties": true
+                    "type": "object"
                 },
                 "managed_addresses": {
                     "type": "array",
@@ -7883,8 +7862,7 @@
                     "type": "string"
                 },
                 "opaque": {
-                    "type": "object",
-                    "additionalProperties": true
+                    "type": "object"
                 },
                 "warnings": {
                     "type": "array",
@@ -7991,15 +7969,13 @@
                     "type": "integer"
                 },
                 "networks": {
-                    "type": "object",
-                    "additionalProperties": true
+                    "type": "object"
                 },
                 "node_id": {
                     "type": "string"
                 },
                 "peers": {
-                    "type": "object",
-                    "additionalProperties": true
+                    "type": "object"
                 },
                 "public_key": {
                     "type": "string"
@@ -8008,8 +7984,7 @@
                     "type": "integer"
                 },
                 "topology": {
-                    "type": "object",
-                    "additionalProperties": true
+                    "type": "object"
                 },
                 "version": {
                     "type": "string"
@@ -10421,7 +10396,7 @@
                     "type": "integer"
                 },
                 "network": {
-                    "description": "Current network transmit in & out for a container.",
+                    "description": "Current network transmit in \u0026 out for a container.",
                     "allOf": [
                         {
                             "$ref": "#/definitions/environment.NetworkStats"
@@ -10719,7 +10694,7 @@
     },
     "securityDefinitions": {
         "NodeToken": {
-            "description": "Supply the node's bearer token from `config.yml` using the `Authorization: Bearer <token>` header.",
+            "description": "Supply the node's bearer token from `config.yml` using the `Authorization: Bearer \u003ctoken\u003e` header.",
             "type": "apiKey",
             "name": "Authorization",
             "in": "header"
