@@ -133,3 +133,25 @@ func TestManagerStartsWithMultiNodeTopologyWhenAgentIdentityIsUnavailable(t *tes
 		t.Fatalf("without a confirmed local identity, startup should conservatively protect every proxy listener: %+v", manager.protected)
 	}
 }
+
+type healthReportDriver struct { name string; err error; calls int }
+func (d *healthReportDriver) Name()string{return d.name}
+func (d *healthReportDriver) Plan(context.Context,Contract,Contract)(DriverPlan,error){return DriverPlan{Driver:d.name},nil}
+func (d *healthReportDriver) Preflight(context.Context,DriverPlan)error{return nil}
+func (d *healthReportDriver) Apply(context.Context,DriverPlan)(RollbackToken,error){return nil,nil}
+func (d *healthReportDriver) HealthCheck(context.Context,Contract)error{d.calls++;return d.err}
+func (d *healthReportDriver) Rollback(context.Context,DriverPlan,RollbackToken)error{return nil}
+
+func TestManagerStatusReportsReadOnlyDriverHealth(t *testing.T){
+	driver:=&healthReportDriver{name:"health-test",err:errors.New("route drift")}
+	coordinator,err:=NewCoordinator(driver);if err!=nil{t.Fatal(err)}
+	inspector:=&fakeInspector{snapshot:HostSnapshot{Interfaces:[]Interface{{Name:"lo"}}}}
+	manager:=&Manager{inspector:inspector,coordinator:coordinator}
+	status,err:=manager.Status(context.Background())
+	if err!=nil{t.Fatal(err)}
+	if len(status.DriverHealth)!=1||status.DriverHealth[0].Healthy||status.DriverHealth[0].Error!="route drift"{
+		t.Fatalf("unexpected driver health report: %#v",status.DriverHealth)
+	}
+	if driver.calls!=1{t.Fatalf("expected one read-only health check, got %d",driver.calls)}
+	if len(status.Warnings)==0{t.Fatal("driver health drift should be visible in status warnings")}
+}

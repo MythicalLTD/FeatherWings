@@ -216,8 +216,22 @@ func inspectFresh(inspector Inspector, ctx context.Context) (HostSnapshot, error
 func (m *Manager) Status(ctx context.Context)(Status,error){
 	if m==nil||m.inspector==nil{return Status{},fmt.Errorf("network manager is not initialized")}
 	host,err:=m.inspector.Inspect(ctx);if err!=nil{return Status{},err}
-	m.mu.RLock();contract:=cloneContract(m.contract);protected:=append([]Reservation(nil),m.protected...);m.mu.RUnlock()
+	m.mu.RLock()
+	contract:=cloneContract(m.contract)
+	protected:=append([]Reservation(nil),m.protected...)
+	var drivers []Driver
+	if m.coordinator!=nil{drivers=append([]Driver(nil),m.coordinator.drivers...)}
+	m.mu.RUnlock()
 	status:=Status{Ready:true,DiscoveryReadOnly:true,ProtectedPorts:protected,Host:host,Contract:contract,Warnings:[]string{}}
+	for _,driver:=range drivers{
+		healthErr:=driver.HealthCheck(ctx,contract)
+		driverStatus:=DriverHealthStatus{Driver:driver.Name(),Healthy:healthErr==nil}
+		if healthErr!=nil{
+			driverStatus.Error=healthErr.Error()
+			status.Warnings=append(status.Warnings,fmt.Sprintf("managed network driver %s reports drift or is unavailable: %v",driver.Name(),healthErr))
+		}
+		status.DriverHealth=append(status.DriverHealth,driverStatus)
+	}
 	status.Warnings = append(status.Warnings, host.Warnings...)
 	for _, reservation := range protected { if reservation.ResolutionWarning != "" { status.Warnings = append(status.Warnings, reservation.ResolutionWarning) } }
 	m.mu.RLock()

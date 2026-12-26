@@ -315,6 +315,13 @@ type Status struct {
 	AllocationFirewall *allocfw.Status `json:"allocation_firewall,omitempty"`
 	FailoverGroups []FailoverStatus `json:"failover_groups,omitempty"`
 	RecoveryPending []TransactionRecoveryStatus `json:"recovery_pending,omitempty"`
+	DriverHealth []DriverHealthStatus `json:"driver_health,omitempty"`
+}
+
+type DriverHealthStatus struct {
+	Driver string `json:"driver"`
+	Healthy bool `json:"healthy"`
+	Error string `json:"error,omitempty"`
 }
 
 type TransactionRecoveryStatus struct {
