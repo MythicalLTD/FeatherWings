@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"strconv"
 	"strings"
 )
@@ -64,8 +65,8 @@ func (r *fakeIPCommandRunner) runJSON(args []string)([]byte,error){
 			return marshalFake([]managedIPLinkRecord{record})
 		}
 	}
-	if len(args)==3&&args[0]=="address"&&args[1]=="show"&&args[2]!=""{
-		name:=args[2]
+	if len(args)==4&&args[0]=="address"&&args[1]=="show"&&args[2]=="dev"{
+		name:=args[3]
 		return marshalFake([]ipAddressLinkRecord{{Name:name,Addresses:r.addresses[name]}})
 	}
 	if len(args)==4&&args[0]=="link"&&args[1]=="show"&&args[2]=="master"{
