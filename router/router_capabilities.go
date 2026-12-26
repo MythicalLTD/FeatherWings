@@ -33,6 +33,7 @@ func abortWithError(c *gin.Context, status int, message string) {
 // @Param server path string true "Server identifier"
 // @Success 202 {object} map[string]interface{}
 // @Failure 409 {object} ErrorResponse
+// @Security NodeToken
 // @Router /api/servers/{server}/install/abort [post]
 func postServerInstallAbort(c *gin.Context) {
 	s := ExtractServer(c)
@@ -50,6 +51,7 @@ func postServerInstallAbort(c *gin.Context) {
 // @Param backup path string true "Backup identifier"
 // @Success 200 {object} map[string]interface{}
 // @Failure 409 {object} ErrorResponse
+// @Security NodeToken
 // @Router /api/servers/{server}/backup/{backup}/abort [post]
 func postServerBackupAbort(c *gin.Context) {
 	s := ExtractServer(c)
@@ -157,6 +159,7 @@ const (
 // @Param end_line query int true "Last line, inclusive"
 // @Param max_size query int false "Maximum bytes of content to return"
 // @Success 200 {object} filesystem.LinesResult
+// @Security NodeToken
 // @Router /api/servers/{server}/files/lines [get]
 func getServerFileLines(c *gin.Context) {
 	s := ExtractServer(c)
@@ -220,6 +223,7 @@ const fileStatMaxEntries = 1000
 // @Param server path string true "Server identifier"
 // @Param payload body ServerFilesStatRequest true "Files"
 // @Success 200 {object} map[string]interface{}
+// @Security NodeToken
 // @Router /api/servers/{server}/files/stat [post]
 func postServerFilesStat(c *gin.Context) {
 	s := ExtractServer(c)
@@ -255,6 +259,7 @@ const largestDirectoriesMaxEntries = 2_000_000
 // @Param server path string true "Server identifier"
 // @Param directory query string false "Directory to analyze"
 // @Success 200 {array} filesystem.Stat
+// @Security NodeToken
 // @Router /api/servers/{server}/files/largest-directories [get]
 func getServerLargestDirectories(c *gin.Context) {
 	s := ExtractServer(c)
@@ -304,6 +309,7 @@ type ServerCreateSymlinkRequest struct {
 // @Param server path string true "Server identifier"
 // @Param payload body ServerCreateSymlinkRequest true "Symlink"
 // @Success 200 {object} map[string]interface{}
+// @Security NodeToken
 // @Router /api/servers/{server}/files/create-symlink [post]
 func postServerCreateSymlink(c *gin.Context) {
 	s := ExtractServer(c)
@@ -406,6 +412,7 @@ type patchResult struct {
 // @Param server path string true "Server identifier"
 // @Param payload body ServerPatchRequest true "Patch"
 // @Success 200 {object} map[string]interface{}
+// @Security NodeToken
 // @Router /api/servers/{server}/files/patch [post]
 func postServerFilesPatch(c *gin.Context) {
 	s := ExtractServer(c)
@@ -622,6 +629,7 @@ func sqliteValue(v any, budget *int) (any, bool) {
 // @Param server path string true "Server identifier"
 // @Param payload body ServerSqliteQueryRequest true "Query"
 // @Success 200 {object} map[string]interface{}
+// @Security NodeToken
 // @Router /api/servers/{server}/files/sqlite-query [post]
 func postServerFilesSqliteQuery(c *gin.Context) {
 	s := ExtractServer(c)
@@ -834,6 +842,7 @@ type PermissionsInvalidateRequest struct {
 // @Produce json
 // @Param payload body PermissionsInvalidateRequest true "Users and servers"
 // @Success 200 {object} map[string]interface{}
+// @Security NodeToken
 // @Router /api/permissions/invalidate [post]
 func postPermissionsInvalidate(c *gin.Context) {
 	var data PermissionsInvalidateRequest
@@ -885,6 +894,7 @@ type ServerWSPermissionsRequest struct {
 // @Param server path string true "Server identifier"
 // @Param payload body ServerWSPermissionsRequest true "Permissions"
 // @Success 200 {object} map[string]interface{}
+// @Security NodeToken
 // @Router /api/servers/{server}/ws/permissions [post]
 func postServerWSPermissions(c *gin.Context) {
 	s := ExtractServer(c)
