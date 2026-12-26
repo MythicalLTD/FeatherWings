@@ -23,3 +23,23 @@ func TestManagedAddressRejectsLinkLocalPrefixes(t *testing.T) {
 		t.Fatalf("expected link-local address rejection, got %v",err)
 	}
 }
+
+func TestIPLinkDriverDoesNotHideUnownedOrphanAfterCleanupFailure(t *testing.T) {
+	runner:=newFakeIPCommandRunner()
+	runner.failAlias=true
+	runner.failLinkDelete=true
+	driver:=NewIPLinkDriver(runner)
+	desired:=Contract{ManagedLinks:[]ManagedLink{{
+		ID:"orphaned-bridge",Name:"fworphan0",Kind:"bridge",Up:true,
+	}}}
+	plan,err:=driver.Plan(context.Background(),Contract{},desired)
+	if err!=nil{t.Fatal(err)}
+	if err:=driver.Preflight(context.Background(),plan);err!=nil{t.Fatal(err)}
+	token,applyErr:=driver.Apply(context.Background(),plan)
+	if applyErr==nil{t.Fatal("expected alias and cleanup failure")}
+	if len(token)==0{t.Fatal("driver must return a rollback token when cleanup cannot be verified")}
+	if _,ok:=runner.links["fworphan0"];!ok{t.Fatal("test setup did not leave the simulated orphan")}
+	if err:=driver.Rollback(context.Background(),plan,token);err==nil||!strings.Contains(err.Error(),"ownership alias"){
+		t.Fatalf("rollback must fail closed on an unowned orphan, got %v",err)
+	}
+}

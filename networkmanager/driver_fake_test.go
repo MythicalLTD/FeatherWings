@@ -17,6 +17,8 @@ type fakeIPCommandRunner struct {
 	rules4 []ipRuleRecord
 	rules6 []ipRuleRecord
 	calls [][]string
+	failAlias bool
+	failLinkDelete bool
 }
 
 func newFakeIPCommandRunner()*fakeIPCommandRunner{
@@ -118,6 +120,7 @@ func (r *fakeIPCommandRunner) runLink(args []string)([]byte,error){
 	}
 	if len(args)>=2&&args[0]=="delete"&&args[1]=="dev"{
 		name:=args[2]
+		if r.failLinkDelete{return nil,fmt.Errorf("simulated link cleanup failure")}
 		if _,ok:=r.links[name];!ok{return nil,fmt.Errorf("Cannot find device %q",name)}
 		delete(r.links,name);delete(r.addresses,name)
 		for i:=0;i<len(r.routes4);{
@@ -133,6 +136,7 @@ func (r *fakeIPCommandRunner) runLink(args []string)([]byte,error){
 		if !ok{return nil,fmt.Errorf("Cannot find device %q",name)}
 		switch args[3]{
 		case "alias":
+			if r.failAlias{return nil,fmt.Errorf("simulated alias assignment failure")}
 			record.Alias=args[4]
 		case "mtu":
 			value,err:=strconv.Atoi(args[4]);if err!=nil{return nil,err};record.MTU=value
