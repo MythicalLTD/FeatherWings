@@ -42,7 +42,7 @@ FeatherProxy status is included when the agent is configured. The snapshot repor
 
 The Linux link driver manages only virtual `bridge`, `dummy`, and `vlan` interfaces tagged with the `featherwings-nm:<id>` interface alias. It can configure MTU, administrative state, VLAN parent/ID, and static IP prefixes on those owned links. It will not rename, enslave, bring down, or reconfigure physical host interfaces; it also refuses to delete a bridge that has attached ports it does not explicitly own. A VLAN's parent must be an existing host interface, not another Network Manager-created link.
 
-Link removal or recreation requires explicit approval (`link:<id>`); managed address removal/change requires `address:<id>`. Routes can reference a virtual link created in the same transaction. The coordinator applies virtual links before routes and checks the completed state before committing the contract.
+Link removal or recreation requires explicit approval (`link:<id>`); managed address removal/change requires `address:<id>`. Routes can reference a virtual link created in the same transaction. The coordinator applies drivers in dependency order: Linux virtual links, Docker networks, IP forwarding, Linux routes/policy rules, nftables, and finally FeatherProxy. All driver preflights still complete before the first mutation. A route may reference a Docker bridge created in the same transaction when the network explicitly sets `com.docker.network.bridge.name`; implicit Docker-generated bridge names cannot be referenced safely in a preflight plan.
 
 ## Managed routes and policy routing
 
@@ -108,7 +108,7 @@ The existing allocation firewall remains a separate reconciler and owns its `FEA
 
 All Network Manager routes below are registered in the node-authenticated API group.
 
-- `GET /api/network/manager/status` returns host inventory, protected listeners, the current contract, allocation conflicts, FeatherProxy state, allocation-firewall state, and failover status.
+- `GET /api/network/manager/status` returns host inventory, protected listeners, the current contract, allocation conflicts, FeatherProxy state, allocation-firewall state, failover status, and a read-only health result for every registered driver.
 - `GET /api/network/manager/interfaces`, `/routes`, `/rules`, `/listeners`, `/docker`, and `/firewall` expose the corresponding read-only host inventories.
 - `GET /api/network/manager/contract` returns the persisted desired contract.
 - `POST /api/network/manager/plan` validates a complete desired contract and returns a driver-by-driver plan without mutation.
@@ -154,4 +154,4 @@ Managed links that are still referenced by managed routes must be drained in two
 
 ### IP forwarding policy
 
-IP forwarding is global host state and is never enabled implicitly. To allow IPv4 DNAT, set `managed_forwarding.ipv4: true`; for IPv6 DNAT, set `managed_forwarding.ipv6: true`. Each family is optional, and `false` explicitly disables that sysctl. The forwarding driver captures the pre-transaction value, verifies it again before writing, and can restore it during rollback. Removing the policy releases management but intentionally leaves the current kernel setting unchanged.
+IP forwarding is global host state and is never enabled implicitly. To allow IPv4 DNAT, set `managed_forwarding.ipv4: true`; for IPv6 DNAT, set `managed_forwarding.ipv6: true`. Each family is optional, and `false` explicitly disables that sysctl. The forwarding driver captures the pre-transaction value, verifies it again before writing, and can restore it during rollback. The current implementation writes the live kernel sysctl; it does not persist a sysctl drop-in across reboot. Hosts that need forwarding to survive reboot must also configure the same values through their system sysctl configuration. Removing the policy releases management but intentionally leaves the current kernel setting unchanged.
