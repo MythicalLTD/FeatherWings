@@ -309,7 +309,7 @@ func (m *Manager) RollbackTransaction(ctx context.Context,id string)(Transaction
  for _,attachment:=range current.ManagedDockerAttachments {
   var oldAttachment *ManagedDockerAttachment
   for i:=range record.Previous.ManagedDockerAttachments { if record.Previous.ManagedDockerAttachments[i].ID==attachment.ID { oldAttachment=&record.Previous.ManagedDockerAttachments[i];break } }
-  if oldAttachment==nil||!sameManagedDockerAttachment(*oldAttachment,attachment){allowed=append(allowed,"docker-attachment:"+attachment.ID)}
+  if oldAttachment==nil||!sameManagedDockerAttachment(*oldAttachment,dockerAttachment){allowed=append(allowed,"docker-attachment:"+attachment.ID)}
  }
  for _,rule:=range current.ManagedFirewallRules{
   retained:=false
@@ -325,6 +325,18 @@ func (m *Manager) RollbackTransaction(ctx context.Context,id string)(Transaction
   retained:=false
   for i:=range record.Previous.ManagedSNATRules{oldRule:=record.Previous.ManagedSNATRules[i];if oldRule.ID==rule.ID&&sameManagedSNATRule(oldRule,rule){retained=true;break}}
   if !retained{allowed=append(allowed,"snat:"+rule.ID)}
+ }
+ for _,dnsRecord:=range current.ManagedDNSRecords{
+  var oldRecord *ManagedDNSRecord
+  for i:=range record.Previous.ManagedDNSRecords{
+   if record.Previous.ManagedDNSRecords[i].ID==dnsRecord.ID{
+    oldRecord=&record.Previous.ManagedDNSRecords[i]
+    break
+   }
+  }
+  if oldRecord==nil||!sameManagedDNSRecord(*oldRecord,dnsRecord){
+   allowed=append(allowed,"dns:"+dnsRecord.ID)
+  }
  }
  if current.ManagedForwarding!=nil&&!sameManagedForwardingPolicy(current.ManagedForwarding,record.Previous.ManagedForwarding){
   allowed=append(allowed,"forwarding:policy")
