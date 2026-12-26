@@ -7,13 +7,12 @@ const docTemplate = `{
     "schemes": {{ marshal .Schemes }},
     "swagger": "2.0",
     "info": {
-        "description": "{{escape .Description}}",
-        "title": "{{.Title}}",
+        "description": {{escape .Description}},
+        "title": {{.Title}},
         "contact": {},
-        "version": "{{.Version}}"
+        "version": {{.Version}}
     },
-    "host": "{{.Host}}",
-    "basePath": "{{.BasePath}}",
+    "basePath": {{.BasePath}},
     "paths": {
         "/api/backups/{server}/{backup}": {
             "delete": {
@@ -308,39 +307,26 @@ const docTemplate = `{
         },
         "/api/featherproxy/{path}": {
             "get": {
+                "tags": [
+                    "FeatherProxy"
+                ],
+                "produces": [
+                    "application/json"
+                ],
                 "security": [
                     {
                         "NodeToken": []
                     }
                 ],
-                "description": "Forwards to the local FeatherProxy agent's /api/v1 routes: GET system, topology, peers, networks, proxies and servers/{uuid}; PUT topology; POST servers/{uuid}/attach; DELETE servers/{uuid}.",
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "FeatherProxy"
-                ],
-                "summary": "Call the FeatherProxy agent",
+                "description": "Read-only requests forwarded to the local FeatherProxy agent.",
+                "summary": "Read FeatherProxy agent state",
                 "parameters": [
                     {
                         "type": "string",
-                        "description": "Agent route, for example system or topology",
+                        "description": "Agent route, for example system, topology, or servers/{uuid}",
                         "name": "path",
                         "in": "path",
                         "required": true
-                    },
-                    {
-                        "type": "array",
-                        "items": {
-                            "type": "string"
-                        },
-                        "collectionFormat": "csv",
-                        "description": "Explicitly approve removal of a topology identity; repeat for each identity",
-                        "name": "approve_removal",
-                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -357,8 +343,193 @@ const docTemplate = `{
                             "$ref": "#/definitions/router.ErrorResponse"
                         }
                     },
+                    "502": {
+                        "description": "Bad Gateway",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    }
+                }
+            },
+            "put": {
+                "tags": [
+                    "FeatherProxy"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "summary": "Update FeatherProxy topology",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Agent route; must be topology",
+                        "name": "path",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "name": "topology",
+                        "in": "body",
+                        "description": "Desired FeatherProxy topology object",
+                        "required": true,
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        },
+                        "collectionFormat": "multi",
+                        "description": "Explicitly approve removal of a topology identity; repeat once for each identity",
+                        "name": "approve_removal",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    },
                     "412": {
                         "description": "Precondition Failed",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    },
+                    "502": {
+                        "description": "Bad Gateway",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "tags": [
+                    "FeatherProxy"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
+                "summary": "Attach server to FeatherProxy private networks",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Agent route, for example servers/{uuid}/attach",
+                        "name": "path",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    },
+                    "502": {
+                        "description": "Bad Gateway",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/router.ErrorResponse"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "tags": [
+                    "FeatherProxy"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
+                "summary": "Detach server from FeatherProxy private networks",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Agent route, for example servers/{uuid}",
+                        "name": "path",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
                         "schema": {
                             "$ref": "#/definitions/router.ErrorResponse"
                         }
@@ -4437,7 +4608,12 @@ const docTemplate = `{
                             "additionalProperties": true
                         }
                     }
-                }
+                },
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ]
             },
             "put": {
                 "tags": [
@@ -4451,6 +4627,24 @@ const docTemplate = `{
                         "name": "server",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "name": "data",
+                        "in": "body",
+                        "description": "Schedule definitions",
+                        "required": true,
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "schedules": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "additionalProperties": true
+                                    }
+                                }
+                            }
+                        }
                     }
                 ],
                 "responses": {
@@ -4467,7 +4661,15 @@ const docTemplate = `{
                             "$ref": "#/definitions/router.ErrorResponse"
                         }
                     }
-                }
+                },
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ]
             }
         },
         "/api/servers/{server}/schedules/sync": {
@@ -4483,6 +4685,24 @@ const docTemplate = `{
                         "name": "server",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "name": "data",
+                        "in": "body",
+                        "description": "Schedule definitions",
+                        "required": true,
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "schedules": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "additionalProperties": true
+                                    }
+                                }
+                            }
+                        }
                     }
                 ],
                 "responses": {
@@ -4499,7 +4719,15 @@ const docTemplate = `{
                             "$ref": "#/definitions/router.ErrorResponse"
                         }
                     }
-                }
+                },
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ]
             }
         },
         "/api/servers/{server}/schedules/{schedule}": {
@@ -4534,7 +4762,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/router.ErrorResponse"
                         }
                     }
-                }
+                },
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ]
             }
         },
         "/api/servers/{server}/schedules/{schedule}/abort": {
@@ -4575,7 +4808,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/router.ErrorResponse"
                         }
                     }
-                }
+                },
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ]
             }
         },
         "/api/servers/{server}/schedules/{schedule}/trigger": {
@@ -4598,6 +4836,20 @@ const docTemplate = `{
                         "name": "schedule",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "name": "data",
+                        "in": "body",
+                        "description": "Optional trigger options; force bypasses online and schedule conditions",
+                        "required": false,
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "force": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
                     }
                 ],
                 "responses": {
@@ -4620,7 +4872,15 @@ const docTemplate = `{
                             "$ref": "#/definitions/router.ErrorResponse"
                         }
                     }
-                }
+                },
+                "security": [
+                    {
+                        "NodeToken": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ]
             }
         },
         "/api/servers/{server}/sync": {
@@ -6460,7 +6720,7 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "compressionLevel": {
-                    "description": "CompressionLevel determines how much backups created by wings should be compressed.\n\n\"none\" -\u003e no compression will be applied\n\"best_speed\" -\u003e uses gzip level 1 for fast speed\n\"best_compression\" -\u003e uses gzip level 9 for minimal disk space useage\n\nDefaults to \"best_speed\" (level 1)",
+                    "description": "CompressionLevel determines how much backups created by wings should be compressed.\n\n\"none\" -> no compression will be applied\n\"best_speed\" -> uses gzip level 1 for fast speed\n\"best_compression\" -> uses gzip level 9 for minimal disk space useage\n\nDefaults to \"best_speed\" (level 1)",
                     "type": "string",
                     "default": "best_speed"
                 },
@@ -7489,10 +7749,8 @@ const docTemplate = `{
                     }
                 },
                 "featherproxy_topology": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer"
-                    }
+                    "type": "object",
+                    "additionalProperties": true
                 },
                 "managed_addresses": {
                     "type": "array",
@@ -7627,10 +7885,8 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "opaque": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer"
-                    }
+                    "type": "object",
+                    "additionalProperties": true
                 },
                 "warnings": {
                     "type": "array",
@@ -7737,19 +7993,15 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "networks": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer"
-                    }
+                    "type": "object",
+                    "additionalProperties": true
                 },
                 "node_id": {
                     "type": "string"
                 },
                 "peers": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer"
-                    }
+                    "type": "object",
+                    "additionalProperties": true
                 },
                 "public_key": {
                     "type": "string"
@@ -7758,10 +8010,8 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "topology": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer"
-                    }
+                    "type": "object",
+                    "additionalProperties": true
                 },
                 "version": {
                     "type": "string"
@@ -10173,7 +10423,7 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "network": {
-                    "description": "Current network transmit in \u0026 out for a container.",
+                    "description": "Current network transmit in & out for a container.",
                     "allOf": [
                         {
                             "$ref": "#/definitions/environment.NetworkStats"
@@ -10471,7 +10721,7 @@ const docTemplate = `{
     },
     "securityDefinitions": {
         "NodeToken": {
-            "description": "Supply the node's bearer token from ` + "`" + `config.yml` + "`" + ` using the ` + "`" + `Authorization: Bearer \u003ctoken\u003e` + "`" + ` header.",
+            "description": "Supply the node's bearer token from ` + "`" + `config.yml` + "`" + ` using the ` + "`" + `Authorization: Bearer <token>` + "`" + ` header.",
             "type": "apiKey",
             "name": "Authorization",
             "in": "header"
@@ -10482,7 +10732,8 @@ const docTemplate = `{
             "name": "token",
             "in": "query"
         }
-    }
+    },
+    "host": {{.Host}}
 }`
 
 // SwaggerInfo holds exported Swagger Info so clients can modify it
