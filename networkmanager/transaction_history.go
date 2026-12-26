@@ -191,9 +191,11 @@ func (m *Manager) VerifyInterruptedTransaction(ctx context.Context,id string)(Tr
 		if plan.Driver!=driver.Name(){return TransactionRecoveryStatus{},fmt.Errorf("interrupted transaction %q has a mismatched driver plan at index %d",id,i)}
 		if err:=ctx.Err();err!=nil{return TransactionRecoveryStatus{},err}
 		var healthErr error
-		if planAware,ok:=driver.(interface{HealthCheckPlan(context.Context,Contract,DriverPlan)error});ok{
-			healthErr=planAware.HealthCheckPlan(ctx,record.Previous,plan)
+		if recoveryAware,ok:=driver.(interface{RecoveryCheckPlan(context.Context,Contract,DriverPlan)error});ok{
+			healthErr=recoveryAware.RecoveryCheckPlan(ctx,record.Previous,plan)
 		}else{
+			// Forward-plan health checks are not valid recovery assertions: they
+			// describe the desired side of the transaction, not its baseline.
 			healthErr=driver.HealthCheck(ctx,record.Previous)
 		}
 		if healthErr!=nil{return TransactionRecoveryStatus{},fmt.Errorf("driver %s has not returned to the previous contract: %w",driver.Name(),healthErr)}
