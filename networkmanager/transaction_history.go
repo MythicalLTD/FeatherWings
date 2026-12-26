@@ -309,7 +309,7 @@ func (m *Manager) RollbackTransaction(ctx context.Context,id string)(Transaction
  for _,attachment:=range current.ManagedDockerAttachments {
   var oldAttachment *ManagedDockerAttachment
   for i:=range record.Previous.ManagedDockerAttachments { if record.Previous.ManagedDockerAttachments[i].ID==attachment.ID { oldAttachment=&record.Previous.ManagedDockerAttachments[i];break } }
-  if oldAttachment==nil||!sameManagedDockerAttachment(*oldAttachment,dockerAttachment){allowed=append(allowed,"docker-attachment:"+attachment.ID)}
+  if oldAttachment==nil||!sameManagedDockerAttachment(*oldAttachment,attachment){allowed=append(allowed,"docker-attachment:"+attachment.ID)}
  }
  for _,rule:=range current.ManagedFirewallRules{
   retained:=false
