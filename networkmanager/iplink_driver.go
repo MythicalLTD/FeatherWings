@@ -19,7 +19,7 @@ type ipLinkInfo struct {
 	Kind string `json:"info_kind"`
 	Data ipLinkInfoData `json:"info_data"`
 }
-type ipLinkRecord struct {
+type managedIPLinkRecord struct {
 	Index int `json:"ifindex"`
 	Name string `json:"ifname"`
 	MTU int `json:"mtu"`
@@ -193,7 +193,7 @@ func sameManagedAddress(a,b ManagedAddress)bool{return a.ID==b.ID&&a.LinkID==b.L
 func (d *IPLinkDriver) inspectState(ctx context.Context,path string)(ipLinkDriverState,error){
 	raw,err:=d.runner.Run(ctx,path,"-j","-d","link","show")
 	if err!=nil{return ipLinkDriverState{},fmt.Errorf("list Linux links: %w",err)}
-	var links []ipLinkRecord
+	var links []managedIPLinkRecord
 	if err:=json.Unmarshal(raw,&links);err!=nil{return ipLinkDriverState{},fmt.Errorf("decode Linux link inventory: %w",err)}
 	state:=ipLinkDriverState{Links:[]ManagedLink{},Addresses:[]ManagedAddress{}}
 	for _,record:=range links{
@@ -219,11 +219,11 @@ func (d *IPLinkDriver) inspectState(ctx context.Context,path string)(ipLinkDrive
 }
 func containsStringFold(items []string,want string)bool{for _,item:=range items{if strings.EqualFold(item,want){return true}};return false}
 
-func (d *IPLinkDriver) inspectLinkByName(ctx context.Context,path,name string)(ipLinkRecord,bool,error){
+func (d *IPLinkDriver) inspectLinkByName(ctx context.Context,path,name string)(managedIPLinkRecord,bool,error){
 	raw,err:=d.runner.Run(ctx,path,"-j","-d","link","show","dev",name)
-	if err!=nil{if isMissingKernelObject(err){return ipLinkRecord{},false,nil};return ipLinkRecord{},false,fmt.Errorf("inspect interface %q: %w",name,err)}
-	var records []ipLinkRecord;if err:=json.Unmarshal(raw,&records);err!=nil{return ipLinkRecord{},false,fmt.Errorf("decode interface %q: %w",name,err)}
-	if len(records)==0{return ipLinkRecord{},false,nil}
+	if err!=nil{if isMissingKernelObject(err){return managedIPLinkRecord{},false,nil};return managedIPLinkRecord{},false,fmt.Errorf("inspect interface %q: %w",name,err)}
+	var records []managedIPLinkRecord;if err:=json.Unmarshal(raw,&records);err!=nil{return managedIPLinkRecord{},false,fmt.Errorf("decode interface %q: %w",name,err)}
+	if len(records)==0{return managedIPLinkRecord{},false,nil}
 	return records[0],true,nil
 }
 
@@ -235,7 +235,7 @@ func (d *IPLinkDriver) verifyNoBridgePorts(ctx context.Context,path string,previ
 		if ok&&sameManagedLinkIdentity(old,nextLink){continue}
 		raw,err:=d.runner.Run(ctx,path,"-j","link","show","master",old.Name)
 		if err!=nil{return fmt.Errorf("inspect members of bridge %q: %w",old.Name,err)}
-		var members []ipLinkRecord;if err:=json.Unmarshal(raw,&members);err!=nil{return fmt.Errorf("decode members of bridge %q: %w",old.Name,err)}
+		var members []managedIPLinkRecord;if err:=json.Unmarshal(raw,&members);err!=nil{return fmt.Errorf("decode members of bridge %q: %w",old.Name,err)}
 		if len(members)>0{return fmt.Errorf("refusing to recreate or delete bridge %q while it has attached ports",old.Name)}
 	}
 	return nil
