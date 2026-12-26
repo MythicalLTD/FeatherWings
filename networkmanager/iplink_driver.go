@@ -282,7 +282,7 @@ func (d *IPLinkDriver) applyDelta(ctx context.Context,path string,from,to ipLink
 		old,ok:=oldAddresses[next.ID]
 		if ok&&sameManagedAddress(old,next)&&!recreatedLinks[next.LinkID]{continue}
 		link:=newLinks[next.LinkID]
-		if _,err:=d.runner.Run(ctx,path,"address","replace",next.Prefix,"dev",link.Name);err!=nil{return fmt.Errorf("assign address %q to %q: %w",next.Prefix,link.Name,err)}
+		if _,err:=d.runner.Run(ctx,path,"address","replace",next.Prefix,"dev",link.Name,"noprefixroute");err!=nil{return fmt.Errorf("assign address %q to %q: %w",next.Prefix,link.Name,err)}
 	}
 	return nil
 }

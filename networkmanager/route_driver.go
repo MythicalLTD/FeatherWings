@@ -128,6 +128,9 @@ func managedRuleChanges(oldList,newList []ManagedRule)[]Change{
 func managedRouteSummary(v ManagedRoute)string{b,_:=json.Marshal(v);return string(b)}
 func managedRuleSummary(v ManagedRule)string{b,_:=json.Marshal(v);return string(b)}
 func sameManagedRoute(a,b ManagedRoute)bool{return a.ID==b.ID&&sameManagedRouteConfig(a,b)}
+func managedRouteKernelKey(route ManagedRoute)string{
+	return fmt.Sprintf("%d|%s|%d",route.Table,canonicalPrefix(route.Destination),route.Metric)
+}
 func sameManagedRule(a,b ManagedRule)bool{return a.ID==b.ID&&sameManagedRuleConfig(a,b)}
 
 func (d *IPRouteDriver) inspectManagedState(ctx context.Context,ipPath string)(routeDriverState,error){
@@ -144,8 +147,10 @@ func (d *IPRouteDriver) inspectManagedState(ctx context.Context,ipPath string)(r
 			if table<managedRouteTableMin||table>managedRouteTableMax{continue}
 			if err:=validateManagedKernelRouteRecord(record,rawRoutes[index]);err!=nil{return routeDriverState{},fmt.Errorf("reserved routing table %d: %w",table,err)}
 			if strings.TrimSpace(record.Protocol)!=strconv.Itoa(managedRouteProtocol){return routeDriverState{},fmt.Errorf("reserved routing table %d contains a route not owned by FeatherWings",table)}
-			if strings.TrimSpace(record.Dst)==""||strings.TrimSpace(record.Dst)=="default"{return routeDriverState{},fmt.Errorf("reserved routing table %d contains an unsupported default route",table)}
-			state.Routes=append(state.Routes,ManagedRoute{Destination:strings.TrimSpace(record.Dst),Gateway:strings.TrimSpace(record.Gateway),Device:strings.TrimSpace(record.Dev),Table:table,Metric:record.Metric})
+			destination:=strings.TrimSpace(record.Dst)
+			if destination=="default" { if family==4 { destination="0.0.0.0/0" } else { destination="::/0" } }
+			if destination=="" { return routeDriverState{},fmt.Errorf("reserved routing table %d contains a route with no destination",table) }
+			state.Routes=append(state.Routes,ManagedRoute{Destination:destination,Gateway:strings.TrimSpace(record.Gateway),Device:strings.TrimSpace(record.Dev),Table:table,Metric:record.Metric})
 		}
 		raw,err=d.runner.Run(ctx,ipPath,"-"+strconv.Itoa(family),"-j","rule","show")
 		if err!=nil{return routeDriverState{},fmt.Errorf("list IPv%d policy rules: %w",family,err)}
@@ -243,8 +248,21 @@ func (d *IPRouteDriver) applyStateDelta(ctx context.Context,ipPath string,from,t
 	oldRoutes,newRoutes:=map[string]ManagedRoute{},map[string]ManagedRoute{};oldRules,newRules:=map[string]ManagedRule{},map[string]ManagedRule{}
 	for _,v:=range from.Routes{oldRoutes[v.ID]=v};for _,v:=range to.Routes{newRoutes[v.ID]=v};for _,v:=range from.Rules{oldRules[v.ID]=v};for _,v:=range to.Rules{newRules[v.ID]=v}
 	for _,v:=range from.Rules{if n,ok:=newRules[v.ID];ok&&sameManagedRule(v,n){continue};if e:=d.runRule(ctx,ipPath,"del",v);e!=nil&&!isMissingKernelObject(e){return fmt.Errorf("remove policy rule %q: %w",v.ID,e)}}
-	for _,v:=range from.Routes{if n,ok:=newRoutes[v.ID];ok&&sameManagedRoute(v,n){continue};if e:=d.runRoute(ctx,ipPath,"del",v);e!=nil&&!isMissingKernelObject(e){return fmt.Errorf("remove route %q: %w",v.ID,e)}}
-	for _,v:=range to.Routes{if o,ok:=oldRoutes[v.ID];ok&&sameManagedRoute(o,v){continue};if e:=d.runRoute(ctx,ipPath,"replace",v);e!=nil{return fmt.Errorf("install route %q: %w",v.ID,e)}}
+	// Replace desired kernel route keys first. This makes metric/path swaps
+	// safe: an existing route at a desired key is atomically replaced in place.
+	desiredRouteKeys:=make(map[string]struct{},len(to.Routes))
+	for _,v:=range to.Routes{desiredRouteKeys[managedRouteKernelKey(v)]=struct{}{}}
+	for _,v:=range to.Routes{
+		old,ok:=oldRoutes[v.ID]
+		if ok&&sameManagedRoute(old,v){continue}
+		if e:=d.runRoute(ctx,ipPath,"replace",v);e!=nil{return fmt.Errorf("install route %q: %w",v.ID,e)}
+	}
+	// Delete only keys that are absent from the desired state. Deleting by
+	// stale logical ID could remove a different route that has just replaced it.
+	for _,v:=range from.Routes{
+		if _,kept:=desiredRouteKeys[managedRouteKernelKey(v)];kept{continue}
+		if e:=d.runRoute(ctx,ipPath,"del",v);e!=nil&&!isMissingKernelObject(e){return fmt.Errorf("remove route %q: %w",v.ID,e)}
+	}
 	for _,v:=range to.Rules{if o,ok:=oldRules[v.ID];ok&&sameManagedRule(o,v){continue};if e:=d.runRule(ctx,ipPath,"add",v);e!=nil{return fmt.Errorf("install policy rule %q: %w",v.ID,e)}}
 	return nil
 }
@@ -263,7 +281,7 @@ func isMissingKernelObject(err error)bool{if err==nil{return false};s:=strings.T
 func validateManagedRoute(r ManagedRoute)error{
 	if !validManagedID(r.ID){return fmt.Errorf("managed route ID %q is invalid",r.ID)}
 	p,e:=netip.ParsePrefix(strings.TrimSpace(r.Destination));if e!=nil{return fmt.Errorf("managed route %q destination must be a CIDR prefix: %w",r.ID,e)}
-	if p.Bits()==0{return fmt.Errorf("managed route %q cannot replace a default route",r.ID)};if p!=p.Masked(){return fmt.Errorf("managed route %q destination must be canonical",r.ID)}
+	if p!=p.Masked(){return fmt.Errorf("managed route %q destination must be canonical",r.ID)}
 	if r.Gateway!=""{g,e:=netip.ParseAddr(strings.TrimSpace(r.Gateway));if e!=nil{return fmt.Errorf("managed route %q gateway must be an IP address",r.ID)};if g.Is4()!=p.Addr().Is4(){return fmt.Errorf("managed route %q gateway family differs from destination",r.ID)};if g.IsUnspecified()||g.IsMulticast(){return fmt.Errorf("managed route %q gateway must be unicast",r.ID)}}
 	if !validInterfaceName(r.Device){return fmt.Errorf("managed route %q device is invalid",r.ID)}
 	if r.Table<managedRouteTableMin||r.Table>managedRouteTableMax{return fmt.Errorf("managed route %q table must be in reserved range %d-%d",r.ID,managedRouteTableMin,managedRouteTableMax)}

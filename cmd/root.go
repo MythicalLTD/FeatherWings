@@ -361,6 +361,21 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 		return
 	}
 	networkmanager.SetDefault(networkManager)
+	go networkManager.RunFailoverMonitor(cmd.Context(), networkmanager.FailoverMonitorOptions{
+		ProbeRunner: networkmanager.ICMPFailoverProbeRunner{},
+		Interval: time.Second,
+		OnUpdate: func(status networkmanager.FailoverStatus, monitorErr error) {
+			if monitorErr != nil {
+				log.WithError(monitorErr).WithField("failover_group", status.GroupID).Error("network path failover failed")
+				return
+			}
+			if status.Switched {
+				log.WithFields(log.Fields{"failover_group": status.GroupID, "active_route": status.ActiveRouteID}).Warn("network path switched after health checks")
+			} else if status.LastError != "" {
+				log.WithFields(log.Fields{"failover_group": status.GroupID, "error": status.LastError}).Warn("network path health probe reported an error")
+			}
+		},
+	})
 	log.WithField("protected_ports", len(protectedPorts)).Info("network manager initialized")
 	go networkManager.Monitor(cmd.Context(), 30*time.Second, func(status networkmanager.Status, monitorErr error) {
 		if monitorErr != nil {

@@ -46,7 +46,7 @@ Link removal or recreation requires explicit approval (`link:<id>`); managed add
 
 ## Managed routes and policy routing
 
-The Linux iproute driver manages only explicit routes and policy rules in reserved namespaces: routing tables 10000–19999, rule priorities 10000–19999, and route protocol marker 186. It refuses default-route changes, refuses to take over an occupied reserved table or priority, and verifies that live managed state matches the persisted contract before applying a change. Removing a route or policy rule requires an explicit approval identifier such as route:ID or rule:ID. The driver never flushes the main, default, or local routing tables and does not change interface addresses or link state.
+The Linux iproute driver manages only explicit routes and policy rules in reserved namespaces: routing tables 10000–19999, rule priorities 10000–19999, and route protocol marker 186. A default route is allowed only inside an isolated reserved table; the host main, default, and local routing tables are never modified. The driver refuses to take over an occupied reserved table or priority and verifies that live managed state matches the persisted contract before applying a change. Removing a route or policy rule requires explicit approval such as route:ID or rule:ID.
 
 Example contract fragment:
 
@@ -131,3 +131,10 @@ For multiple removals, include multiple `approve_removal` parameters. Use these 
 - `featherproxy:proxy:<proxy-id>` to remove a public proxy listener.
 
 Omitting an entry from the desired topology never counts as approval. Approvals are evaluated independently for each removed identity.
+
+
+## Health checks and path failover
+
+A failover group references two pre-authorized routes with the same destination and routing table, but distinct next hops/devices and metrics. The preferred and standby metrics are explicit. FeatherWings probes each path independently using ICMP bound to its interface, evaluates packet loss and average latency, and requires configurable consecutive failure/recovery thresholds before switching. The active path and route metrics are committed through the normal Network Manager transaction, so the state survives restarts and appears in node status and `GET /api/network/manager/failover`.
+
+Failover is limited to the two routes declared in the group and their dedicated routing table. It never creates a new route or alters the host's global default route. The node requires the `ping` utility and permission to send ICMP. ICMP filtering, asymmetric routing, and the choice of probe target can affect results; this mechanism does not replace application-level health checks.

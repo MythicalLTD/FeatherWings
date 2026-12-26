@@ -186,6 +186,11 @@ func (m *Manager) RollbackTransaction(ctx context.Context,id string)(Transaction
   for i:=range record.Previous.ManagedNATRules{oldRule:=record.Previous.ManagedNATRules[i];if oldRule.ID==rule.ID&&sameManagedNATRule(oldRule,rule){retained=true;break}}
   if !retained{allowed=append(allowed,"nat:"+rule.ID)}
  }
+ for _,group:=range current.FailoverGroups{
+  retained:=false
+  for _,oldGroup:=range record.Previous.FailoverGroups{if oldGroup.ID==group.ID&&sameManagedFailoverConfig(oldGroup,group){retained=true;break}}
+  if !retained{allowed=append(allowed,"failover:"+group.ID)}
+ }
  oldTopology,oldErr:=topologyForContract(record.Previous)
  liveTopology,liveErr:=topologyForContract(current)
  if oldErr==nil&&liveErr==nil {

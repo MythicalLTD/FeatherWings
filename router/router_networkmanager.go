@@ -299,3 +299,21 @@ func postNetworkManagerTransactionRollback(c *gin.Context) {
  }
  c.JSON(http.StatusOK,result)
 }
+
+
+// getNetworkManagerFailover returns the latest path health and failover state.
+// @Summary Network Manager failover status
+// @Tags Network
+// @Produce json
+// @Success 200 {array} networkmanager.FailoverStatus
+// @Failure 503 {object} ErrorResponse
+// @Security NodeToken
+// @Router /api/network/manager/failover [get]
+func getNetworkManagerFailover(c *gin.Context) {
+	manager := networkmanager.Default()
+	if manager == nil {
+		c.AbortWithStatusJSON(http.StatusServiceUnavailable, ErrorResponse{Error: "network manager is not initialized"})
+		return
+	}
+	c.JSON(http.StatusOK, manager.FailoverStatuses())
+}

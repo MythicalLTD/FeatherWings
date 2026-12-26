@@ -95,6 +95,8 @@ type Manager struct {
 	persistencePending bool
 	proxyBaselineUnavailable bool
 	historyLoadErr error
+	failoverMu sync.RWMutex
+	failoverStatus map[string]FailoverStatus
 }
 
 func New(options Options) (*Manager, error) {
@@ -209,6 +211,7 @@ func (m *Manager) Status(ctx context.Context)(Status,error){
 	if err != nil { status.Warnings = append(status.Warnings, "server allocation inventory is incomplete: "+err.Error()) }
 	if len(status.AllocationConflicts)>0{status.Warnings=append(status.Warnings,fmt.Sprintf("%d server allocation(s) conflict with protected infrastructure ports",len(status.AllocationConflicts)))}
 	if m.allocationFirewall!=nil{firewallStatus:=m.allocationFirewall.Status(ctx);status.AllocationFirewall=&firewallStatus}
+	status.FailoverGroups=m.FailoverStatuses()
 	if status.Host.FeatherProxy != nil && status.Host.FeatherProxy.Enabled && status.Host.FeatherProxy.Available {
 		if len(contract.FeatherProxyTopology) == 0 {
 			if status.Host.FeatherProxy.Revision > 0 { status.Warnings = append(status.Warnings, "FeatherProxy has a live topology but no persisted Network Manager baseline; the first managed update will validate against the live agent") }

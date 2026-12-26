@@ -48,6 +48,7 @@ type Contract struct {
 	ManagedAddresses []ManagedAddress `json:"managed_addresses,omitempty"`
 	ManagedRoutes []ManagedRoute `json:"managed_routes,omitempty"`
 	ManagedRules []ManagedRule `json:"managed_rules,omitempty"`
+	FailoverGroups []ManagedFailoverGroup `json:"failover_groups,omitempty"`
 	ManagedDockerNetworks []ManagedDockerNetwork `json:"managed_docker_networks,omitempty"`
 	ManagedDockerAttachments []ManagedDockerAttachment `json:"managed_docker_attachments,omitempty"`
 	ManagedFirewallRules []ManagedFirewallRule `json:"managed_firewall_rules,omitempty"`
@@ -82,6 +83,40 @@ type ManagedRoute struct {
 	Device string `json:"device"`
 	Table int `json:"table"`
 	Metric int `json:"metric,omitempty"`
+}
+
+// ManagedFailoverGroup chooses between two pre-authorized routes in one reserved table.
+type ManagedFailoverGroup struct {
+	ID string `json:"id"`
+	PrimaryRouteID string `json:"primary_route_id"`
+	BackupRouteID string `json:"backup_route_id"`
+	ProbeTarget string `json:"probe_target"`
+	IntervalSeconds int `json:"interval_seconds"`
+	TimeoutSeconds int `json:"timeout_seconds"`
+	ProbeCount int `json:"probe_count"`
+	MaxLossPercent int `json:"max_loss_percent"`
+	MaxLatencyMillis int `json:"max_latency_millis,omitempty"`
+	FailureThreshold int `json:"failure_threshold"`
+	RecoveryThreshold int `json:"recovery_threshold"`
+	PreferredMetric int `json:"preferred_metric"`
+	StandbyMetric int `json:"standby_metric"`
+	ActiveRouteID string `json:"active_route_id,omitempty"`
+}
+
+type FailoverStatus struct {
+	GroupID string `json:"group_id"`
+	ActiveRouteID string `json:"active_route_id,omitempty"`
+	PrimaryAvailable bool `json:"primary_available"`
+	BackupAvailable bool `json:"backup_available"`
+	PrimaryLatencyMillis float64 `json:"primary_latency_millis,omitempty"`
+	BackupLatencyMillis float64 `json:"backup_latency_millis,omitempty"`
+	PrimaryLossPercent float64 `json:"primary_loss_percent,omitempty"`
+	BackupLossPercent float64 `json:"backup_loss_percent,omitempty"`
+	ConsecutivePrimaryFailures int `json:"consecutive_primary_failures,omitempty"`
+	ConsecutivePrimaryRecoveries int `json:"consecutive_primary_recoveries,omitempty"`
+	LastChecked time.Time `json:"last_checked"`
+	LastError string `json:"last_error,omitempty"`
+	Switched bool `json:"switched,omitempty"`
 }
 
 type ManagedRule struct {
@@ -265,4 +300,5 @@ type Status struct {
 	Warnings []string `json:"warnings,omitempty"`
 	AllocationConflicts []PortConflict `json:"allocation_conflicts,omitempty"`
 	AllocationFirewall *allocfw.Status `json:"allocation_firewall,omitempty"`
+	FailoverGroups []FailoverStatus `json:"failover_groups,omitempty"`
 }

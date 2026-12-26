@@ -78,11 +78,13 @@ func ValidateContract(contract Contract) error {
 
 	routeIDs:=make(map[string]struct{},len(contract.ManagedRoutes))
 	routeDestinations:=make(map[string]string,len(contract.ManagedRoutes))
+	routeByID:=make(map[string]ManagedRoute,len(contract.ManagedRoutes))
 	for _,route:=range contract.ManagedRoutes{
 		if err:=validateManagedRoute(route);err!=nil{return err}
 		if _,ok:=routeIDs[route.ID];ok{return fmt.Errorf("duplicate managed route ID %q",route.ID)}
 		routeIDs[route.ID]=struct{}{}
-		key:=fmt.Sprintf("%d|%s",route.Table,canonicalPrefix(route.Destination))
+		routeByID[route.ID]=route
+		key:=fmt.Sprintf("%d|%s|%d",route.Table,canonicalPrefix(route.Destination),route.Metric)
 		if existing,ok:=routeDestinations[key];ok{return fmt.Errorf("managed routes %q and %q share a destination and table",existing,route.ID)}
 		routeDestinations[key]=route.ID
 	}
@@ -95,6 +97,18 @@ func ValidateContract(contract Contract) error {
 		key:=fmt.Sprintf("%d|%d",rule.Family,rule.Priority)
 		if existing,ok:=rulePriorities[key];ok{return fmt.Errorf("managed routing rules %q and %q share a family and priority",existing,rule.ID)}
 		rulePriorities[key]=rule.ID
+	}
+
+	failoverIDs:=make(map[string]struct{},len(contract.FailoverGroups))
+	failoverRoutes:=make(map[string]string,len(contract.FailoverGroups)*2)
+	for _,group:=range contract.FailoverGroups{
+		if err:=validateManagedFailoverGroup(group,routeByID);err!=nil{return err}
+		if _,exists:=failoverIDs[group.ID];exists{return fmt.Errorf("duplicate managed failover group ID %q",group.ID)}
+		failoverIDs[group.ID]=struct{}{}
+		for _,routeID:=range []string{group.PrimaryRouteID,group.BackupRouteID}{
+			if existing,exists:=failoverRoutes[routeID];exists{return fmt.Errorf("managed route %q is already assigned to failover group %q",routeID,existing)}
+			failoverRoutes[routeID]=group.ID
+		}
 	}
 
 	dockerNetworkIDs:=make(map[string]ManagedDockerNetwork,len(contract.ManagedDockerNetworks))
@@ -223,6 +237,15 @@ func ValidateTransition(previous, desired Contract, allowedRemovals []string) er
 	desiredRoutes:=make(map[string]struct{},len(desired.ManagedRoutes))
 	for _,route:=range desired.ManagedRoutes{desiredRoutes[route.ID]=struct{}{}}
 	for _,route:=range previous.ManagedRoutes{if _,ok:=desiredRoutes[route.ID];!ok{if _,approved:=allowed["route:"+route.ID];!approved{return fmt.Errorf("managed route %q cannot be removed without explicit approval (approve route:%s)",route.ID,route.ID)}}}
+	desiredFailovers:=make(map[string]ManagedFailoverGroup,len(desired.FailoverGroups))
+	for _,group:=range desired.FailoverGroups{desiredFailovers[group.ID]=group}
+	for _,group:=range previous.FailoverGroups{
+		next,exists:=desiredFailovers[group.ID]
+		if !exists||!sameManagedFailoverConfig(group,next){
+			if _,approved:=allowed["failover:"+group.ID];!approved{return fmt.Errorf("failover group %q cannot be removed or reconfigured without explicit approval (approve failover:%s)",group.ID,group.ID)}
+		}
+	}
+
 	desiredRules:=make(map[string]struct{},len(desired.ManagedRules))
 	for _,rule:=range desired.ManagedRules{desiredRules[rule.ID]=struct{}{}}
 	for _,rule:=range previous.ManagedRules{if _,ok:=desiredRules[rule.ID];!ok{if _,approved:=allowed["rule:"+rule.ID];!approved{return fmt.Errorf("managed routing rule %q cannot be removed without explicit approval (approve rule:%s)",rule.ID,rule.ID)}}}
