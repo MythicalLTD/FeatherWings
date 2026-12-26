@@ -204,8 +204,13 @@ func validateManagedPolicyRuleScope(priority,table int)(bool,error){
 }
 
 func validateManagedKernelRouteRecord(record ipRouteRecord,raw map[string]json.RawMessage)error{
-	allowed:=map[string]struct{}{"dst":{},"gateway":{},"dev":{},"table":{},"protocol":{},"scope":{},"type":{},"metric":{},"prefsrc":{},"flags":{}}
+	allowed:=map[string]struct{}{"dst":{},"gateway":{},"dev":{},"table":{},"protocol":{},"scope":{},"type":{},"metric":{},"prefsrc":{},"flags":{},"pref":{}}
 	for key:=range raw{if _,ok:=allowed[key];!ok{return fmt.Errorf("unsupported route attribute %q",key)}}
+	if rawPref,ok:=raw["pref"];ok{
+		var preference string
+		if err:=json.Unmarshal(rawPref,&preference);err!=nil{return fmt.Errorf("decode route preference: %w",err)}
+		if preference!="medium"{return fmt.Errorf("unsupported route preference %q",preference)}
+	}
 	if record.Type!=""&&record.Type!="unicast"{return fmt.Errorf("unsupported route type %q",record.Type)}
 	if record.Scope!=""{
 		expectedScope:="link"
