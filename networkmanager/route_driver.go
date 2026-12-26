@@ -85,7 +85,9 @@ func (d *IPRouteDriver) Rollback(ctx context.Context,_ DriverPlan,token Rollback
 	if err:=json.Unmarshal(token,&rollback);err!=nil{return fmt.Errorf("decode iproute rollback token: %w",err)}
 	if runtime.GOOS!="linux"{return fmt.Errorf("managed routes and policy rules are supported only on Linux")}
 	ipPath,err:=d.runner.LookPath("ip");if err!=nil{return fmt.Errorf("locate iproute2 for rollback: %w",err)}
-	return d.applyStateDelta(ctx,ipPath,rollback.Desired,rollback.Previous)
+	live,err:=d.inspectManagedState(ctx,ipPath);if err!=nil{return err}
+	live,err=correlateRouteDriverState(live,rollback.Previous,rollback.Desired);if err!=nil{return fmt.Errorf("refusing iproute rollback because live state is not part of this transaction: %w",err)}
+	return d.applyStateDelta(ctx,ipPath,live,rollback.Previous)
 }
 func decodeRouteDriverPlan(plan DriverPlan)(routeDriverPlan,error){
 	var payload routeDriverPlan
@@ -154,6 +156,25 @@ func managedRuleFromInventory(family int,r ipRuleRecord)(ManagedRule,error){
 func inventoryPrefix(value string,length *int)string{value=strings.TrimSpace(value);if value==""||value=="all"{return ""};if !strings.Contains(value,"/")&&length!=nil{value=fmt.Sprintf("%s/%d",value,*length)};if p,err:=netip.ParsePrefix(value);err==nil{return p.Masked().String()};return value}
 func parseJSONInt(raw json.RawMessage)int{if len(raw)==0{return 0};var n int;if json.Unmarshal(raw,&n)==nil{return n};var s string;if json.Unmarshal(raw,&s)==nil{n,_=strconv.Atoi(s)};return n}
 func parseJSONUint(raw json.RawMessage)uint32{if len(raw)==0{return 0};var n uint32;if json.Unmarshal(raw,&n)==nil{return n};var s string;if json.Unmarshal(raw,&s)==nil{u,e:=strconv.ParseUint(strings.TrimSpace(s),0,32);if e==nil{return uint32(u)};u,e=strconv.ParseUint(strings.TrimSpace(s),10,32);if e==nil{return uint32(u)}};return 0}
+
+func correlateRouteDriverState(live,previous,desired routeDriverState)(routeDriverState,error){
+	out:=routeDriverState{Routes:append([]ManagedRoute(nil),live.Routes...),Rules:append([]ManagedRule(nil),live.Rules...)}
+	for i:=range out.Routes{
+		matched:=""
+		for _,expected:=range previous.Routes{if sameManagedRouteConfig(out.Routes[i],expected){matched=expected.ID;break}}
+		if matched==""{for _,expected:=range desired.Routes{if sameManagedRouteConfig(out.Routes[i],expected){matched=expected.ID;break}}}
+		if matched==""{return routeDriverState{},fmt.Errorf("unexpected live route %s in table %d",out.Routes[i].Destination,out.Routes[i].Table)}
+		out.Routes[i].ID=matched
+	}
+	for i:=range out.Rules{
+		matched:=""
+		for _,expected:=range previous.Rules{if sameManagedRuleConfig(out.Rules[i],expected){matched=expected.ID;break}}
+		if matched==""{for _,expected:=range desired.Rules{if sameManagedRuleConfig(out.Rules[i],expected){matched=expected.ID;break}}}
+		if matched==""{return routeDriverState{},fmt.Errorf("unexpected live policy rule at priority %d",out.Rules[i].Priority)}
+		out.Rules[i].ID=matched
+	}
+	return out,nil
+}
 
 func sameRouteDriverState(a,b routeDriverState)bool{
 	left:=routeDriverState{Routes:append([]ManagedRoute(nil),a.Routes...),Rules:append([]ManagedRule(nil),a.Rules...)}

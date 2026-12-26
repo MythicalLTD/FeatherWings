@@ -243,12 +243,26 @@ func (d *NFTablesDriver) readTable(ctx context.Context, path string) (nftTableSn
 			continue
 		}
 		if rawRule, ok := entry["rule"]; ok {
-			var value struct { Family string; Table string; Comment string }
+			var value struct {
+				Family string `json:"family"`
+				Table string `json:"table"`
+				Comment string `json:"comment"`
+				Expr []map[string]json.RawMessage `json:"expr"`
+			}
 			if err := json.Unmarshal(rawRule, &value); err != nil { return nftTableSnapshot{}, err }
-			if value.Family!=networkManagerNFTFamily || value.Table!=networkManagerNFTTable || !strings.HasPrefix(value.Comment,"fw-nm:") {
+			comment:=strings.TrimSpace(value.Comment)
+			if comment==""{
+				for _,expression:=range value.Expr{
+					if rawComment,ok:=expression["comment"];ok{
+						if err:=json.Unmarshal(rawComment,&comment);err!=nil{return nftTableSnapshot{},fmt.Errorf("decode nftables rule comment: %w",err)}
+						break
+					}
+				}
+			}
+			if value.Family!=networkManagerNFTFamily || value.Table!=networkManagerNFTTable || !strings.HasPrefix(comment,"fw-nm:") {
 				return nftTableSnapshot{}, fmt.Errorf("nftables Network Manager table contains an unowned rule")
 			}
-			snapshot.RuleComments=append(snapshot.RuleComments,value.Comment)
+			snapshot.RuleComments=append(snapshot.RuleComments,comment)
 			continue
 		}
 		if _,ok:=entry["metainfo"]; ok { continue }
