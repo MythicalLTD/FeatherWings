@@ -45,7 +45,7 @@ func firewallDestinationMayMatchReservation(destination string,reservation Reser
 	return !knownAny
 }
 
-func ValidateContract(contract Contract) error {
+func ValidateContract(contract Contract, localNodeID ...string) error {
 	reservationNames := make(map[string]struct{}, len(contract.Reservations))
 	for i, reservation := range contract.Reservations {
 		if err := validateReservation(reservation); err != nil {
@@ -181,7 +181,7 @@ func ValidateContract(contract Contract) error {
 		}
 	}
 
-	effectiveReservations, err := EffectiveReservations(contract)
+	effectiveReservations, err := EffectiveReservations(contract, localNodeID...)
 	if err != nil { return fmt.Errorf("derive effective protected listeners: %w", err) }
 
 	firewallIDs:=make(map[string]struct{},len(contract.ManagedFirewallRules))
@@ -247,17 +247,17 @@ func ValidateContract(contract Contract) error {
 
 // ValidateTransition allows internal target changes while preserving public identity.
 // Endpoint removal requires an explicit entry in allowedRemovals.
-func ValidateTransition(previous, desired Contract, allowedRemovals []string) error {
+func ValidateTransition(previous, desired Contract, allowedRemovals []string, localNodeID ...string) error {
 	if err := cacheContractTopology(&previous); err != nil {
 		return fmt.Errorf("previous FeatherProxy topology is invalid: %w", err)
 	}
 	if err := cacheContractTopology(&desired); err != nil {
 		return fmt.Errorf("desired FeatherProxy topology is invalid: %w", err)
 	}
-	if err := ValidateContract(previous); err != nil {
+	if err := ValidateContract(previous, localNodeID...); err != nil {
 		return fmt.Errorf("previous contract is invalid: %w", err)
 	}
-	if err := ValidateContract(desired); err != nil {
+	if err := ValidateContract(desired, localNodeID...); err != nil {
 		return fmt.Errorf("desired contract is invalid: %w", err)
 	}
 
