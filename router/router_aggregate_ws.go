@@ -154,6 +154,7 @@ func wsInterval(c *gin.Context) time.Duration {
 // @Tags Servers
 // @Param interval query int false "Seconds between updates (1-60)"
 // @Success 101 {string} string "Switching Protocols"
+// @Security NodeToken
 // @Router /api/servers/utilization/ws [get]
 func getServersUtilizationWS(c *gin.Context) {
 	m := middleware.ExtractManager(c)
@@ -176,6 +177,7 @@ func getServersUtilizationWS(c *gin.Context) {
 // @Tags System
 // @Param interval query int false "Seconds between updates (1-60)"
 // @Success 101 {string} string "Switching Protocols"
+// @Security NodeToken
 // @Router /api/system/stats/ws [get]
 func getSystemStatsWS(c *gin.Context) {
 	interval := wsInterval(c)
@@ -216,6 +218,7 @@ func logCompressionType(name string) string {
 // @Tags System
 // @Produce json
 // @Success 200 {object} map[string]interface{}
+// @Security NodeToken
 // @Router /api/system/logs [get]
 func getSystemLogs(c *gin.Context) {
 	dir := config.Get().System.LogDirectory
@@ -342,6 +345,7 @@ func tailOffset(f io.ReaderAt, size int64, n int) int64 {
 // @Param lines query int false "Number of trailing lines to start with"
 // @Success 101 {string} string "Switching Protocols"
 // @Failure 404 {object} ErrorResponse
+// @Security NodeToken
 // @Router /api/system/logs/{file}/ws [get]
 func getSystemLogWS(c *gin.Context) {
 	p, ok := systemLogPath(c.Param("file"))
