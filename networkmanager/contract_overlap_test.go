@@ -6,6 +6,37 @@ import (
 	"testing"
 )
 
+func TestValidateContractProtectsEffectiveFeatherProxyListeners(t *testing.T) {
+	topology := topologyFixture(1, "100.96.0.1", "node-key", "203.0.113.10:25565", "10.20.0.10:25565")
+
+	t.Run("input firewall cannot drop proxy listener", func(t *testing.T) {
+		contract := Contract{
+			FeatherProxyTopology: topology,
+			ManagedFirewallRules: []ManagedFirewallRule{{
+				ID: "block-proxy", Direction: "input", Action: "drop",
+				Protocol: ProtocolTCP, DestinationPort: 25565,
+			}},
+		}
+		if err := ValidateContract(contract); err == nil {
+			t.Fatal("expected input firewall rule to conflict with the FeatherProxy listener")
+		}
+	})
+
+	t.Run("DNAT cannot redirect proxy listener target", func(t *testing.T) {
+		contract := Contract{
+			FeatherProxyTopology: topology,
+			ManagedNATRules: []ManagedNATRule{{
+				ID: "redirect-proxy", Protocol: ProtocolTCP,
+				PublicAddress: "203.0.113.20", PublicPort: 25566,
+				TargetAddress: "203.0.113.10", TargetPort: 25565,
+			}},
+		}
+		if err := ValidateContract(contract); err == nil {
+			t.Fatal("expected DNAT target to conflict with the FeatherProxy listener")
+		}
+	})
+}
+
 func TestPortsOverlapKeepsIPFamiliesDistinct(t *testing.T) {
 	if portsOverlap("0.0.0.0",8080,ProtocolTCP,"2001:db8::1",8080,ProtocolTCP){t.Fatal("IPv4 wildcard must not collide with an IPv6-specific bind")}
 	if !portsOverlap("0.0.0.0",8080,ProtocolTCP,"192.0.2.1",8080,ProtocolTCP){t.Fatal("IPv4 wildcard should collide with an IPv4 bind")}
