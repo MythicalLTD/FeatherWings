@@ -158,9 +158,19 @@ func (r *nftTestRunner) RunWithInput(_ context.Context,_ string,input []byte,arg
 		if strings.HasPrefix(line,"add chain "){
 			fields:=strings.Fields(line)
 			if len(fields)<5{return nil,errors.New("invalid chain")}
-			objects=append(objects,map[string]any{"chain":map[string]string{
-				"family":networkManagerNFTFamily,"table":networkManagerNFTTable,"name":fields[4],
-			}})
+			chain:=map[string]any{"family":networkManagerNFTFamily,"table":networkManagerNFTTable,"name":fields[4]}
+			for index:=0;index<len(fields);index++{
+				value:=""
+				if index+1<len(fields){value=strings.TrimSuffix(fields[index+1],";")}
+				switch fields[index]{
+				case "type":chain["type"]=value
+				case "hook":chain["hook"]=value
+				case "priority":
+					switch value{case "filter":chain["prio"]=0;case "dstnat":chain["prio"]=-100;default:return nil,errors.New("unsupported fake priority")}
+				case "policy":chain["policy"]=value
+				}
+			}
+			objects=append(objects,map[string]any{"chain":chain})
 		}
 		if strings.HasPrefix(line,"add rule "){
 			match:=nftTestCommentPattern.FindStringSubmatch(line)
@@ -193,4 +203,30 @@ func TestNFTablesDriverPreflightApplyHealthAndRollback(t *testing.T){
 	if err:=driver.HealthCheck(context.Background(),desired);err!=nil{t.Fatal(err)}
 	if err:=driver.Rollback(context.Background(),plan,token);err!=nil{t.Fatal(err)}
 	if runner.exists{t.Fatal("rollback did not remove the manager-owned nftables table")}
+}
+
+func TestNFTablesDriverDetectsModifiedChainHookOrPolicy(t *testing.T) {
+	runner:=&nftTestRunner{}
+	driver:=NewNFTablesDriver(runner)
+	contract:=Contract{ManagedFirewallRules:[]ManagedFirewallRule{{
+		ID:"allow-web",Family:4,Direction:"input",Action:"accept",Protocol:ProtocolTCP,DestinationPort:443,
+	}}}
+	plan,err:=driver.Plan(context.Background(),Contract{},contract)
+	if err!=nil{t.Fatal(err)}
+	if err:=driver.Preflight(context.Background(),plan);err!=nil{t.Fatal(err)}
+	if _,err:=driver.Apply(context.Background(),plan);err!=nil{t.Fatal(err)}
+	if err:=driver.HealthCheck(context.Background(),contract);err!=nil{t.Fatal(err)}
+
+	var document struct{Nftables []map[string]json.RawMessage}
+	if err:=json.Unmarshal(runner.tableJSON,&document);err!=nil{t.Fatal(err)}
+	for index,entry:=range document.Nftables{
+		raw,ok:=entry["chain"];if !ok{continue}
+		var chain map[string]any
+		if err:=json.Unmarshal(raw,&chain);err!=nil{t.Fatal(err)}
+		if chain["name"]=="input"{chain["hook"]="forward";document.Nftables[index]["chain"],_=json.Marshal(chain)}
+	}
+	runner.tableJSON,_=json.Marshal(document)
+	if err:=driver.HealthCheck(context.Background(),contract);err==nil||!strings.Contains(err.Error(),"configuration"){
+		t.Fatalf("expected modified nftables chain to be reported as drift, got %v",err)
+	}
 }

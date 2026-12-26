@@ -23,11 +23,19 @@ type InputCommandRunner interface {
 	RunWithInput(context.Context, string, []byte, ...string) ([]byte, error)
 }
 
+type nftChainSnapshot struct {
+	Name string
+	Type string
+	Hook string
+	Priority int
+	Policy string
+}
+
 type nftTableSnapshot struct {
 	Exists bool
 	Comment string
 	RuleComments []string
-	Chains []string
+	Chains []nftChainSnapshot
 }
 
 type nftDriverPlan struct {
@@ -262,10 +270,14 @@ func (d *NFTablesDriver) readTable(ctx context.Context, path string) (nftTableSn
 			continue
 		}
 		if rawChain, ok := entry["chain"]; ok {
-			var value struct { Family string; Table string; Name string }
+			var value struct { Family string; Table string; Name string; Type string; Hook string; Policy string }
 			if err := json.Unmarshal(rawChain, &value); err != nil { return nftTableSnapshot{}, err }
 			if value.Family!=networkManagerNFTFamily || value.Table!=networkManagerNFTTable { return nftTableSnapshot{}, fmt.Errorf("nftables returned an unexpected chain") }
-			snapshot.Chains=append(snapshot.Chains,value.Name)
+			var rawFields map[string]json.RawMessage
+			if err:=json.Unmarshal(rawChain,&rawFields);err!=nil{return nftTableSnapshot{},err}
+			priority,err:=parseNFTPriority(rawFields["prio"])
+			if err!=nil{return nftTableSnapshot{},fmt.Errorf("decode nftables chain %q priority: %w",value.Name,err)}
+			snapshot.Chains=append(snapshot.Chains,nftChainSnapshot{Name:value.Name,Type:value.Type,Hook:value.Hook,Priority:priority,Policy:value.Policy})
 			continue
 		}
 		if rawRule, ok := entry["rule"]; ok {
@@ -297,6 +309,23 @@ func (d *NFTablesDriver) readTable(ctx context.Context, path string) (nftTableSn
 	return snapshot,nil
 }
 
+func parseNFTPriority(raw json.RawMessage)(int,error){
+	if len(raw)==0{return 0,fmt.Errorf("priority is missing")}
+	var numeric int
+	if err:=json.Unmarshal(raw,&numeric);err==nil{return numeric,nil}
+	var label string
+	if err:=json.Unmarshal(raw,&label);err!=nil{return 0,err}
+	switch strings.ToLower(label){
+	case "filter":return 0,nil
+	case "dstnat":return -100,nil
+	case "raw":return -300,nil
+	case "mangle":return -150,nil
+	case "security":return 50,nil
+	case "srcnat":return 100,nil
+	default:return 0,fmt.Errorf("unsupported priority label %q",label)
+	}
+}
+
 func (d *NFTablesDriver) verifyTable(ctx context.Context,path string,expected Contract)error{
 	snapshot,err:=d.readTable(ctx,path)
 	if err!=nil{
@@ -309,10 +338,21 @@ func (d *NFTablesDriver) verifyTable(ctx context.Context,path string,expected Co
 	if !strings.HasPrefix(snapshot.Comment,networkManagerNFTMarker){return fmt.Errorf("nftables table exists but is not owned by FeatherWings Network Manager")}
 	fingerprint,err:=nftContractFingerprint(expected);if err!=nil{return err}
 	if snapshot.Comment!=networkManagerNFTMarker+fingerprint{return fmt.Errorf("nftables table fingerprint does not match the persisted contract")}
-	expectedChains:=[]string{"forward","input","output","prerouting"}
-	sort.Strings(snapshot.Chains)
+	expectedChains:=[]nftChainSnapshot{
+		{Name:"forward",Type:"filter",Hook:"forward",Priority:0,Policy:"accept"},
+		{Name:"input",Type:"filter",Hook:"input",Priority:0,Policy:"accept"},
+		{Name:"output",Type:"filter",Hook:"output",Priority:0,Policy:"accept"},
+		{Name:"prerouting",Type:"nat",Hook:"prerouting",Priority:-100,Policy:"accept"},
+	}
+	sort.Slice(snapshot.Chains,func(i,j int)bool{return snapshot.Chains[i].Name<snapshot.Chains[j].Name})
+	sort.Slice(expectedChains,func(i,j int)bool{return expectedChains[i].Name<expectedChains[j].Name})
 	if len(snapshot.Chains)!=len(expectedChains){return fmt.Errorf("nftables table has unexpected chain inventory")}
-	for i:=range expectedChains{if snapshot.Chains[i]!=expectedChains[i]{return fmt.Errorf("nftables table has unexpected chain inventory")}}
+	for i:=range expectedChains{
+		actual,expected:=snapshot.Chains[i],expectedChains[i]
+		if actual.Name!=expected.Name||actual.Type!=expected.Type||actual.Hook!=expected.Hook||actual.Priority!=expected.Priority||actual.Policy!=expected.Policy{
+			return fmt.Errorf("nftables chain %q configuration does not match the Network Manager contract",actual.Name)
+		}
+	}
 	expectedComments:=expectedNFTComments(expected)
 	sort.Strings(snapshot.RuleComments);sort.Strings(expectedComments)
 	if len(snapshot.RuleComments)!=len(expectedComments){return fmt.Errorf("nftables table has unexpected rule count")}
