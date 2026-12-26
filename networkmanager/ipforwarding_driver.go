@@ -175,15 +175,14 @@ func (d *IPForwardingDriver) RecoveryCheckPlan(ctx context.Context, previous Con
 	if len(plan.Opaque) > 0 {
 		if err := json.Unmarshal(plan.Opaque, &state); err != nil { return fmt.Errorf("decode forwarding recovery plan: %w", err) }
 	}
-	target := forwardingTargets(previous.ManagedForwarding)
-	if len(target) > 0 {
+	if len(state.Baseline) > 0 {
 		if runtime.GOOS != "linux" { return fmt.Errorf("managed IP forwarding is supported only on Linux") }
 		path, err := d.runner.LookPath("sysctl")
 		if err != nil { return fmt.Errorf("locate sysctl for forwarding recovery: %w", err) }
-		for key, want := range target {
+		for key, want := range state.Baseline {
 			got, err := d.readValue(ctx, path, key)
 			if err != nil { return err }
-			if got != want { return fmt.Errorf("%s is %t after interrupted transaction; expected previous contract value %t", key, got, want) }
+			if got != want { return fmt.Errorf("%s is %t after interrupted transaction; expected captured runtime baseline %t", key, got, want) }
 		}
 	}
 	if state.ConfigPath != "" { return verifyForwardingConfigValue(state.ConfigPath, state.ConfigBaseline, state.ConfigExisted) }
