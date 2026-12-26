@@ -103,7 +103,16 @@ func (d *IPLinkDriver) Apply(ctx context.Context,plan DriverPlan)(RollbackToken,
 	if !sameIPLinkState(live,payload.Previous){return nil,fmt.Errorf("managed link state changed after preflight")}
 	token,err:=json.Marshal(ipLinkRollbackToken{Previous:payload.Previous,Desired:payload.Desired})
 	if err!=nil{return nil,fmt.Errorf("encode interface rollback token: %w",err)}
-	if err:=d.applyDelta(ctx,path,payload.Previous,payload.Desired);err!=nil{return RollbackToken(token),err}
+	if err:=d.applyDelta(ctx,path,payload.Previous,payload.Desired);err!=nil{
+		live,inspectErr:=d.inspectState(ctx,path)
+		if inspectErr==nil{
+			live,inspectErr=correlateLiveAddressIDs(live,payload.Previous,payload.Desired)
+			if inspectErr==nil{inspectErr=validateRecoverableLinkState(live,payload.Previous,payload.Desired)}
+			if inspectErr==nil{inspectErr=d.applyDelta(ctx,path,live,payload.Previous)}
+		}
+		if inspectErr==nil{return nil,err}
+		return RollbackToken(token),fmt.Errorf("%w (automatic recovery failed: %v)",err,inspectErr)
+	}
 	return RollbackToken(token),nil
 }
 
@@ -129,8 +138,9 @@ func (d *IPLinkDriver) Rollback(ctx context.Context,_ DriverPlan,token RollbackT
 	if runtime.GOOS!="linux"{return fmt.Errorf("managed Linux virtual links are supported only on Linux")}
 	path,err:=d.runner.LookPath("ip");if err!=nil{return fmt.Errorf("locate iproute2 for interface rollback: %w",err)}
 	live,err:=d.inspectState(ctx,path);if err!=nil{return err}
-	if !sameIPLinkState(live,rollback.Desired){return fmt.Errorf("refusing interface rollback because managed state drifted")}
-	return d.applyDelta(ctx,path,rollback.Desired,rollback.Previous)
+	live,err=correlateLiveAddressIDs(live,rollback.Previous,rollback.Desired);if err!=nil{return err}
+	if err:=validateRecoverableLinkState(live,rollback.Previous,rollback.Desired);err!=nil{return fmt.Errorf("refusing interface rollback because managed state drifted: %w",err)}
+	return d.applyDelta(ctx,path,live,rollback.Previous)
 }
 
 func decodeIPLinkPlan(plan DriverPlan)(ipLinkDriverPlan,error){
@@ -228,9 +238,14 @@ func (d *IPLinkDriver) verifyNoBridgePorts(ctx context.Context,path string,previ
 func (d *IPLinkDriver) applyDelta(ctx context.Context,path string,from,to ipLinkDriverState)error{
 	oldLinks,newLinks:=managedLinkMap(from.Links),managedLinkMap(to.Links)
 	oldAddresses,newAddresses:=managedAddressMap(from.Addresses),managedAddressMap(to.Addresses)
+	recreatedLinks:=make(map[string]bool)
+	for _,old:=range from.Links{
+		next,ok:=newLinks[old.ID]
+		if !ok||!sameManagedLinkConfig(old,next){recreatedLinks[old.ID]=true}
+	}
 	for _,old:=range from.Addresses{
 		next,ok:=newAddresses[old.ID]
-		if !ok||!sameManagedAddress(old,next){
+		if !ok||!sameManagedAddress(old,next)||recreatedLinks[old.LinkID]{
 			link:=oldLinks[old.LinkID]
 			if _,err:=d.runner.Run(ctx,path,"address","del",old.Prefix,"dev",link.Name);err!=nil&&!isMissingKernelObject(err){return fmt.Errorf("remove address %q: %w",old.ID,err)}
 		}
@@ -249,7 +264,12 @@ func (d *IPLinkDriver) applyDelta(ctx context.Context,path string,from,to ipLink
 		case "vlan":args=[]string{"link","add","link",next.Parent,"name",next.Name,"type","vlan","id",strconv.Itoa(next.VLANID)}
 		}
 		if _,err:=d.runner.Run(ctx,path,args...);err!=nil{return fmt.Errorf("create managed interface %q: %w",next.Name,err)}
-		if _,err:=d.runner.Run(ctx,path,"link","set","dev",next.Name,"alias",managedLinkAliasPrefix+next.ID);err!=nil{return fmt.Errorf("mark managed interface %q: %w",next.Name,err)}
+		if _,err:=d.runner.Run(ctx,path,"link","set","dev",next.Name,"alias",managedLinkAliasPrefix+next.ID);err!=nil{
+			if _,cleanupErr:=d.runner.Run(context.WithoutCancel(ctx),path,"link","delete","dev",next.Name);cleanupErr!=nil{
+				return fmt.Errorf("mark managed interface %q: %w (cleanup also failed: %v)",next.Name,err,cleanupErr)
+			}
+			return fmt.Errorf("mark managed interface %q: %w",next.Name,err)
+		}
 	}
 	for _,next:=range to.Links{
 		if next.MTU>0{if _,err:=d.runner.Run(ctx,path,"link","set","dev",next.Name,"mtu",strconv.Itoa(next.MTU));err!=nil{return fmt.Errorf("set MTU for managed interface %q: %w",next.Name,err)}}
@@ -258,7 +278,7 @@ func (d *IPLinkDriver) applyDelta(ctx context.Context,path string,from,to ipLink
 	}
 	for _,next:=range to.Addresses{
 		old,ok:=oldAddresses[next.ID]
-		if ok&&sameManagedAddress(old,next){continue}
+		if ok&&sameManagedAddress(old,next)&&!recreatedLinks[next.LinkID]{continue}
 		link:=newLinks[next.LinkID]
 		if _,err:=d.runner.Run(ctx,path,"address","replace",next.Prefix,"dev",link.Name);err!=nil{return fmt.Errorf("assign address %q to %q: %w",next.Prefix,link.Name,err)}
 	}
@@ -278,6 +298,36 @@ func sameIPLinkState(actual,expected ipLinkDriverState)bool{
 	for i:=range a.Addresses{if a.Addresses[i].LinkID!=b.Addresses[i].LinkID||canonicalPrefix(a.Addresses[i].Prefix)!=canonicalPrefix(b.Addresses[i].Prefix){return false}}
 	return true
 }
+func correlateLiveAddressIDs(live ipLinkDriverState,previous,desired ipLinkDriverState)(ipLinkDriverState,error){
+	known:=make(map[string]string)
+	for _,address:=range append(append([]ManagedAddress(nil),previous.Addresses...),desired.Addresses...){
+		key:=address.LinkID+"|"+canonicalPrefix(address.Prefix)
+		if existing,ok:=known[key];ok&&existing!=address.ID{return ipLinkDriverState{},fmt.Errorf("managed address ID mapping is ambiguous for %s",key)}
+		known[key]=address.ID
+	}
+	for i:=range live.Addresses{
+		key:=live.Addresses[i].LinkID+"|"+canonicalPrefix(live.Addresses[i].Prefix)
+		id,ok:=known[key]
+		if !ok{return ipLinkDriverState{},fmt.Errorf("managed link %q has an address outside both sides of the transaction: %s",live.Addresses[i].LinkID,live.Addresses[i].Prefix)}
+		live.Addresses[i].ID=id
+	}
+	return live,nil
+}
+
+func validateRecoverableLinkState(live,previous,desired ipLinkDriverState)error{
+	previousLinks,desiredLinks:=managedLinkMap(previous.Links),managedLinkMap(desired.Links)
+	for _,link:=range live.Links{
+		old,oldOK:=previousLinks[link.ID]
+		next,nextOK:=desiredLinks[link.ID]
+		if !oldOK&&!nextOK{return fmt.Errorf("unexpected manager-owned link ID %q is present",link.ID)}
+		knownName:=oldOK&&link.Name==old.Name||nextOK&&link.Name==next.Name
+		if !knownName{return fmt.Errorf("managed link %q has an unexpected name %q",link.ID,link.Name)}
+		if link.Kind!="bridge"&&link.Kind!="dummy"&&link.Kind!="vlan"{return fmt.Errorf("managed link %q has an unsupported kind",link.ID)}
+	}
+	if _,err:=correlateLiveAddressIDs(live,previous,desired);err!=nil{return err}
+	return nil
+}
+
 func validateManagedLink(v ManagedLink)error{
 	if !validManagedID(v.ID){return fmt.Errorf("managed link ID %q is invalid",v.ID)}
 	if !validInterfaceName(v.Name){return fmt.Errorf("managed link %q name must be a valid Linux interface name",v.ID)}
