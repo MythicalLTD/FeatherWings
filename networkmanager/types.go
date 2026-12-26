@@ -53,6 +53,7 @@ type Contract struct {
 	ManagedDockerAttachments []ManagedDockerAttachment `json:"managed_docker_attachments,omitempty"`
 	ManagedFirewallRules []ManagedFirewallRule `json:"managed_firewall_rules,omitempty"`
 	ManagedNATRules []ManagedNATRule `json:"managed_nat_rules,omitempty"`
+	ManagedForwarding *ManagedForwardingPolicy `json:"managed_forwarding,omitempty"`
 	FeatherProxyTopology json.RawMessage `json:"featherproxy_topology,omitempty"`
 	allowedRemovals []string
 	validatedTopology *featherProxyTopology
@@ -187,6 +188,13 @@ type ManagedNATRule struct {
 	TargetAddress string `json:"target_address"`
 	TargetPort int `json:"target_port"`
 	InputInterface string `json:"input_interface,omitempty"`
+}
+
+// ManagedForwardingPolicy explicitly opts into changing host IP forwarding.
+// A nil family pointer means "do not manage this sysctl"; false disables it.
+type ManagedForwardingPolicy struct {
+	IPv4 *bool `json:"ipv4,omitempty"`
+	IPv6 *bool `json:"ipv6,omitempty"`
 }
 
 type Interface struct {

@@ -190,6 +190,9 @@ func ValidateContract(contract Contract) error {
 		}
 	}
 	natIDs:=make(map[string]struct{},len(contract.ManagedNATRules))
+	if contract.ManagedForwarding!=nil&&contract.ManagedForwarding.IPv4==nil&&contract.ManagedForwarding.IPv6==nil{
+		return fmt.Errorf("managed_forwarding must specify ipv4, ipv6, or both")
+	}
 	natTuples:=make(map[string]string,len(contract.ManagedNATRules))
 	for _,rule:=range contract.ManagedNATRules{
 		if err:=validateManagedNATRule(rule);err!=nil{return err}
@@ -329,6 +332,11 @@ func ValidateTransition(previous, desired Contract, allowedRemovals []string) er
 	desiredFirewall:=make(map[string]ManagedFirewallRule,len(desired.ManagedFirewallRules))
 	for _,rule:=range desired.ManagedFirewallRules{desiredFirewall[rule.ID]=rule}
 	for _,rule:=range previous.ManagedFirewallRules{next,ok:=desiredFirewall[rule.ID];if !ok||!sameManagedFirewallRule(rule,next){if _,approved:=allowed["firewall:"+rule.ID];!approved{return fmt.Errorf("managed firewall rule %q cannot be removed or changed without explicit approval (approve firewall:%s)",rule.ID,rule.ID)}}}
+	if previous.ManagedForwarding!=nil&&!sameManagedForwardingPolicy(previous.ManagedForwarding,desired.ManagedForwarding){
+		if _,approved:=allowed["forwarding:policy"];!approved{
+			return fmt.Errorf("managed IP forwarding policy cannot be removed or changed without explicit approval (approve forwarding:policy)")
+		}
+	}
 	desiredNAT:=make(map[string]ManagedNATRule,len(desired.ManagedNATRules))
 	for _,rule:=range desired.ManagedNATRules{desiredNAT[rule.ID]=rule}
 	for _,rule:=range previous.ManagedNATRules{next,ok:=desiredNAT[rule.ID];if !ok||!sameManagedNATRule(rule,next){if _,approved:=allowed["nat:"+rule.ID];!approved{return fmt.Errorf("managed NAT rule %q cannot be removed or changed without explicit approval (approve nat:%s)",rule.ID,rule.ID)}}}
@@ -638,4 +646,16 @@ func cacheContractTopology(contract *Contract) error {
 	if err != nil { return err }
 	contract.validatedTopology = &topology
 	return nil
+}
+
+
+func sameManagedForwardingPolicy(a,b *ManagedForwardingPolicy)bool{
+	if a==nil||b==nil{return a==nil&&b==nil}
+	if a.IPv4==nil||b.IPv4==nil{
+		if a.IPv4!=nil||b.IPv4!=nil{return false}
+	}else if *a.IPv4!=*b.IPv4{return false}
+	if a.IPv6==nil||b.IPv6==nil{
+		if a.IPv6!=nil||b.IPv6!=nil{return false}
+	}else if *a.IPv6!=*b.IPv6{return false}
+	return true
 }

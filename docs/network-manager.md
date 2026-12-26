@@ -59,7 +59,7 @@ Example contract fragment:
 
 ## Managed nftables firewall and destination NAT
 
-Network Manager owns only the "inet featherwings_nm" table. Firewall rules are placed in dedicated input, forward, or output base chains; inbound port forwards use a dedicated prerouting NAT chain and add a matching forward-chain accept rule. Applying a change validates an nftables batch and publishes it as one transaction. The driver never flushes the global ruleset and never edits UFW, firewalld, Docker, or allocation-firewall chains. Existing host firewall policies may still reject traffic after a Network Manager accept rule; operators must keep the system firewall's own forwarding policy consistent.
+Network Manager owns only the "inet featherwings_nm" table. Firewall rules are placed in dedicated input, forward, or output base chains; inbound port forwards use a dedicated prerouting NAT chain and add a matching forward-chain accept rule. Applying a change validates an nftables batch and publishes it as one transaction. The driver never flushes the global ruleset and never edits UFW, firewalld, Docker, or allocation-firewall chains. Existing host firewall policies may still reject traffic after a Network Manager accept rule; operators must keep the system firewall's own forwarding policy consistent. DNAT is rejected unless the corresponding kernel forwarding sysctl is already enabled or explicitly set to true in the contract's `managed_forwarding` policy.
 
 The table carries an ownership marker and contract fingerprint. The driver rejects an unowned table, unexpected chains/rules, or a stale fingerprint before replacement. Rule removals or changes require explicit approvals (firewall:ID or nat:ID). NAT support is inbound DNAT only; it does not automatically configure global IP forwarding, SNAT/masquerade, or an upstream router.
 
@@ -141,3 +141,8 @@ Failover is limited to the two routes declared in the group and their dedicated 
 
 
 Managed links that are still referenced by managed routes must be drained in two transactions: first remove or move those routes, then remove or recreate the link. This avoids link teardown racing the route driver within one multi-driver transaction.
+
+
+### IP forwarding policy
+
+IP forwarding is global host state and is never enabled implicitly. To allow IPv4 DNAT, set `managed_forwarding.ipv4: true`; for IPv6 DNAT, set `managed_forwarding.ipv6: true`. Each family is optional, and `false` explicitly disables that sysctl. The forwarding driver captures the pre-transaction value, verifies it again before writing, and can restore it during rollback. Removing the policy releases management but intentionally leaves the current kernel setting unchanged.

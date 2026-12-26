@@ -336,6 +336,7 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 		Store: contractStore,
 		Drivers: []networkmanager.Driver{
 			networkmanager.NewIPLinkDriver(nil),
+			networkmanager.NewIPForwardingDriver(nil),
 			networkmanager.NewIPRouteDriver(nil),
 			dockerNetworkDriver,
 			networkmanager.NewNFTablesDriver(nil),

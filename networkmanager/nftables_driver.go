@@ -66,6 +66,7 @@ func (d *NFTablesDriver) Preflight(ctx context.Context, plan DriverPlan) error {
 	if err := d.verifyTable(ctx, path, payload.Previous); err != nil {
 		return fmt.Errorf("nftables state drift: %w", err)
 	}
+	if err := d.ensureIPForwarding(ctx, payload.Desired); err != nil { return err }
 	script, err := d.buildScript(ctx, path, payload.Desired)
 	if err != nil { return err }
 	input, ok := d.runner.(InputCommandRunner)
@@ -111,6 +112,7 @@ func (d *NFTablesDriver) HealthCheck(ctx context.Context, desired Contract) erro
 		if len(desired.ManagedFirewallRules) == 0 && len(desired.ManagedNATRules) == 0 { return nil }
 		return err
 	}
+	if err := d.ensureIPForwarding(ctx, desired); err != nil { return err }
 	return d.verifyTable(ctx, path, desired)
 }
 func (d *NFTablesDriver) HealthCheckPlan(ctx context.Context, desired Contract, plan DriverPlan) error {
@@ -388,4 +390,23 @@ func validateManagedNATRule(rule ManagedNATRule)error{
 func isMissingNFTTable(err error)bool{
 	if err==nil{return false};message:=strings.ToLower(err.Error())
 	return strings.Contains(message,"no such file or directory")||strings.Contains(message,"does not exist")||strings.Contains(message,"no such table")
+}
+
+func (d *NFTablesDriver) ensureIPForwarding(ctx context.Context,contract Contract)error{
+	for _,rule:=range contract.ManagedNATRules{
+		address,err:=netip.ParseAddr(rule.TargetAddress);if err!=nil{return fmt.Errorf("invalid NAT target %q",rule.ID)}
+		key:=ipv4ForwardingSysctl
+		policy:=contract.ManagedForwarding
+		var configured *bool
+		if address.Is6(){key=ipv6ForwardingSysctl;if policy!=nil{configured=policy.IPv6}}else if policy!=nil{configured=policy.IPv4}
+		if configured!=nil{
+			if !*configured{return fmt.Errorf("NAT rule %q requires %s=true in managed_forwarding",rule.ID,key)}
+			continue
+		}
+		path,err:=d.runner.LookPath("sysctl");if err!=nil{return fmt.Errorf("NAT rule %q requires %s=1; sysctl is unavailable",rule.ID,key)}
+		output,err:=d.runner.Run(ctx,path,"-n",key);if err!=nil{return fmt.Errorf("read %s required by NAT rule %q: %w",key,rule.ID,err)}
+		value:=strings.TrimSpace(string(output))
+		if value!="1"&&value!="true"{return fmt.Errorf("NAT rule %q requires %s=1 or an explicit managed_forwarding policy",rule.ID,key)}
+	}
+	return nil
 }

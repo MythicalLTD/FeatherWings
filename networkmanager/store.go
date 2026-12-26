@@ -108,6 +108,14 @@ func (s *FileContractStore) Save(ctx context.Context,contract Contract)error{
 	return nil
 }
 
+func cloneManagedForwardingPolicy(policy *ManagedForwardingPolicy)*ManagedForwardingPolicy{
+	if policy==nil{return nil}
+	cloned:=&ManagedForwardingPolicy{}
+	if policy.IPv4!=nil{value:=*policy.IPv4;cloned.IPv4=&value}
+	if policy.IPv6!=nil{value:=*policy.IPv6;cloned.IPv6=&value}
+	return cloned
+}
+
 func cloneManagedDockerNetworks(networks []ManagedDockerNetwork)[]ManagedDockerNetwork{
 	out:=append([]ManagedDockerNetwork(nil),networks...)
 	for i:=range out{
@@ -131,6 +139,6 @@ func cloneContract(contract Contract)Contract{
 	for i := range reservations { reservations[i].ResolvedAddresses = append([]string(nil), reservations[i].ResolvedAddresses...) }
 	dockerNetworks:=cloneManagedDockerNetworks(contract.ManagedDockerNetworks)
 	dockerAttachments:=append([]ManagedDockerAttachment(nil),contract.ManagedDockerAttachments...)
-	cloned:=Contract{Reservations:reservations,Endpoints:append([]Endpoint(nil),contract.Endpoints...),ManagedLinks:append([]ManagedLink(nil),contract.ManagedLinks...),ManagedAddresses:append([]ManagedAddress(nil),contract.ManagedAddresses...),ManagedRoutes:append([]ManagedRoute(nil),contract.ManagedRoutes...),ManagedRules:append([]ManagedRule(nil),contract.ManagedRules...),FailoverGroups:append([]ManagedFailoverGroup(nil),contract.FailoverGroups...),ManagedDockerNetworks:dockerNetworks,ManagedDockerAttachments:dockerAttachments,ManagedFirewallRules:append([]ManagedFirewallRule(nil),contract.ManagedFirewallRules...),ManagedNATRules:append([]ManagedNATRule(nil),contract.ManagedNATRules...),FeatherProxyTopology:append([]byte(nil),contract.FeatherProxyTopology...),allowedRemovals:append([]string(nil),contract.allowedRemovals...),validatedTopology:contract.validatedTopology}
+	cloned:=Contract{Reservations:reservations,Endpoints:append([]Endpoint(nil),contract.Endpoints...),ManagedLinks:append([]ManagedLink(nil),contract.ManagedLinks...),ManagedAddresses:append([]ManagedAddress(nil),contract.ManagedAddresses...),ManagedRoutes:append([]ManagedRoute(nil),contract.ManagedRoutes...),ManagedRules:append([]ManagedRule(nil),contract.ManagedRules...),FailoverGroups:append([]ManagedFailoverGroup(nil),contract.FailoverGroups...),ManagedDockerNetworks:dockerNetworks,ManagedDockerAttachments:dockerAttachments,ManagedFirewallRules:append([]ManagedFirewallRule(nil),contract.ManagedFirewallRules...),ManagedNATRules:append([]ManagedNATRule(nil),contract.ManagedNATRules...),ManagedForwarding:cloneManagedForwardingPolicy(contract.ManagedForwarding),FeatherProxyTopology:append([]byte(nil),contract.FeatherProxyTopology...),allowedRemovals:append([]string(nil),contract.allowedRemovals...),validatedTopology:contract.validatedTopology}
 	return cloned
 }
