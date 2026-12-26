@@ -27,6 +27,10 @@ type FailoverProbeRunner interface {
 	Probe(context.Context, string, string, int, int) (bool, float64, float64, error)
 }
 
+type timedCommandRunner interface {
+	RunWithTimeout(context.Context, time.Duration, string, ...string) ([]byte, error)
+}
+
 type ICMPFailoverProbeRunner struct { Runner CommandRunner }
 
 func (p ICMPFailoverProbeRunner) Probe(ctx context.Context, interfaceName, target string, timeoutSeconds, count int) (bool, float64, float64, error) {
@@ -37,9 +41,20 @@ func (p ICMPFailoverProbeRunner) Probe(ctx context.Context, interfaceName, targe
 	if err!=nil||ip.IsUnspecified()||ip.IsMulticast() { return false,0,100,fmt.Errorf("probe target must be a unicast IP address") }
 	if !validInterfaceName(interfaceName) { return false,0,100,fmt.Errorf("probe interface %q is invalid",interfaceName) }
 	if _,err:=net.InterfaceByName(interfaceName);err!=nil { return false,0,100,fmt.Errorf("probe interface %q is unavailable: %w",interfaceName,err) }
+	if timeoutSeconds<1||timeoutSeconds>3||count<1||count>3{return false,0,100,fmt.Errorf("probe timeout and count must be between 1 and 3")}
 	pingPath,err:=runner.LookPath("ping")
 	if err!=nil { return false,0,100,fmt.Errorf("ping is required for path health checks: %w",err) }
-	output,runErr:=runner.Run(ctx,pingPath,"-n","-q","-c",strconv.Itoa(count),"-W",strconv.Itoa(timeoutSeconds),"-I",interfaceName,target)
+	args:=[]string{"-n","-q","-c",strconv.Itoa(count),"-W",strconv.Itoa(timeoutSeconds),"-I",interfaceName,target}
+	probeTimeout:=time.Duration(timeoutSeconds*count+2)*time.Second
+	var output []byte
+	var runErr error
+	if timed,ok:=runner.(timedCommandRunner);ok{
+		output,runErr=timed.RunWithTimeout(ctx,probeTimeout,pingPath,args...)
+	}else{
+		probeCtx,cancel:=context.WithTimeout(ctx,probeTimeout)
+		defer cancel()
+		output,runErr=runner.Run(probeCtx,pingPath,args...)
+	}
 	latency,loss,parseErr:=ParseFailoverProbe(string(output))
 	if parseErr!=nil {
 		if runErr!=nil { return false,0,100,runErr }

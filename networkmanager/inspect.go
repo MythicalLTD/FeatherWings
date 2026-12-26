@@ -32,8 +32,15 @@ type CommandRunner interface {
 type execCommandRunner struct{}
 func ExecCommandRunner() CommandRunner { return execCommandRunner{} }
 func (execCommandRunner) LookPath(name string) (string, error) { return exec.LookPath(name) }
-func (execCommandRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+func (runner execCommandRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return runner.RunWithTimeout(ctx, 3*time.Second, name, args...)
+}
+
+// RunWithTimeout allows bounded long-running operations such as multi-packet
+// path probes without weakening the short default timeout used by inventory.
+func (execCommandRunner) RunWithTimeout(ctx context.Context, timeout time.Duration, name string, args ...string) ([]byte, error) {
+	if timeout <= 0 { timeout = 3*time.Second }
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	command := exec.CommandContext(ctx, name, args...)
 	var stdout, stderr bytes.Buffer
