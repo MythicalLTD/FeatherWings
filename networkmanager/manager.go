@@ -509,7 +509,8 @@ func (m *Manager) applyContractLocked(ctx context.Context, coordinator *Coordina
 	record := TransactionRecord{ID:transaction.ID, StartedAt:startedAt, CompletedAt:time.Now().UTC(), Previous:cloneContract(previous), Desired:cloneContract(desired), Result:result}
 	if err != nil { record.Error = err.Error() }
 	if historyErr := m.appendTransactionRecord(context.WithoutCancel(ctx), record); historyErr != nil {
-		if err == nil { err = fmt.Errorf("transaction %s completed but history could not be persisted: %w", transaction.ID, historyErr) } else { err = fmt.Errorf("%w; persist transaction history: %v", err, historyErr) }
+		result.Warnings = append(result.Warnings, fmt.Sprintf("transaction history could not be persisted: %v", historyErr))
+		if err != nil { err = fmt.Errorf("%w; persist transaction history: %v", err, historyErr) }
 	}
 	return result,err
 }

@@ -60,6 +60,7 @@ type TransactionResult struct {
 	AppliedDrivers []string `json:"applied_drivers"`
 	RolledBackDrivers []string `json:"rolled_back_drivers"`
 	RollbackErrors []string `json:"rollback_errors,omitempty"`
+	Warnings []string `json:"warnings,omitempty"`
 	Committed bool `json:"committed"`
 	Revision uint64 `json:"revision,omitempty"`
 }

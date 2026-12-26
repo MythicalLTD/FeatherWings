@@ -76,11 +76,16 @@ func (s *FileTransactionHistoryStore) Save(ctx context.Context,records []Transac
  if s==nil{return fmt.Errorf("transaction history store is not initialized")}
  if err:=ctx.Err();err!=nil{return err}
  if len(records)>maxTransactionHistoryEntries{records=records[:maxTransactionHistoryEntries]}
- var encoded bytes.Buffer
- enc:=json.NewEncoder(&encoded);enc.SetEscapeHTML(false)
- if err:=enc.Encode(transactionHistoryDocument{Version:transactionHistoryVersion,Transactions:records});err!=nil{return err}
- data:=bytes.TrimSuffix(encoded.Bytes(),[]byte("\n"))
- if len(data)>maxTransactionHistorySize{return fmt.Errorf("transaction history exceeds size limit")}
+ var data []byte
+ for {
+  var encoded bytes.Buffer
+  enc:=json.NewEncoder(&encoded);enc.SetEscapeHTML(false)
+  if err:=enc.Encode(transactionHistoryDocument{Version:transactionHistoryVersion,Transactions:records});err!=nil{return err}
+  data=bytes.TrimSuffix(encoded.Bytes(),[]byte("\n"))
+  if len(data)<=maxTransactionHistorySize{break}
+  if len(records)<=1{return fmt.Errorf("single transaction history entry exceeds size limit")}
+  records=records[:len(records)-1]
+ }
  s.mu.Lock();defer s.mu.Unlock()
  dir:=filepath.Dir(s.path)
  if err:=os.MkdirAll(dir,0700);err!=nil{return err}

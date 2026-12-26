@@ -17,8 +17,8 @@ func TestFileTransactionHistoryStoreRoundTrip(t *testing.T) {
   ID:"transaction-1",
   StartedAt:time.Date(2026,12,26,0,0,0,0,time.UTC),
   CompletedAt:time.Date(2026,12,26,0,0,1,0,time.UTC),
-  Previous:Contract{Reservations:[]Reservation{}},
-  Desired:Contract{Endpoints:[]Endpoint{}},
+  Previous:Contract{},
+  Desired:Contract{},
   Result:TransactionResult{TransactionID:"transaction-1",Committed:true,AppliedDrivers:[]string{"featherproxy"}},
  }}
  if err:=store.Save(context.Background(),records);err!=nil { t.Fatal(err) }
