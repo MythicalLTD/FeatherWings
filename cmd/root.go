@@ -337,6 +337,7 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 		Drivers: []networkmanager.Driver{
 			networkmanager.NewIPRouteDriver(nil),
 			dockerNetworkDriver,
+			networkmanager.NewNFTablesDriver(nil),
 			networkmanager.NewFeatherProxyTopologyDriver(nil),
 		},
 		HistoryStore: historyStore,

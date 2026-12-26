@@ -173,7 +173,7 @@ func (m *Manager) RollbackTransaction(ctx context.Context,id string)(Transaction
  }
  for _,rule:=range current.ManagedNATRules{
   retained:=false
-  for _,oldRule:=range record.Previous.ManagedNATRules{if oldRule.ID==rule.ID&&sameManagedNATRule(*oldRule,rule){retained=true;break}}
+  for i:=range record.Previous.ManagedNATRules{oldRule:=record.Previous.ManagedNATRules[i];if oldRule.ID==rule.ID&&sameManagedNATRule(oldRule,rule){retained=true;break}}
   if !retained{allowed=append(allowed,"nat:"+rule.ID)}
  }
  oldTopology,oldErr:=topologyForContract(record.Previous)

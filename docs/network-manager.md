@@ -51,6 +51,12 @@ Example contract fragment:
 }
 ```
 
+## Managed nftables firewall and destination NAT
+
+Network Manager owns only the "inet featherwings_nm" table. Firewall rules are placed in dedicated input, forward, or output base chains; inbound port forwards use a dedicated prerouting NAT chain and add a matching forward-chain accept rule. Applying a change validates an nftables batch and publishes it as one transaction. The driver never flushes the global ruleset and never edits UFW, firewalld, Docker, or allocation-firewall chains. Existing host firewall policies may still reject traffic after a Network Manager accept rule; operators must keep the system firewall's own forwarding policy consistent.
+
+The table carries an ownership marker and contract fingerprint. The driver rejects an unowned table, unexpected chains/rules, or a stale fingerprint before replacement. Rule removals or changes require explicit approvals (firewall:ID or nat:ID). NAT support is inbound DNAT only; it does not automatically configure global IP forwarding, SNAT/masquerade, or an upstream router.
+
 ## Managed Docker networks
 
 Docker networks are managed through the shared Docker Engine client already used by Wings. A contract declares each network by a stable manager ID, name, driver, IPv6/internal/attachable flags, IPAM ranges, options, and user labels. Container attachments use full or at least 12-character hexadecimal Docker container IDs and optional static IPv4/IPv6 addresses.
