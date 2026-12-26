@@ -34,10 +34,10 @@ func LoadOrCreateNodeIdentity(path string) (string, error) {
 	if _, err := file.WriteString(identity + "\n"); err != nil { _ = file.Close(); _ = os.Remove(path); return "", fmt.Errorf("write node identity: %w", err) }
 	if err := file.Sync(); err != nil { _ = file.Close(); _ = os.Remove(path); return "", fmt.Errorf("sync node identity: %w", err) }
 	if err := file.Close(); err != nil { _ = os.Remove(path); return "", fmt.Errorf("close node identity: %w", err) }
-	directory, err := os.Open(dir)
-	if err != nil { return "", fmt.Errorf("open node identity directory: %w", err) }
-	defer directory.Close()
 	if runtime.GOOS != "windows" {
+		directory, err := os.Open(dir)
+		if err != nil { return "", fmt.Errorf("open node identity directory: %w", err) }
+		defer directory.Close()
 		if err := directory.Sync(); err != nil { return "", fmt.Errorf("sync node identity directory: %w", err) }
 	}
 	return identity, nil
