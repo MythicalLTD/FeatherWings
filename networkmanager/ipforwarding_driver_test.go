@@ -3,6 +3,7 @@ package networkmanager
 import (
 	"context"
 	"fmt"
+	"os"
 	"runtime"
 	"strings"
 	"testing"
@@ -64,4 +65,55 @@ func TestForwardingPolicyRemovalRequiresApproval(t *testing.T) {
 	if err:=ValidateTransition(previous,Contract{},[]string{"forwarding:policy"});err!=nil {
 		t.Fatalf("approved forwarding policy removal rejected: %v",err)
 	}
+}
+func TestPersistentIPForwardingDriverPersistsAndRollsBack(t *testing.T) {
+	if runtime.GOOS != "linux" { t.Skip("sysctl persistence is Linux-only") }
+	runner := newForwardingFakeRunner()
+	configPath := t.TempDir() + "/90-featherwings-network-manager.conf"
+	driver, err := NewPersistentIPForwardingDriver(runner, configPath)
+	if err != nil { t.Fatal(err) }
+	desired := Contract{ManagedForwarding:&ManagedForwardingPolicy{IPv4:boolPointer(true)}}
+	plan, err := driver.Plan(context.Background(), Contract{}, desired)
+	if err != nil { t.Fatal(err) }
+	if err := driver.Preflight(context.Background(), plan); err != nil { t.Fatal(err) }
+	token, err := driver.Apply(context.Background(), plan)
+	if err != nil { t.Fatal(err) }
+	content, err := os.ReadFile(configPath)
+	if err != nil { t.Fatal(err) }
+	expected := forwardingConfigMarker + "
+" + ipv4ForwardingSysctl + " = 1
+"
+	if string(content) != expected { t.Fatalf("unexpected persistent forwarding config: %q", content) }
+	if err := driver.HealthCheck(context.Background(), desired); err != nil { t.Fatal(err) }
+	if err := driver.Rollback(context.Background(), plan, token); err != nil { t.Fatal(err) }
+	if _, err := os.Stat(configPath); !os.IsNotExist(err) { t.Fatalf("expected rollback to remove owned drop-in, stat error: %v", err) }
+	if runner.values[ipv4ForwardingSysctl] { t.Fatal("expected runtime forwarding value to be rolled back") }
+}
+
+func TestPersistentIPForwardingDriverRefusesUnownedFile(t *testing.T) {
+	if runtime.GOOS != "linux" { t.Skip("sysctl persistence is Linux-only") }
+	runner := newForwardingFakeRunner()
+	configPath := t.TempDir() + "/90-featherwings-network-manager.conf"
+	if err := os.WriteFile(configPath, []byte("# administrator managed
+net.ipv4.ip_forward = 1
+"), 0644); err != nil { t.Fatal(err) }
+	driver, err := NewPersistentIPForwardingDriver(runner, configPath)
+	if err != nil { t.Fatal(err) }
+	desired := Contract{ManagedForwarding:&ManagedForwardingPolicy{IPv4:boolPointer(true)}}
+	if _, err := driver.Plan(context.Background(), Contract{}, desired); err == nil || !strings.Contains(err.Error(), "refusing to overwrite") { t.Fatalf("expected unowned file rejection, got %v", err) }
+}
+
+func TestPersistentIPForwardingDriverDetectsFileDrift(t *testing.T) {
+	if runtime.GOOS != "linux" { t.Skip("sysctl persistence is Linux-only") }
+	runner := newForwardingFakeRunner()
+	configPath := t.TempDir() + "/90-featherwings-network-manager.conf"
+	driver, err := NewPersistentIPForwardingDriver(runner, configPath)
+	if err != nil { t.Fatal(err) }
+	desired := Contract{ManagedForwarding:&ManagedForwardingPolicy{IPv4:boolPointer(true)}}
+	plan, err := driver.Plan(context.Background(), Contract{}, desired)
+	if err != nil { t.Fatal(err) }
+	if err := os.WriteFile(configPath, []byte(forwardingConfigMarker+"
+net.ipv4.ip_forward = 0
+"), 0644); err != nil { t.Fatal(err) }
+	if err := driver.Preflight(context.Background(), plan); err == nil || !strings.Contains(err.Error(), "changed outside") { t.Fatalf("expected persistent file drift rejection, got %v", err) }
 }
