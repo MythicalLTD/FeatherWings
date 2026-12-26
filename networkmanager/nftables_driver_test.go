@@ -90,7 +90,7 @@ func TestManagedNATCannotCollideWithPublicEndpoint(t *testing.T) {
 		Endpoints:[]Endpoint{{ID:"game-public",Public:EndpointIdentity{Address:"203.0.113.10",Port:27015,Protocol:ProtocolUDP},TargetAddress:"10.80.0.10",TargetPort:27015}},
 		ManagedNATRules:[]ManagedNATRule{{ID:"game-forward",Protocol:ProtocolUDP,PublicAddress:"203.0.113.10",PublicPort:27015,TargetAddress:"10.80.0.20",TargetPort:27015}},
 	}
-	if err:=ValidateContract(contract);err==nil||!strings.Contains(err.Error(),"public endpoint") {
+	if err:=ValidateContract(contract);err==nil||!strings.Contains(err.Error(),"public listener conflicts with protected port") {
 		t.Fatalf("expected public endpoint collision rejection, got %v",err)
 	}
 }
