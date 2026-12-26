@@ -361,6 +361,11 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 		log.WithField("provider", dnsConfig.Provider).Fatal("unsupported Network Manager DNS provider")
 		return
 	}
+	dnsOwnerID := ""
+	if dnsProvider != nil {
+		dnsOwnerID, err = networkmanager.LoadOrCreateNodeIdentity(filepath.Join(config.Get().System.RootDirectory, "network-manager-node-id"))
+		if err != nil { log.WithError(err).Fatal("failed to initialize Network Manager node identity"); return }
+	}
 	networkManager, err := networkmanager.New(networkmanager.Options{
 		ProtectedPorts:     protectedPorts,
 		AllocationFirewall: allocReconciler,
@@ -372,7 +377,7 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 			dockerNetworkDriver,
 			networkmanager.NewNFTablesDriver(nil),
 			networkmanager.NewFeatherProxyTopologyDriver(nil),
-			networkmanager.NewDNSDriver(dnsProvider),
+			networkmanager.NewDNSDriver(dnsProvider, dnsOwnerID),
 		},
 		HistoryStore: historyStore,
 		AllocationInventory: func(ctx context.Context) ([]networkmanager.AllocationBinding, error) {

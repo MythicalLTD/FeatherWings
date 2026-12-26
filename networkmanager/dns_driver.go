@@ -3,6 +3,9 @@ package networkmanager
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"encoding/hex"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -199,11 +202,12 @@ func (p *CloudflareDNSProvider) Delete(ctx context.Context, id string) error {
 }
 
 type dnsOperation struct {
-	ID      string             `json:"id"`
-	Name    string             `json:"name"`
-	Type    string             `json:"type"`
-	Before  *DNSProviderRecord `json:"before,omitempty"`
-	Desired *ManagedDNSRecord  `json:"desired,omitempty"`
+	ID string `json:"id"`
+	Name string `json:"name"`
+	Type string `json:"type"`
+	Before *DNSProviderRecord `json:"before,omitempty"`
+	Desired *ManagedDNSRecord `json:"desired,omitempty"`
+	OwnershipComment string `json:"ownership_comment,omitempty"`
 }
 
 type dnsDriverPlan struct {
@@ -212,9 +216,14 @@ type dnsDriverPlan struct {
 
 type DNSDriver struct {
 	provider DNSRecordProvider
+	ownerID string
 }
 
-func NewDNSDriver(provider DNSRecordProvider) *DNSDriver { return &DNSDriver{provider: provider} }
+func NewDNSDriver(provider DNSRecordProvider, ownerIDs ...string) *DNSDriver {
+	ownerID := "legacy"
+	if len(ownerIDs) > 0 && strings.TrimSpace(ownerIDs[0]) != "" { ownerID = strings.TrimSpace(ownerIDs[0]) }
+	return &DNSDriver{provider: provider, ownerID: ownerID}
+}
 func (d *DNSDriver) Name() string                        { return "dns-provider" }
 
 func (d *DNSDriver) Plan(ctx context.Context, previous, desired Contract) (DriverPlan, error) {
@@ -253,7 +262,7 @@ func (d *DNSDriver) Plan(ctx context.Context, previous, desired Contract) (Drive
 		if err != nil {
 			return DriverPlan{}, fmt.Errorf("inspect DNS record %s: %w", id, err)
 		}
-		owned := ownedDNSRecords(live, id)
+		owned := d.ownedDNSRecords(live, id)
 		if len(owned) > 1 || (len(owned) == 1 && len(live) != 1) {
 			return DriverPlan{}, fmt.Errorf("DNS record %q has duplicate provider records; refusing to manage an ambiguous name/type", id)
 		}
@@ -268,7 +277,7 @@ func (d *DNSDriver) Plan(ctx context.Context, previous, desired Contract) (Drive
 			copy := owned[0]
 			before = &copy
 		}
-		if hadOld && (before == nil || !sameDNSProviderRecord(*before, old, dnsOwnershipComment(id))) {
+		if hadOld && (before == nil || !sameDNSProviderRecord(*before, old, before.Comment)) {
 			return DriverPlan{}, fmt.Errorf("managed DNS record %q has drifted from the previous contract; refusing implicit repair", id)
 		}
 		if !hasNext {
@@ -278,8 +287,14 @@ func (d *DNSDriver) Plan(ctx context.Context, previous, desired Contract) (Drive
 			}
 			continue
 		}
-		if before == nil || !sameDNSProviderRecord(*before, next, dnsOwnershipComment(id)) {
-			state.Operations = append(state.Operations, dnsOperation{ID: id, Name: next.Name, Type: next.Type, Before: before, Desired: &next})
+		if before == nil || !sameDNSProviderRecord(*before, next, before.Comment) {
+			ownershipComment := ""
+			if before != nil { ownershipComment = before.Comment } else {
+				var commentErr error
+				ownershipComment, commentErr = d.newOwnershipComment(id)
+				if commentErr != nil { return DriverPlan{}, fmt.Errorf("generate DNS ownership marker for %s: %w", id, commentErr) }
+			}
+			state.Operations = append(state.Operations, dnsOperation{ID: id, Name: next.Name, Type: next.Type, Before: before, Desired: &next, OwnershipComment: ownershipComment})
 			action := "create"
 			if before != nil {
 				action = "update"
@@ -310,7 +325,7 @@ func (d *DNSDriver) Preflight(ctx context.Context, plan DriverPlan) error {
 		if err != nil {
 			return err
 		}
-		owned := ownedDNSRecords(live, operation.ID)
+		owned := d.ownedDNSRecords(live, operation.ID)
 		if len(owned) > 1 || (len(owned) == 1 && len(live) != 1) {
 			return fmt.Errorf("DNS record %q has duplicate provider records", operation.ID)
 		}
@@ -350,7 +365,9 @@ func (d *DNSDriver) Apply(ctx context.Context, plan DriverPlan) (RollbackToken, 
 		} else if len(owned) != 1 || len(live) != 1 || !sameDNSProviderSnapshot(owned[0], *operation.Before) {
 			return RollbackToken(token), fmt.Errorf("DNS record %q changed after preflight", operation.ID)
 		}
-		comment := dnsOwnershipComment(operation.ID)
+		comment := operation.OwnershipComment
+		if operation.Before != nil { comment = operation.Before.Comment }
+		if comment == "" { return RollbackToken(token), fmt.Errorf("DNS record %q has no transaction ownership marker", operation.ID) }
 		if operation.Desired == nil {
 			if operation.Before != nil {
 				if err := d.provider.Delete(ctx, operation.Before.ID); err != nil {
@@ -384,8 +401,8 @@ func (d *DNSDriver) HealthCheck(ctx context.Context, desired Contract) error {
 		if err != nil {
 			return err
 		}
-		owned := ownedDNSRecords(live, record.ID)
-		if len(owned) != 1 || len(live) != 1 || !sameDNSProviderRecord(owned[0], record, dnsOwnershipComment(record.ID)) {
+		owned := d.ownedDNSRecords(live, record.ID)
+		if len(owned) != 1 || len(live) != 1 || !sameDNSProviderRecord(owned[0], record, owned[0].Comment) {
 			return fmt.Errorf("DNS record %q does not match the managed contract", record.ID)
 		}
 	}
@@ -446,7 +463,7 @@ func (d *DNSDriver) HealthCheckPlan(ctx context.Context, desired Contract, plan 
 		if err != nil {
 			return err
 		}
-		if len(ownedDNSRecords(live, operation.ID)) != 0 {
+		if len(d.ownedDNSRecords(live, operation.ID)) != 0 {
 			return fmt.Errorf("removed DNS record %q is still present after transaction", operation.ID)
 		}
 	}
@@ -463,7 +480,7 @@ func (d *DNSDriver) Rollback(ctx context.Context, _ DriverPlan, token RollbackTo
 		op := state.Operations[i]
 		live, err := d.provider.List(ctx, op.Name, op.Type)
 		if err != nil { rollbackErrors = append(rollbackErrors, fmt.Errorf("inspect DNS record %q during rollback: %w", op.ID, err)); continue }
-		owned := ownedDNSRecords(live, op.ID)
+		owned := d.ownedDNSRecords(live, op.ID)
 		if len(owned) > 1 || (len(owned) == 1 && len(live) != 1) {
 			rollbackErrors = append(rollbackErrors, fmt.Errorf("cannot roll back DNS record %q: duplicate provider records exist", op.ID)); continue
 		}
@@ -472,7 +489,7 @@ func (d *DNSDriver) Rollback(ctx context.Context, _ DriverPlan, token RollbackTo
 				rollbackErrors = append(rollbackErrors, fmt.Errorf("cannot roll back newly created DNS record %q: name/type is ambiguous", op.ID)); continue
 			}
 			if len(owned) == 1 {
-				if op.Desired == nil || !sameDNSProviderRecord(owned[0], *op.Desired, dnsOwnershipComment(op.ID)) {
+				if op.OwnershipComment == "" || owned[0].Comment != op.OwnershipComment || op.Desired == nil || !sameDNSProviderRecord(owned[0], *op.Desired, op.OwnershipComment) {
 					rollbackErrors = append(rollbackErrors, fmt.Errorf("cannot remove DNS record %q during rollback because it drifted after apply", op.ID)); continue
 				}
 				if err := d.provider.Delete(ctx, owned[0].ID); err != nil {
@@ -488,21 +505,41 @@ func (d *DNSDriver) Rollback(ctx context.Context, _ DriverPlan, token RollbackTo
 			if len(live) != 0 {
 				rollbackErrors = append(rollbackErrors, fmt.Errorf("cannot restore DNS record %q because an unowned record now occupies its name and type", op.ID)); continue
 			}
-			if _, err := d.provider.Create(ctx, previous, dnsOwnershipComment(op.ID)); err != nil {
+			if op.Before.Comment == "" { rollbackErrors = append(rollbackErrors, fmt.Errorf("cannot restore DNS record %q: captured ownership marker is missing", op.ID)); continue }
+			if _, err := d.provider.Create(ctx, previous, op.Before.Comment); err != nil {
 				rollbackErrors = append(rollbackErrors, fmt.Errorf("restore deleted DNS record %q: %w", op.ID, err))
 			}
 			continue
 		}
 		if sameDNSProviderSnapshot(owned[0], *op.Before) { continue }
-		if op.Desired == nil || !sameDNSProviderRecord(owned[0], *op.Desired, dnsOwnershipComment(op.ID)) {
+		if op.Desired == nil || !sameDNSProviderRecord(owned[0], *op.Desired, op.Before.Comment) {
 			rollbackErrors = append(rollbackErrors, fmt.Errorf("cannot restore DNS record %q: provider state drifted after apply", op.ID)); continue
 		}
-		if _, err := d.provider.Update(ctx, owned[0].ID, previous, dnsOwnershipComment(op.ID)); err != nil {
+		if _, err := d.provider.Update(ctx, owned[0].ID, previous, op.Before.Comment); err != nil {
 			rollbackErrors = append(rollbackErrors, fmt.Errorf("restore DNS record %q: %w", op.ID, err))
 		}
 	}
 	return errors.Join(rollbackErrors...)
 }
+func (d *DNSDriver) ownershipPrefix(id string) string {
+	if d == nil || d.ownerID == "" || d.ownerID == "legacy" { return dnsOwnershipComment(id) }
+	return dnsOwnershipPrefix + d.ownerID + ":" + id + ":"
+}
+func (d *DNSDriver) ownedDNSRecords(records []DNSProviderRecord, id string) []DNSProviderRecord {
+	prefix := d.ownershipPrefix(id)
+	out := make([]DNSProviderRecord, 0, 1)
+	for _, record := range records {
+		if strings.HasPrefix(record.Comment, prefix) { out = append(out, record) }
+	}
+	return out
+}
+func (d *DNSDriver) newOwnershipComment(id string) (string, error) {
+	if d == nil || d.ownerID == "" || d.ownerID == "legacy" { return dnsOwnershipComment(id), nil }
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil { return "", err }
+	return d.ownershipPrefix(id) + hex.EncodeToString(nonce[:]), nil
+}
+
 func dnsOwnershipComment(id string) string { return dnsOwnershipPrefix + id }
 
 func ownedDNSRecords(records []DNSProviderRecord, id string) []DNSProviderRecord {

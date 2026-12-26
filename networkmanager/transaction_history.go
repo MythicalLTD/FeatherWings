@@ -282,6 +282,8 @@ func contractsEqualExceptFeatherProxyRevision(current, previous Contract) (bool,
 	currentRevision,previousRevision:=currentTopology.Revision,previousTopology.Revision
 	currentCopy:=cloneContract(current)
 	previousCopy:=cloneContract(previous)
+	currentCopy.Reservations=nil
+	previousCopy.Reservations=nil
 	currentTopology.Revision=0
 	previousTopology.Revision=0
 	currentCopy.FeatherProxyTopology,err=json.Marshal(currentTopology);if err!=nil{return false,0,0,err}
