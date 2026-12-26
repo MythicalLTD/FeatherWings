@@ -102,14 +102,22 @@ The FeatherProxy topology driver is registered at Wings startup. The existing Pa
 
 FeatherProxy rollback restores the previous topology contents under a new monotonically increasing revision, then updates the persisted contract to the revision confirmed by the agent. If the agent cannot confirm rollback, the manager reports the error and does not claim that the node is synchronized. A durable crash-recovery journal is not implemented yet; if Wings exits mid-transaction, the next startup reports live/persisted drift and refuses to overwrite it automatically.
 
-The existing allocation firewall remains the active firewall reconciler and owns its `FEATHER-ALLOC` chains under Docker's `DOCKER-USER` chain when iptables is available. Native nftables, UFW, firewalld, standalone route/NAT mutation, and other tunnel drivers are not registered yet. The manager detects those host capabilities but does not write speculative rules into Docker-owned tables.
+The existing allocation firewall remains a separate reconciler and owns its `FEATHER-ALLOC` chains under Docker's `DOCKER-USER` chain when iptables is available. The Network Manager additionally registers dedicated drivers for virtual links/addresses, policy routes, explicit IP forwarding, nftables firewall/DNAT, Docker networks, and FeatherProxy topology. It does not modify UFW, firewalld, Docker-owned tables, physical interfaces, global routing tables, SNAT/masquerade, or tunnel configuration. UFW/firewalld are detected but remain independently authoritative; a rule accepted by the Network Manager table can still be dropped by another base chain.
 
 ## API
 
-- `GET /api/network/manager/status` returns host inventory, protected listeners, current endpoint contract, allocation conflicts, FeatherProxy status, and allocation-firewall status.
-- `POST /api/network/manager/reconcile?dry_run=1` previews the existing allocation-firewall reconciliation.
-- `POST /api/network/manager/reconcile` applies that existing allocation-firewall reconciliation.
-- `PUT /api/featherproxy/topology` remains the Panel-facing topology endpoint, but is validated and applied transactionally by the Network Manager.
+All Network Manager routes below are registered in the node-authenticated API group.
+
+- `GET /api/network/manager/status` returns host inventory, protected listeners, the current contract, allocation conflicts, FeatherProxy state, allocation-firewall state, and failover status.
+- `GET /api/network/manager/interfaces`, `/routes`, `/rules`, `/listeners`, `/docker`, and `/firewall` expose the corresponding read-only host inventories.
+- `GET /api/network/manager/contract` returns the persisted desired contract.
+- `POST /api/network/manager/plan` validates a complete desired contract and returns a driver-by-driver plan without mutation.
+- `POST /api/network/manager/apply` applies the desired contract through the transaction coordinator. The JSON body contains `contract` and an optional `approve_removals` array.
+- `GET /api/network/manager/failover` returns current primary/backup health and active route state.
+- `GET /api/network/manager/transactions` and `GET /api/network/manager/transactions/:id` expose durable transaction history.
+- `POST /api/network/manager/transactions/:id/rollback` restores the previous contract only when the current contract still matches the transaction's committed desired state.
+- `POST /api/network/manager/reconcile?dry_run=1` previews the existing allocation-firewall reconciliation; without `dry_run=1`, it applies that separate reconciliation.
+- `PUT /api/featherproxy/topology` remains the Panel-facing topology endpoint, validated and applied transactionally by the Network Manager.
   The endpoint returns 409 when the submitted revision is older and the live topology already contains the same topology contents (the update is superseded and already applied). It returns 412 when the submitted revision is older but its contents differ from live state; the request must be rebased and is not treated as successful. It returns 422 for topology/port conflicts, 400 for malformed topology, and 502 for agent or rollback failures.
 
 All endpoints are protected by the Wings node authorization middleware.
