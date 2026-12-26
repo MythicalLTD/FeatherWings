@@ -142,10 +142,20 @@ func ValidateContract(contract Contract, localNodeID ...string) error {
 			if existing,exists:=failoverRoutes[routeID];exists{return fmt.Errorf("managed route %q is already assigned to failover group %q",routeID,existing)}
 			failoverRoutes[routeID]=group.ID
 		}
-		table:=routeByID[group.PrimaryRouteID].Table
-		hasSelector:=false
-		for _,rule:=range contract.ManagedRules{if rule.Table==table{hasSelector=true;break}}
-		if !hasSelector{return fmt.Errorf("failover group %q uses routing table %d but no managed policy rule selects that table",group.ID,table)}
+		primaryRoute := routeByID[group.PrimaryRouteID]
+		table := primaryRoute.Table
+		primaryPrefix, _ := netip.ParsePrefix(primaryRoute.Destination)
+		primaryFamily := familyForAddr(primaryPrefix.Addr())
+		hasSelector := false
+		for _, rule := range contract.ManagedRules {
+			if rule.Table == table && rule.Family == primaryFamily {
+				hasSelector = true
+				break
+			}
+		}
+		if !hasSelector {
+			return fmt.Errorf("failover group %q uses routing table %d but no managed policy rule selects it for address family %d", group.ID, table, primaryFamily)
+		}
 	}
 
 	dockerNetworkIDs:=make(map[string]ManagedDockerNetwork,len(contract.ManagedDockerNetworks))
