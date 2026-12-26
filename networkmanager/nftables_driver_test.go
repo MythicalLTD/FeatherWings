@@ -96,3 +96,9 @@ func TestManagedFirewallFamilyGuardIsFamilySpecific(t *testing.T) {
 	if firewallFamilyMayMatchReservation(6,reservation){t.Fatal("IPv4 wildcard reservation must not be matched by an IPv6-only rule")}
 	if !firewallFamilyMayMatchReservation(4,reservation){t.Fatal("IPv4 wildcard reservation should be matched by IPv4 rules")}
 }
+
+func TestIPv6WildcardProtectedListenerIsConservativelyDualStack(t *testing.T) {
+	reservation:=Reservation{Name:"dual-stack-service",Address:"::",Port:8443,Protocol:ProtocolTCP,Owner:"host-service"}
+	if !firewallFamilyMayMatchReservation(4,reservation){t.Fatal("IPv6 wildcard may accept IPv4 traffic on a dual-stack socket")}
+	if !firewallDestinationMayMatchReservation("192.0.2.0/24",reservation){t.Fatal("IPv4 source rule may affect a dual-stack wildcard listener")}
+}

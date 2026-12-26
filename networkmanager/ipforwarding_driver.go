@@ -87,6 +87,10 @@ func (d *IPForwardingDriver) Apply(ctx context.Context,plan DriverPlan)(Rollback
 	path,err:=d.runner.LookPath("sysctl");if err!=nil{return nil,fmt.Errorf("locate sysctl: %w",err)}
 	token,err:=json.Marshal(state);if err!=nil{return nil,fmt.Errorf("encode forwarding rollback token: %w",err)}
 	keys:=make([]string,0,len(state.Target));for key:=range state.Target{keys=append(keys,key)};sort.Strings(keys)
+	for key,baseline:=range state.Baseline{
+		current,readErr:=d.readValue(ctx,path,key);if readErr!=nil{return nil,readErr}
+		if current!=baseline{return nil,fmt.Errorf("%s changed after preflight; refusing to apply forwarding policy",key)}
+	}
 	for _,key:=range keys{
 		target:=state.Target[key]
 		if state.Baseline[key]==target{continue}
