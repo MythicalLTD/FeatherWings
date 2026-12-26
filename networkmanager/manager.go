@@ -593,7 +593,7 @@ func (m *Manager) applyContractLocked(ctx context.Context, coordinator *Coordina
 		if err != nil { err = fmt.Errorf("%w; persist transaction history: %v", err, historyErr) }
 		if m.historyStore!=nil{
 			pending:=record
-			pending.Phase="applying"
+			if phase!="recovery_required"{pending.Phase="applying"}
 			pending.Result.Committed=false
 			m.recoveryPending=append(m.recoveryPending,pending)
 		}
