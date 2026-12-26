@@ -1,8 +1,14 @@
 package networkmanager
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/containerd/errdefs"
+	"github.com/docker/docker/api/types/network"
 )
 
 func TestManagedDockerNetworkValidation(t *testing.T) {
@@ -63,4 +69,112 @@ func TestDockerNetworkCreateOptionsUsesPinnedIPv6AndIPAM(t *testing.T) {
 	if options.Labels[dockerNetworkManagerLabel]!="true"||options.Labels[dockerNetworkIDLabel]!=spec.ID{
 		t.Fatalf("Docker ownership labels were not set: %#v",options.Labels)
 	}
+}
+
+type fakeDockerNetworkAPI struct {
+	networks map[string]network.Inspect
+	nextID int
+	created int
+	removed int
+	connected int
+	disconnected int
+}
+func newFakeDockerNetworkAPI()*fakeDockerNetworkAPI{
+	return &fakeDockerNetworkAPI{networks:make(map[string]network.Inspect)}
+}
+func (f *fakeDockerNetworkAPI) NetworkList(context.Context,network.ListOptions)([]network.Summary,error){
+	out:=make([]network.Summary,0,len(f.networks))
+	for _,item:=range f.networks{out=append(out,item)}
+	return out,nil
+}
+func (f *fakeDockerNetworkAPI) NetworkInspect(_ context.Context,id string,_ network.InspectOptions)(network.Inspect,error){
+	for _,item:=range f.networks{if item.ID==id||item.Name==id{return item,nil}}
+	return network.Inspect{},errdefs.ErrNotFound
+}
+func (f *fakeDockerNetworkAPI) NetworkCreate(_ context.Context,name string,options network.CreateOptions)(network.CreateResponse,error){
+	if options.EnableIPv6==nil{return network.CreateResponse{},errors.New("IPv6 configuration pointer was not supplied")}
+	f.nextID++
+	id:=fmt.Sprintf("fake-network-%d",f.nextID)
+	item:=network.Inspect{
+		ID:id,Name:name,Driver:options.Driver,EnableIPv6:*options.EnableIPv6,
+		Internal:options.Internal,Attachable:options.Attachable,
+		IPAM:network.IPAM{Driver:options.IPAM.Driver,Options:options.IPAM.Options,Config:options.IPAM.Config},
+		Options:cloneStringMap(options.Options),Labels:cloneStringMap(options.Labels),
+		Containers:make(map[string]network.EndpointResource),
+	}
+	f.networks[name]=item
+	f.created++
+	return network.CreateResponse{ID:id},nil
+}
+func (f *fakeDockerNetworkAPI) NetworkRemove(_ context.Context,id string)error{
+	for name,item:=range f.networks{
+		if item.ID==id{delete(f.networks,name);f.removed++;return nil}
+	}
+	return errdefs.ErrNotFound
+}
+func (f *fakeDockerNetworkAPI) NetworkConnect(_ context.Context,networkID,containerID string,settings *network.EndpointSettings)error{
+	for name,item:=range f.networks{
+		if item.ID!=networkID{continue}
+		if item.Containers==nil{item.Containers=make(map[string]network.EndpointResource)}
+		endpoint:=network.EndpointResource{}
+		if settings!=nil&&settings.IPAMConfig!=nil{
+			if settings.IPAMConfig.IPv4Address!=""{endpoint.IPv4Address=settings.IPAMConfig.IPv4Address}
+			if settings.IPAMConfig.IPv6Address!=""{endpoint.IPv6Address=settings.IPAMConfig.IPv6Address}
+		}
+		item.Containers[containerID]=endpoint
+		f.networks[name]=item
+		f.connected++
+		return nil
+	}
+	return errdefs.ErrNotFound
+}
+func (f *fakeDockerNetworkAPI) NetworkDisconnect(_ context.Context,networkID,containerID string,_ bool)error{
+	for name,item:=range f.networks{
+		if item.ID!=networkID{continue}
+		if _,ok:=item.Containers[containerID];!ok{return errdefs.ErrNotFound}
+		delete(item.Containers,containerID)
+		f.networks[name]=item
+		f.disconnected++
+		return nil
+	}
+	return errdefs.ErrNotFound
+}
+
+func TestDockerNetworkDriverCreateHealthAndRollback(t *testing.T){
+	api:=newFakeDockerNetworkAPI()
+	driver:=NewDockerNetworkDriver(api)
+	previous:=Contract{}
+	desired:=Contract{ManagedDockerNetworks:[]ManagedDockerNetwork{{
+		ID:"private-game",Name:"featherpanel-private-game",Driver:"bridge",
+		IPAM:[]ManagedDockerIPAMConfig{{Subnet:"10.80.0.0/16",Gateway:"10.80.0.1"}},
+	}}}
+	plan,err:=driver.Plan(context.Background(),previous,desired)
+	if err!=nil{t.Fatal(err)}
+	if err:=driver.Preflight(context.Background(),plan);err!=nil{t.Fatal(err)}
+	token,err:=driver.Apply(context.Background(),plan)
+	if err!=nil{t.Fatal(err)}
+	if api.created!=1{t.Fatalf("expected one Docker network create, got %d",api.created)}
+	if err:=driver.HealthCheck(context.Background(),desired);err!=nil{t.Fatal(err)}
+	created,ok:=api.networks["featherpanel-private-game"]
+	if !ok||!dockerNetworkOwnedBy(created,"private-game"){t.Fatalf("created network does not have manager ownership labels: %#v",created)}
+	if err:=driver.Rollback(context.Background(),plan,token);err!=nil{t.Fatal(err)}
+	if len(api.networks)!=0||api.removed!=1{t.Fatalf("Docker rollback did not remove the created network: %#v",api)}
+}
+
+func TestDockerNetworkDriverRefusesUnmanagedNameCollision(t *testing.T){
+	api:=newFakeDockerNetworkAPI()
+	api.networks["featherpanel-private-game"]=network.Inspect{
+		ID:"unmanaged",Name:"featherpanel-private-game",Driver:"bridge",
+		Containers:map[string]network.EndpointResource{},
+	}
+	driver:=NewDockerNetworkDriver(api)
+	desired:=Contract{ManagedDockerNetworks:[]ManagedDockerNetwork{{
+		ID:"private-game",Name:"featherpanel-private-game",Driver:"bridge",
+	}}}
+	plan,err:=driver.Plan(context.Background(),Contract{},desired)
+	if err!=nil{t.Fatal(err)}
+	if err:=driver.Preflight(context.Background(),plan);err==nil||!strings.Contains(err.Error(),"already exists"){
+		t.Fatalf("expected unmanaged Docker name collision rejection, got %v",err)
+	}
+	if api.created!=0||api.removed!=0{t.Fatal("preflight must not mutate Docker networks")}
 }
