@@ -67,7 +67,7 @@ func (d *NFTablesDriver) Preflight(ctx context.Context, plan DriverPlan) error {
 		return fmt.Errorf("nftables state drift: %w", err)
 	}
 	if err := d.ensureIPForwarding(ctx, payload.Desired); err != nil { return err }
-	script, err := d.buildScript(ctx, path, payload.Desired)
+	script, err := d.buildScript(ctx, path, payload.Previous, payload.Desired)
 	if err != nil { return err }
 	input, ok := d.runner.(InputCommandRunner)
 	if !ok { return fmt.Errorf("command runner does not support stdin required for nftables batches") }
@@ -129,7 +129,7 @@ func (d *NFTablesDriver) Rollback(ctx context.Context, _ DriverPlan, token Rollb
 	if err := d.verifyTable(ctx, path, rollback.Desired); err != nil {
 		return fmt.Errorf("refusing nftables rollback because managed state drifted: %w", err)
 	}
-	script, err := d.buildScript(ctx, path, rollback.Previous)
+	script, err := d.buildScript(ctx, path, rollback.Desired, rollback.Previous)
 	if err != nil { return err }
 	input, ok := d.runner.(InputCommandRunner)
 	if !ok { return fmt.Errorf("command runner does not support nftables rollback stdin") }
@@ -199,11 +199,23 @@ func sameManagedNATRule(a,b ManagedNATRule) bool {
 		a.TargetPort==b.TargetPort && a.InputInterface==b.InputInterface
 }
 
-func (d *NFTablesDriver) buildScript(ctx context.Context, path string, target Contract) ([]byte, error) {
+func (d *NFTablesDriver) buildScript(ctx context.Context, path string, expected, target Contract) ([]byte, error) {
+	// Re-verify the complete expected table immediately before constructing the
+	// destructive atomic replacement batch. This prevents a host administrator,
+	// UFW/firewalld, Docker, or another controller from adding objects to the
+	// manager-owned table between the driver's first preflight and batch build.
+	if err := d.verifyTable(ctx, path, expected); err != nil {
+		return nil, fmt.Errorf("refusing to replace nftables table because it no longer matches the expected contract: %w", err)
+	}
 	current, err := d.readTable(ctx, path)
 	if err != nil && !isMissingNFTTable(err) { return nil, err }
 	if current.Exists && !strings.HasPrefix(current.Comment, networkManagerNFTMarker) {
 		return nil, fmt.Errorf("refusing to replace unowned nftables table")
+	}
+	// Re-read the full inventory after the snapshot used to decide whether the
+	// table exists. If it changed during planning, do not produce a delete batch.
+	if err := d.verifyTable(ctx, path, expected); err != nil {
+		return nil, fmt.Errorf("nftables table changed while preparing replacement: %w", err)
 	}
 	var script strings.Builder
 	if current.Exists { script.WriteString("delete table " + networkManagerNFTFamily + " " + networkManagerNFTTable + "\n") }
