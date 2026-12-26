@@ -20,9 +20,9 @@ const (
 	managedRulePriorityMax = 19999
 )
 
-type routeDriverState struct { Routes []ManagedRoute \`json:"routes,omitempty"\`; Rules []ManagedRule \`json:"rules,omitempty"\` }
-type routeDriverPlan struct { Previous routeDriverState \`json:"previous"\`; Desired routeDriverState \`json:"desired"\` }
-type routeRollbackToken struct { Previous routeDriverState \`json:"previous"\`; Desired routeDriverState \`json:"desired"\` }
+type routeDriverState struct { Routes []ManagedRoute `json:"routes,omitempty"`; Rules []ManagedRule `json:"rules,omitempty"` }
+type routeDriverPlan struct { Previous routeDriverState `json:"previous"`; Desired routeDriverState `json:"desired"` }
+type routeRollbackToken struct { Previous routeDriverState `json:"previous"`; Desired routeDriverState `json:"desired"` }
 
 // IPRouteDriver manages only FeatherWings-owned routes and policy rules.
 type IPRouteDriver struct { runner CommandRunner }

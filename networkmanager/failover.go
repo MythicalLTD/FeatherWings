@@ -13,9 +13,9 @@ import (
 )
 
 var (
-	pingLatencyPattern = regexp.MustCompile(\`time[=<]\s*([0-9]+(?:\.[0-9]+)?)\s*ms\`)
-	pingLossPattern = regexp.MustCompile(\`([0-9]+(?:\.[0-9]+)?)%\s*packet loss\`)
-	pingAveragePattern = regexp.MustCompile(\`(?:rtt|round-trip).*?=\s*[0-9.]+/([0-9.]+)/\`)
+	pingLatencyPattern = regexp.MustCompile(`time[=<]\s*([0-9]+(?:\.[0-9]+)?)\s*ms`)
+	pingLossPattern = regexp.MustCompile(`([0-9]+(?:\.[0-9]+)?)%\s*packet loss`)
+	pingAveragePattern = regexp.MustCompile(`(?:rtt|round-trip).*?=\s*[0-9.]+/([0-9.]+)/`)
 )
 
 type failoverRuntimeState struct {

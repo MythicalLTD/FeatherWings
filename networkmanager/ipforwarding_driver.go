@@ -16,8 +16,8 @@ const (
 )
 
 type forwardingState struct {
-	Baseline map[string]bool \`json:"baseline,omitempty"\`
-	Target map[string]bool \`json:"target,omitempty"\`
+	Baseline map[string]bool `json:"baseline,omitempty"`
+	Target map[string]bool `json:"target,omitempty"`
 }
 
 type IPForwardingDriver struct {
