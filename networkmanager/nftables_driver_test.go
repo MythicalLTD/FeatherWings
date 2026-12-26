@@ -225,6 +225,29 @@ func TestNFTablesDriverHealthCheckSealsInterruptedDesiredBatch(t *testing.T) {
 	if err := driver.HealthCheck(context.Background(),desired); err != nil { t.Fatal(err) }
 }
 
+
+func TestNFTablesDriverRecoverySealsInterruptedRollbackBaseline(t *testing.T) {
+	runner := &nftTestRunner{}
+	driver := NewNFTablesDriver(runner)
+	empty := Contract{}
+	previous := Contract{ManagedFirewallRules: []ManagedFirewallRule{{ID:"allow-web",Family:4,Direction:"input",Action:"accept",Protocol:ProtocolTCP,DestinationPort:443}}}
+	desired := Contract{ManagedFirewallRules: []ManagedFirewallRule{{ID:"allow-web",Family:4,Direction:"input",Action:"accept",Protocol:ProtocolTCP,DestinationPort:8443}}}
+	basePlan, err := driver.Plan(context.Background(),empty,previous); if err != nil { t.Fatal(err) }
+	if err := driver.Preflight(context.Background(),basePlan); err != nil { t.Fatal(err) }
+	if _, err := driver.Apply(context.Background(),basePlan); err != nil { t.Fatal(err) }
+	plan, err := driver.Plan(context.Background(),previous,desired); if err != nil { t.Fatal(err) }
+	if err := driver.Preflight(context.Background(),plan); err != nil { t.Fatal(err) }
+	payload, err := decodeNFTPlan(plan); if err != nil { t.Fatal(err) }
+	path, err := runner.LookPath("nft"); if err != nil { t.Fatal(err) }
+	forward, err := driver.buildScript(context.Background(),path,payload.Previous,payload.Desired); if err != nil { t.Fatal(err) }
+	if _, err := runner.RunWithInput(context.Background(),path,forward,"-f","-"); err != nil { t.Fatal(err) }
+	if err := driver.sealSemanticFingerprint(context.Background(),path); err != nil { t.Fatal(err) }
+	reverse, err := driver.buildScript(context.Background(),path,payload.Desired,payload.Previous); if err != nil { t.Fatal(err) }
+	if _, err := runner.RunWithInput(context.Background(),path,reverse,"-f","-"); err != nil { t.Fatal(err) }
+	if err := driver.RecoveryCheckPlan(context.Background(),previous,plan); err != nil { t.Fatalf("recovery should seal the restored previous baseline: %v",err) }
+	if err := driver.HealthCheck(context.Background(),previous); err != nil { t.Fatal(err) }
+}
+
 func TestNFTablesDriverRecoveryRollsBackInterruptedPendingBatch(t *testing.T) {
 	runner := &nftTestRunner{}
 	driver := NewNFTablesDriver(runner)
