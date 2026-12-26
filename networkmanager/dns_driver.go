@@ -390,6 +390,41 @@ func (d *DNSDriver) HealthCheck(ctx context.Context, desired Contract) error {
 	return nil
 }
 
+// RecoveryCheckPlan verifies the provider has returned to the exact
+// provider-side baseline captured before the interrupted transaction began.
+func (d *DNSDriver) RecoveryCheckPlan(ctx context.Context, previous Contract, plan DriverPlan) error {
+	if err := d.HealthCheck(ctx, previous); err != nil {
+		return err
+	}
+	if len(plan.Changes) == 0 {
+		return nil
+	}
+	if d == nil || d.provider == nil {
+		return fmt.Errorf("managed DNS records require a configured DNS provider")
+	}
+	var state dnsDriverPlan
+	if err := json.Unmarshal(plan.Opaque, &state); err != nil {
+		return fmt.Errorf("decode DNS recovery plan: %w", err)
+	}
+	for _, operation := range state.Operations {
+		live, err := d.provider.List(ctx, operation.Name, operation.Type)
+		if err != nil {
+			return err
+		}
+		owned := ownedDNSRecords(live, operation.ID)
+		if operation.Before == nil {
+			if len(live) != 0 || len(owned) != 0 {
+				return fmt.Errorf("DNS record %q created by the interrupted transaction is still present", operation.ID)
+			}
+			continue
+		}
+		if len(live) != 1 || len(owned) != 1 || !sameDNSProviderSnapshot(owned[0], *operation.Before) {
+			return fmt.Errorf("DNS record %q has not returned to its captured provider baseline", operation.ID)
+		}
+	}
+	return nil
+}
+
 func (d *DNSDriver) HealthCheckPlan(ctx context.Context, desired Contract, plan DriverPlan) error {
 	if err := d.HealthCheck(ctx, desired); err != nil {
 		return err
