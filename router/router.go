@@ -183,6 +183,8 @@ func Configure(m *wserver.Manager, client remote.Client) *gin.Engine {
 	protected.GET("/api/network/manager/docker", getNetworkManagerDockerNetworks)
 	protected.GET("/api/network/manager/firewall", getNetworkManagerFirewall)
 	protected.GET("/api/network/manager/contract", getNetworkManagerContract)
+	protected.POST("/api/network/manager/plan", postNetworkManagerPlan)
+	protected.POST("/api/network/manager/apply", postNetworkManagerApply)
 	protected.POST("/api/network/manager/reconcile", postNetworkManagerReconcile)
 
 	protected.GET("/api/servers", getAllServers)

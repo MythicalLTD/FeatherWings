@@ -10,6 +10,12 @@ import (
 
 type networkManagerAllocationFirewallPlan = allocfw.Plan
 
+type networkManagerContractRequest struct {
+	Contract networkmanager.Contract `json:"contract"`
+	ApproveRemovals []string `json:"approve_removals,omitempty"`
+}
+
+
 // getNetworkManagerStatus returns a read-only host inventory and protected listener registry.
 // @Summary Network Manager status
 // @Description Returns detected network interfaces, available networking tools, and protected FeatherWings infrastructure listeners. The endpoint does not change host networking.
@@ -169,4 +175,67 @@ func getNetworkManagerContract(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, manager.CurrentContract())
+}
+
+
+// postNetworkManagerPlan validates and prepares a contract without changing host state.
+// @Summary Plan Network Manager contract changes
+// @Tags Network
+// @Accept json
+// @Produce json
+// @Param request body networkManagerContractRequest true "Desired contract and explicit removal approvals"
+// @Success 200 {object} networkmanager.PreparedTransaction
+// @Failure 400 {object} ErrorResponse
+// @Failure 409 {object} ErrorResponse
+// @Failure 503 {object} ErrorResponse
+// @Security NodeToken
+// @Router /api/network/manager/plan [post]
+func postNetworkManagerPlan(c *gin.Context) {
+	manager := networkmanager.Default()
+	if manager == nil {
+		c.AbortWithStatusJSON(http.StatusServiceUnavailable, ErrorResponse{Error: "network manager is not initialized"})
+		return
+	}
+	var request networkManagerContractRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		c.AbortWithStatusJSON(http.StatusBadRequest, ErrorResponse{Error: "invalid Network Manager contract request"})
+		return
+	}
+	plan, err := manager.PlanContract(c.Request.Context(), request.Contract, request.ApproveRemovals)
+	if err != nil {
+		c.AbortWithStatusJSON(http.StatusConflict, ErrorResponse{Error: err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, plan)
+}
+
+// postNetworkManagerApply applies a contract through the transactional driver coordinator.
+// @Summary Apply Network Manager contract changes
+// @Tags Network
+// @Accept json
+// @Produce json
+// @Param request body networkManagerContractRequest true "Desired contract and explicit removal approvals"
+// @Success 200 {object} networkmanager.TransactionResult
+// @Failure 400 {object} ErrorResponse
+// @Failure 409 {object} ErrorResponse
+// @Failure 503 {object} ErrorResponse
+// @Security NodeToken
+// @Router /api/network/manager/apply [post]
+func postNetworkManagerApply(c *gin.Context) {
+	manager := networkmanager.Default()
+	if manager == nil {
+		c.AbortWithStatusJSON(http.StatusServiceUnavailable, ErrorResponse{Error: "network manager is not initialized"})
+		return
+	}
+	var request networkManagerContractRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		c.AbortWithStatusJSON(http.StatusBadRequest, ErrorResponse{Error: "invalid Network Manager contract request"})
+		return
+	}
+	result, err := manager.ApplyContract(c.Request.Context(), nil, request.Contract, request.ApproveRemovals)
+	if err != nil {
+		c.AbortWithStatusJSON(http.StatusConflict, ErrorResponse{Error: err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, result)
 }

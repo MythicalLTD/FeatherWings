@@ -216,6 +216,65 @@ func (m *Manager) Status(ctx context.Context)(Status,error){
 	return status,nil
 }
 
+
+ // PlanContract validates a desired contract and prepares every configured driver without mutating the host.
+ // It performs the same admission checks needed before a transaction can be applied.
+ func (m *Manager) PlanContract(ctx context.Context, desired Contract, allowedRemovals []string) (PreparedTransaction, error) {
+ 	if ctx == nil { ctx = context.Background() }
+ 	if m == nil { return PreparedTransaction{}, fmt.Errorf("network manager is not initialized") }
+ 	unlockAllocations, err := LockAllocationMutationContext(ctx)
+ 	if err != nil { return PreparedTransaction{}, err }
+ 	defer unlockAllocations()
+ 	if err := waitForContextLock(ctx, m.mu.TryLock); err != nil { return PreparedTransaction{}, err }
+ 	defer m.mu.Unlock()
+ 	if m.coordinator == nil || len(m.coordinator.drivers) == 0 { return PreparedTransaction{}, fmt.Errorf("a configured transactional network driver is required") }
+ 	previous := cloneContract(m.contract)
+ 	desired = cloneContract(desired)
+ 	desired.allowedRemovals = append([]string(nil), allowedRemovals...)
+ 	if err := cacheContractTopology(&previous); err != nil { return PreparedTransaction{}, fmt.Errorf("validate previous FeatherProxy topology: %w", err) }
+ 	if err := cacheContractTopology(&desired); err != nil { return PreparedTransaction{}, fmt.Errorf("validate desired FeatherProxy topology: %w", err) }
+ 	transaction, err := m.coordinator.Prepare(ctx, previous, desired, allowedRemovals)
+ 	if err != nil { return PreparedTransaction{}, err }
+ 	localNodeID := m.localNodeID
+ 	for _, plan := range transaction.DriverPlans {
+ 		if plan.featherProxyNodeID == "" { continue }
+ 		if localNodeID != "" && localNodeID != plan.featherProxyNodeID { return PreparedTransaction{}, fmt.Errorf("FeatherProxy inspector node ID %q does not match agent node ID %q", localNodeID, plan.featherProxyNodeID) }
+ 		localNodeID = plan.featherProxyNodeID
+ 	}
+ 	effective, err := EffectiveReservations(desired, localNodeID)
+ 	if err != nil { return PreparedTransaction{}, err }
+ 	effective = preserveReservationResolutions(m.protected, effective)
+ 	effective, err = resolveReservationAddresses(ctx, effective)
+ 	if err != nil { return PreparedTransaction{}, fmt.Errorf("resolve effective protected listeners: %w", err) }
+ 	if err := validateEffectiveReservationOverlaps(effective, localNodeID); err != nil { return PreparedTransaction{}, fmt.Errorf("resolved protected listeners conflict: %w", err) }
+ 	previousByIdentity := make([]Reservation, 0, len(m.protected))
+ 	for _, reservation := range m.protected { previousByIdentity = append(previousByIdentity, reservation) }
+ 	newReservations := make([]Reservation, 0)
+ 	newProxyListeners := make([]Reservation, 0)
+ 	for _, reservation := range effective {
+ 		found := false
+ 		for _, old := range previousByIdentity { if sameReservation(old, reservation) { found = true; break } }
+ 		if !found {
+ 			newReservations = append(newReservations, reservation)
+ 			if reservation.Owner == "featherproxy" { newProxyListeners = append(newProxyListeners, reservation) }
+ 		}
+ 	}
+ 	if len(newReservations) > 0 && (m.allocations != nil || m.allocationInventory != nil) {
+ 		bindings, inventoryErr := m.allocationSnapshot(ctx)
+ 		if inventoryErr != nil { return PreparedTransaction{}, fmt.Errorf("inspect existing server allocation inventory before network mutation: %w", inventoryErr) }
+ 		if conflicts := FindAllocationConflicts(newReservations, bindings); len(conflicts) > 0 { return PreparedTransaction{}, fmt.Errorf("new protected listeners conflict with existing server allocations: %v", conflicts) }
+ 	}
+ 	if len(newProxyListeners) > 0 && m.inspector != nil {
+ 		host, inspectErr := inspectFresh(m.inspector, ctx)
+ 		if inspectErr != nil { return PreparedTransaction{}, fmt.Errorf("inspect host listeners before FeatherProxy update: %w", inspectErr) }
+ 		if !host.ListenerInventoryComplete { return PreparedTransaction{}, fmt.Errorf("host listener inventory is incomplete; refusing to plan FeatherProxy listener changes") }
+ 		var previousProxy []Reservation
+ 		for _, reservation := range m.protected { if reservation.Owner == "featherproxy" { previousProxy = append(previousProxy, reservation) } }
+ 		if conflicts := FindListenerConflicts(newProxyListeners, host.Listeners, previousProxy); len(conflicts) > 0 { return PreparedTransaction{}, fmt.Errorf("new FeatherProxy listeners are already bound by unmanaged host services: %v", conflicts) }
+ 	}
+ 	return transaction, nil
+ }
+
 func (m *Manager) CurrentContract() Contract {
 	if m==nil{return Contract{}}
 	m.mu.RLock();defer m.mu.RUnlock();return cloneContract(m.contract)
