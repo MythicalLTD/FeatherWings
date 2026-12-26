@@ -92,3 +92,37 @@ func TestPlanContractBlocksWhileRecoveryIsPending(t *testing.T){
 		t.Fatalf("expected plan to be blocked by interrupted transaction, got %v",err)
 	}
 }
+
+type journalObserverDriver struct {
+	store TransactionHistoryStore
+	sawApplying bool
+}
+func (d *journalObserverDriver) Name()string{return "journal-observer"}
+func (d *journalObserverDriver) Plan(context.Context,Contract,Contract)(DriverPlan,error){return DriverPlan{Driver:d.Name()},nil}
+func (d *journalObserverDriver) Preflight(context.Context,DriverPlan)error{return nil}
+func (d *journalObserverDriver) Apply(ctx context.Context,_ DriverPlan)(RollbackToken,error){
+	records,err:=d.store.Load(ctx);if err!=nil{return nil,err}
+	for _,record:=range records{if record.Phase=="applying"&&record.ID!=""{d.sawApplying=true;break}}
+	if !d.sawApplying{return nil,errors.New("in-flight journal was not persisted before Apply")}
+	return nil,nil
+}
+func (d *journalObserverDriver) HealthCheck(context.Context,Contract)error{return nil}
+func (d *journalObserverDriver) Rollback(context.Context,DriverPlan,RollbackToken)error{return nil}
+
+func TestManagerPersistsInFlightJournalBeforeDriverMutation(t *testing.T){
+	store,err:=NewFileTransactionHistoryStore(t.TempDir()+"/history.json")
+	if err!=nil{t.Fatal(err)}
+	driver:=&journalObserverDriver{store:store}
+	coordinator,err:=NewCoordinator(driver)
+	if err!=nil{t.Fatal(err)}
+	manager:=&Manager{historyStore:store,coordinator:coordinator}
+	result,err:=manager.applyContractLocked(context.Background(),nil,Contract{},nil)
+	if err!=nil{t.Fatal(err)}
+	if !result.Committed{t.Fatalf("expected transaction to commit: %#v",result)}
+	if !driver.sawApplying{t.Fatal("driver ran before journal was persisted")}
+	records,err:=store.Load(context.Background())
+	if err!=nil{t.Fatal(err)}
+	if len(records)!=1||records[0].Phase!="committed"||!records[0].Result.Committed{
+		t.Fatalf("journal did not transition to committed: %#v",records)
+	}
+}
