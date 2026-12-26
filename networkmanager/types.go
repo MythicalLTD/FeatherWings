@@ -56,7 +56,7 @@ type Contract struct {
 	ManagedSNATRules         []ManagedSNATRule         `json:"managed_snat_rules,omitempty"`
 	ManagedDNSRecords        []ManagedDNSRecord        `json:"managed_dns_records,omitempty"`
 	ManagedForwarding        *ManagedForwardingPolicy  `json:"managed_forwarding,omitempty"`
-	FeatherProxyTopology     json.RawMessage           `json:"featherproxy_topology,omitempty"`
+	FeatherProxyTopology     json.RawMessage           `json:"featherproxy_topology,omitempty" swaggertype:"object"`
 	allowedRemovals          []string
 	validatedTopology        *featherProxyTopology
 }
@@ -292,9 +292,9 @@ type FeatherProxySnapshot struct {
 	WireGuardMode string          `json:"wireguard_mode,omitempty"`
 	Revision      uint64          `json:"revision,omitempty"`
 	Capabilities  map[string]bool `json:"capabilities,omitempty"`
-	Networks      json.RawMessage `json:"networks,omitempty"`
-	Topology      json.RawMessage `json:"topology,omitempty"`
-	Peers         json.RawMessage `json:"peers,omitempty"`
+	Networks      json.RawMessage `json:"networks,omitempty" swaggertype:"object"`
+	Topology      json.RawMessage `json:"topology,omitempty" swaggertype:"object"`
+	Peers         json.RawMessage `json:"peers,omitempty" swaggertype:"object"`
 	Error         string          `json:"error,omitempty"`
 }
 

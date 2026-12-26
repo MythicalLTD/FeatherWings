@@ -23,7 +23,7 @@ type DriverPlan struct {
 	Driver string `json:"driver"`
 	Changes []Change `json:"changes"`
 	Warnings []string `json:"warnings,omitempty"`
-	Opaque json.RawMessage `json:"opaque,omitempty"`
+	Opaque json.RawMessage `json:"opaque,omitempty" swaggertype:"object"`
 	validatedTopology *featherProxyTopology
 	featherProxyClient FeatherProxyTopologyClient
 	featherProxyNodeID string

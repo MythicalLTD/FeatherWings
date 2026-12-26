@@ -42,23 +42,65 @@ func featherProxyAllowed(method, path string) bool {
 	return false
 }
 
-// proxyFeatherProxy forwards a request from the Panel to the FeatherProxy
-// agent on this node, so the Panel can read the node's mesh key and push the
-// private network topology without reaching the agent directly.
-// @Summary Call the FeatherProxy agent
-// @Description Forwards to the local FeatherProxy agent's /api/v1 routes: GET system, topology, peers, networks, proxies and servers/{uuid}; PUT topology; POST servers/{uuid}/attach; DELETE servers/{uuid}.
+// getFeatherProxy documents and forwards read-only agent requests.
+// @Summary Read FeatherProxy agent state
 // @Tags FeatherProxy
-// @Accept json
 // @Produce json
-// @Param path path string true "Agent route, for example system or topology"
-// @Param approve_removal query []string false "Explicitly approve removal of a topology identity; repeat for each identity"
+// @Param path path string true "Agent route, for example system, topology, peers, networks, proxies, or servers/{uuid}"
 // @Success 200 {object} map[string]interface{}
 // @Failure 404 {object} ErrorResponse
 // @Failure 502 {object} ErrorResponse
 // @Failure 503 {object} ErrorResponse
-// @Failure 412 {object} ErrorResponse
 // @Security NodeToken
 // @Router /api/featherproxy/{path} [get]
+func getFeatherProxy(c *gin.Context) { proxyFeatherProxy(c) }
+
+// putFeatherProxy transactionally replaces the node's FeatherProxy topology.
+// @Summary Update FeatherProxy topology
+// @Tags FeatherProxy
+// @Accept json
+// @Produce json
+// @Param path path string true "Agent route; must be topology"
+// @Param topology body map[string]interface{} true "Desired FeatherProxy topology object"
+// @Param approve_removal query []string false "Explicitly approve removal of a topology identity; repeat once for each identity" collectionFormat(multi)
+// @Success 200 {object} map[string]interface{}
+// @Failure 400 {object} ErrorResponse
+// @Failure 409 {object} ErrorResponse
+// @Failure 412 {object} ErrorResponse
+// @Failure 422 {object} ErrorResponse
+// @Failure 502 {object} ErrorResponse
+// @Failure 503 {object} ErrorResponse
+// @Security NodeToken
+// @Router /api/featherproxy/{path} [put]
+func putFeatherProxy(c *gin.Context) { proxyFeatherProxy(c) }
+
+// postFeatherProxy attaches a server to its configured private networks.
+// @Summary Attach server to FeatherProxy private networks
+// @Tags FeatherProxy
+// @Produce json
+// @Param path path string true "Agent route, for example servers/{uuid}/attach"
+// @Success 200 {object} map[string]interface{}
+// @Failure 404 {object} ErrorResponse
+// @Failure 502 {object} ErrorResponse
+// @Failure 503 {object} ErrorResponse
+// @Security NodeToken
+// @Router /api/featherproxy/{path} [post]
+func postFeatherProxy(c *gin.Context) { proxyFeatherProxy(c) }
+
+// deleteFeatherProxy detaches a server from its private networks.
+// @Summary Detach server from FeatherProxy private networks
+// @Tags FeatherProxy
+// @Produce json
+// @Param path path string true "Agent route, for example servers/{uuid}"
+// @Success 200 {object} map[string]interface{}
+// @Failure 404 {object} ErrorResponse
+// @Failure 502 {object} ErrorResponse
+// @Failure 503 {object} ErrorResponse
+// @Security NodeToken
+// @Router /api/featherproxy/{path} [delete]
+func deleteFeatherProxy(c *gin.Context) { proxyFeatherProxy(c) }
+
+// proxyFeatherProxy implements the method-specific forwarding and admission logic.
 func proxyFeatherProxy(c *gin.Context) {
 	path := c.Param("path")
 	if !featherProxyAllowed(c.Request.Method, path) {
