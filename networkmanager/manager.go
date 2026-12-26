@@ -486,7 +486,7 @@ func (m *Manager) applyContractLocked(ctx context.Context, coordinator *Coordina
 	for _,reservation:=range effective{
 		alreadyProtected:=false
 		for _,previousReservation:=range previousByName[reservation.Name] { if sameReservation(previousReservation,reservation) { alreadyProtected=true; break } }
-		if !alreadyProtected&&(reservation.Owner=="featherproxy"||reservation.Owner=="network-manager"){
+		if !alreadyProtected{
 			newReservations=append(newReservations,reservation)
 			if reservation.Owner=="featherproxy"{newProxyListeners=append(newProxyListeners,reservation)}
 		}
