@@ -591,6 +591,14 @@ func (m *Manager) applyContractLocked(ctx context.Context, coordinator *Coordina
 	if historyErr := m.appendTransactionRecord(context.WithoutCancel(ctx), record); historyErr != nil {
 		result.Warnings = append(result.Warnings, fmt.Sprintf("transaction history could not be persisted: %v", historyErr))
 		if err != nil { err = fmt.Errorf("%w; persist transaction history: %v", err, historyErr) }
+		if m.historyStore!=nil{
+			pending:=record
+			pending.Phase="applying"
+			pending.Result.Committed=false
+			m.recoveryPending=append(m.recoveryPending,pending)
+		}
+	} else if phase=="recovery_required" {
+		m.recoveryPending=append(m.recoveryPending,record)
 	}
 	return result,err
 }

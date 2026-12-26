@@ -167,8 +167,21 @@ func (m *Manager) VerifyInterruptedTransaction(ctx context.Context,id string)(Tr
 		}
 	}
 	if record==nil{return TransactionRecoveryStatus{},fmt.Errorf("interrupted network transaction %q is not pending recovery",id)}
+	if contractsPersistedEqual(m.contract,record.Desired)&&record.Phase=="applying"{
+		record.Phase="committed"
+		record.CompletedAt=time.Now().UTC()
+		record.Result.Committed=true
+		record.Error=""
+		if err:=m.appendTransactionRecord(context.WithoutCancel(ctx),*record);err!=nil{
+			return TransactionRecoveryStatus{},fmt.Errorf("persist completed interrupted transaction: %w",err)
+		}
+		remaining:=make([]TransactionRecord,0,len(m.recoveryPending)-1)
+		for _,pending:=range m.recoveryPending{if pending.ID!=id{remaining=append(remaining,pending)}}
+		m.recoveryPending=remaining
+		return TransactionRecoveryStatus{TransactionID:id,Phase:record.Phase,StartedAt:record.StartedAt},nil
+	}
 	if !contractsPersistedEqual(m.contract,record.Previous){
-		return TransactionRecoveryStatus{},fmt.Errorf("current persisted contract does not match the previous side of interrupted transaction %q; automatic recovery verification is unsafe",id)
+		return TransactionRecoveryStatus{},fmt.Errorf("current persisted contract does not match either side of interrupted transaction %q; automatic recovery verification is unsafe",id)
 	}
 	if m.coordinator==nil||len(record.DriverPlans)!=len(m.coordinator.drivers){
 		return TransactionRecoveryStatus{},fmt.Errorf("interrupted transaction %q does not contain a complete driver plan; manual recovery is required",id)
