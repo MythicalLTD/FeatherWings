@@ -147,21 +147,30 @@ func TestDockerNetworkDriverCreateHealthAndRollback(t *testing.T){
 	api:=newFakeDockerNetworkAPI()
 	driver:=NewDockerNetworkDriver(api)
 	previous:=Contract{}
-	desired:=Contract{ManagedDockerNetworks:[]ManagedDockerNetwork{{
-		ID:"private-game",Name:"featherpanel-private-game",Driver:"bridge",
-		IPAM:[]ManagedDockerIPAMConfig{{Subnet:"10.80.0.0/16",Gateway:"10.80.0.1"}},
-	}}}
+	desired:=Contract{
+		ManagedDockerNetworks:[]ManagedDockerNetwork{{
+			ID:"private-game",Name:"featherpanel-private-game",Driver:"bridge",
+			IPAM:[]ManagedDockerIPAMConfig{{Subnet:"10.80.0.0/16",Gateway:"10.80.0.1"}},
+		}},
+		ManagedDockerAttachments:[]ManagedDockerAttachment{{
+			ID:"game-server",NetworkID:"private-game",
+			ContainerID:"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			IPv4:"10.80.0.10",
+		}},
+	}
 	plan,err:=driver.Plan(context.Background(),previous,desired)
 	if err!=nil{t.Fatal(err)}
 	if err:=driver.Preflight(context.Background(),plan);err!=nil{t.Fatal(err)}
 	token,err:=driver.Apply(context.Background(),plan)
 	if err!=nil{t.Fatal(err)}
 	if api.created!=1{t.Fatalf("expected one Docker network create, got %d",api.created)}
+	if api.connected!=1{t.Fatalf("expected one container attachment, got %d",api.connected)}
 	if err:=driver.HealthCheck(context.Background(),desired);err!=nil{t.Fatal(err)}
 	created,ok:=api.networks["featherpanel-private-game"]
 	if !ok||!dockerNetworkOwnedBy(created,"private-game"){t.Fatalf("created network does not have manager ownership labels: %#v",created)}
 	if err:=driver.Rollback(context.Background(),plan,token);err!=nil{t.Fatal(err)}
 	if len(api.networks)!=0||api.removed!=1{t.Fatalf("Docker rollback did not remove the created network: %#v",api)}
+	if api.disconnected!=1{t.Fatalf("Docker rollback did not disconnect the managed container: %#v",api)}
 }
 
 func TestDockerNetworkDriverRefusesUnmanagedNameCollision(t *testing.T){
