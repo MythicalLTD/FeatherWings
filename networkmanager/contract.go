@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/netip"
@@ -719,4 +720,15 @@ func sameManagedForwardingPolicy(a,b *ManagedForwardingPolicy)bool{
 		if a.IPv6!=nil||b.IPv6!=nil{return false}
 	}else if *a.IPv6!=*b.IPv6{return false}
 	return true
+}
+
+
+// contractsPersistedEqual compares the serialized contract, deliberately ignoring
+// transaction-only in-memory metadata and normalizing embedded JSON documents.
+func contractsPersistedEqual(a, b Contract) bool {
+	left, err := json.Marshal(a)
+	if err != nil { return false }
+	right, err := json.Marshal(b)
+	if err != nil { return false }
+	return string(left) == string(right)
 }
