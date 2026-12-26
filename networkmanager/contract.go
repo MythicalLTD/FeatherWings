@@ -103,6 +103,23 @@ func ValidateContract(contract Contract) error {
 			if !contained{return fmt.Errorf("Docker attachment %q static address %q is outside the network's declared IPAM subnets",attachment.ID,address)}
 		}
 	}
+
+	firewallIDs:=make(map[string]struct{},len(contract.ManagedFirewallRules))
+	for _,rule:=range contract.ManagedFirewallRules{
+		if err:=validateManagedFirewallRule(rule);err!=nil{return err}
+		if _,ok:=firewallIDs[rule.ID];ok{return fmt.Errorf("duplicate managed firewall rule ID %q",rule.ID)}
+		firewallIDs[rule.ID]=struct{}{}
+	}
+	natIDs:=make(map[string]struct{},len(contract.ManagedNATRules))
+	natTuples:=make(map[string]string,len(contract.ManagedNATRules))
+	for _,rule:=range contract.ManagedNATRules{
+		if err:=validateManagedNATRule(rule);err!=nil{return err}
+		if _,ok:=natIDs[rule.ID];ok{return fmt.Errorf("duplicate managed NAT rule ID %q",rule.ID)}
+		natIDs[rule.ID]=struct{}{}
+		key:=strings.Join([]string{normalizeIPString(rule.PublicAddress),fmt.Sprint(rule.PublicPort),string(rule.Protocol)},"|")
+		if existing,ok:=natTuples[key];ok{return fmt.Errorf("managed NAT rules %q and %q use the same public listener",existing,rule.ID)}
+		natTuples[key]=rule.ID
+	}
 	if len(contract.FeatherProxyTopology) > 0 {
 		if _, err := topologyForContract(contract); err != nil { return fmt.Errorf("invalid FeatherProxy topology: %w", err) }
 		// Proxy listeners are node-scoped. Their conflicts with host reservations are checked by EffectiveReservations with the local node identity.
@@ -183,6 +200,13 @@ func ValidateTransition(previous, desired Contract, allowedRemovals []string) er
 			if _,approved:=allowed["docker-attachment:"+attachment.ID];!approved{return fmt.Errorf("managed Docker attachment %q cannot be removed or changed without explicit approval (approve docker-attachment:%s)",attachment.ID,attachment.ID)}
 		}
 	}
+
+	desiredFirewall:=make(map[string]ManagedFirewallRule,len(desired.ManagedFirewallRules))
+	for _,rule:=range desired.ManagedFirewallRules{desiredFirewall[rule.ID]=rule}
+	for _,rule:=range previous.ManagedFirewallRules{next,ok:=desiredFirewall[rule.ID];if !ok||!sameManagedFirewallRule(rule,next){if _,approved:=allowed["firewall:"+rule.ID];!approved{return fmt.Errorf("managed firewall rule %q cannot be removed or changed without explicit approval (approve firewall:%s)",rule.ID,rule.ID)}}}
+	desiredNAT:=make(map[string]ManagedNATRule,len(desired.ManagedNATRules))
+	for _,rule:=range desired.ManagedNATRules{desiredNAT[rule.ID]=rule}
+	for _,rule:=range previous.ManagedNATRules{next,ok:=desiredNAT[rule.ID];if !ok||!sameManagedNATRule(rule,next){if _,approved:=allowed["nat:"+rule.ID];!approved{return fmt.Errorf("managed NAT rule %q cannot be removed or changed without explicit approval (approve nat:%s)",rule.ID,rule.ID)}}}
 	if len(previous.FeatherProxyTopology) > 0 && len(desired.FeatherProxyTopology) == 0 {
 		return fmt.Errorf("FeatherProxy topology cannot be cleared implicitly")
 	}

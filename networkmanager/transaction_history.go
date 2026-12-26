@@ -166,6 +166,16 @@ func (m *Manager) RollbackTransaction(ctx context.Context,id string)(Transaction
   for i:=range record.Previous.ManagedDockerAttachments { if record.Previous.ManagedDockerAttachments[i].ID==attachment.ID { oldAttachment=&record.Previous.ManagedDockerAttachments[i];break } }
   if oldAttachment==nil||!sameManagedDockerAttachment(*oldAttachment,attachment){allowed=append(allowed,"docker-attachment:"+attachment.ID)}
  }
+ for _,rule:=range current.ManagedFirewallRules{
+  retained:=false
+  for _,oldRule:=range record.Previous.ManagedFirewallRules{if oldRule.ID==rule.ID&&sameManagedFirewallRule(*oldRule,rule){retained=true;break}}
+  if !retained{allowed=append(allowed,"firewall:"+rule.ID)}
+ }
+ for _,rule:=range current.ManagedNATRules{
+  retained:=false
+  for _,oldRule:=range record.Previous.ManagedNATRules{if oldRule.ID==rule.ID&&sameManagedNATRule(*oldRule,rule){retained=true;break}}
+  if !retained{allowed=append(allowed,"nat:"+rule.ID)}
+ }
  oldTopology,oldErr:=topologyForContract(record.Previous)
  liveTopology,liveErr:=topologyForContract(current)
  if oldErr==nil&&liveErr==nil {

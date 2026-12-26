@@ -48,6 +48,8 @@ type Contract struct {
 	ManagedRules []ManagedRule `json:"managed_rules,omitempty"`
 	ManagedDockerNetworks []ManagedDockerNetwork `json:"managed_docker_networks,omitempty"`
 	ManagedDockerAttachments []ManagedDockerAttachment `json:"managed_docker_attachments,omitempty"`
+	ManagedFirewallRules []ManagedFirewallRule `json:"managed_firewall_rules,omitempty"`
+	ManagedNATRules []ManagedNATRule `json:"managed_nat_rules,omitempty"`
 	FeatherProxyTopology json.RawMessage `json:"featherproxy_topology,omitempty"`
 	allowedRemovals []string
 	validatedTopology *featherProxyTopology
@@ -103,6 +105,32 @@ type ManagedDockerAttachment struct {
 	ContainerID string `json:"container_id"`
 	IPv4 string `json:"ipv4,omitempty"`
 	IPv6 string `json:"ipv6,omitempty"`
+}
+
+// ManagedFirewallRule is a narrowly-scoped rule in the Network Manager nftables table.
+type ManagedFirewallRule struct {
+	ID string `json:"id"`
+	Family int `json:"family,omitempty"`
+	Direction string `json:"direction"`
+	Action string `json:"action"`
+	Protocol Protocol `json:"protocol,omitempty"`
+	Source string `json:"source,omitempty"`
+	Destination string `json:"destination,omitempty"`
+	SourcePort int `json:"source_port,omitempty"`
+	DestinationPort int `json:"destination_port,omitempty"`
+	InputInterface string `json:"input_interface,omitempty"`
+	OutputInterface string `json:"output_interface,omitempty"`
+}
+
+// ManagedNATRule describes an inbound destination-NAT port forwarding.
+type ManagedNATRule struct {
+	ID string `json:"id"`
+	Protocol Protocol `json:"protocol"`
+	PublicAddress string `json:"public_address"`
+	PublicPort int `json:"public_port"`
+	TargetAddress string `json:"target_address"`
+	TargetPort int `json:"target_port"`
+	InputInterface string `json:"input_interface,omitempty"`
 }
 
 type Interface struct {

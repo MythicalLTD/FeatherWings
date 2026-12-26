@@ -131,6 +131,6 @@ func cloneContract(contract Contract)Contract{
 	for i := range reservations { reservations[i].ResolvedAddresses = append([]string(nil), reservations[i].ResolvedAddresses...) }
 	dockerNetworks:=cloneManagedDockerNetworks(contract.ManagedDockerNetworks)
 	dockerAttachments:=append([]ManagedDockerAttachment(nil),contract.ManagedDockerAttachments...)
-	cloned:=Contract{Reservations:reservations,Endpoints:append([]Endpoint(nil),contract.Endpoints...),ManagedRoutes:append([]ManagedRoute(nil),contract.ManagedRoutes...),ManagedRules:append([]ManagedRule(nil),contract.ManagedRules...),ManagedDockerNetworks:dockerNetworks,ManagedDockerAttachments:dockerAttachments,FeatherProxyTopology:append([]byte(nil),contract.FeatherProxyTopology...),allowedRemovals:append([]string(nil),contract.allowedRemovals...),validatedTopology:contract.validatedTopology}
+	cloned:=Contract{Reservations:reservations,Endpoints:append([]Endpoint(nil),contract.Endpoints...),ManagedRoutes:append([]ManagedRoute(nil),contract.ManagedRoutes...),ManagedRules:append([]ManagedRule(nil),contract.ManagedRules...),ManagedDockerNetworks:dockerNetworks,ManagedDockerAttachments:dockerAttachments,ManagedFirewallRules:append([]ManagedFirewallRule(nil),contract.ManagedFirewallRules...),ManagedNATRules:append([]ManagedNATRule(nil),contract.ManagedNATRules...),FeatherProxyTopology:append([]byte(nil),contract.FeatherProxyTopology...),allowedRemovals:append([]string(nil),contract.allowedRemovals...),validatedTopology:contract.validatedTopology}
 	return cloned
 }
