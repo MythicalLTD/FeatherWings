@@ -506,7 +506,7 @@ func (d *NFTablesDriver) ensureIPForwarding(ctx context.Context, contract Contra
 	for _, rule := range contract.ManagedNATRules {
 		address, err := netip.ParseAddr(rule.TargetAddress)
 		if err != nil {
-			return fmt.Errorf("invalid NAT target %q", rule.ID)
+			return fmt.Errorf("invalid DNAT target address in rule %q", rule.ID)
 		}
 		key := ipv4ForwardingSysctl
 		var configured *bool
@@ -524,7 +524,7 @@ func (d *NFTablesDriver) ensureIPForwarding(ctx context.Context, contract Contra
 		for _, selector := range []string{rule.Source, rule.Destination} {
 			if selector == "" { continue }
 			prefix, err := netip.ParsePrefix(selector)
-			if err != nil { return fmt.Errorf("invalid SNAT selector %q", rule.ID) }
+			if err != nil { return fmt.Errorf("invalid SNAT selector in rule %q", rule.ID) }
 			family = familyForAddr(prefix.Addr())
 			break
 		}
