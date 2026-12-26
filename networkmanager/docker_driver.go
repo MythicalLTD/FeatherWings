@@ -93,8 +93,7 @@ func (d *DockerNetworkDriver) Apply(ctx context.Context,plan DriverPlan)(Rollbac
 
 func (d *DockerNetworkDriver) HealthCheck(ctx context.Context,desired Contract)error{
 	if d==nil||d.api==nil{
-		if len(desired.ManagedDockerNetworks)==0&&len(desired.ManagedDockerAttachments)==0{return nil}
-		return fmt.Errorf("Docker Engine API client is unavailable")
+		return fmt.Errorf("Docker Engine API client is unavailable; managed Docker resource health cannot be verified")
 	}
 	if err:=d.verifyManagedState(ctx,desired);err!=nil{return fmt.Errorf("Docker network health check: %w",err)}
 	listed,err:=d.api.NetworkList(ctx,network.ListOptions{});if err!=nil{return fmt.Errorf("list Docker networks during health check: %w",err)}

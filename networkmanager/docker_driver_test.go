@@ -195,3 +195,10 @@ func TestDockerNetworkDriverRefusesUnmanagedNameCollision(t *testing.T){
 	}
 	if api.created!=0||api.removed!=0{t.Fatal("preflight must not mutate Docker networks")}
 }
+
+func TestDockerHealthCheckReportsUnavailableClientEvenWithEmptyContract(t *testing.T) {
+	driver:=NewDockerNetworkDriver(nil)
+	if err:=driver.HealthCheck(context.Background(),Contract{});err==nil||!strings.Contains(err.Error(),"health cannot be verified"){
+		t.Fatalf("expected unavailable Docker client to be reported, got %v",err)
+	}
+}
