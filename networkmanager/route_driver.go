@@ -133,20 +133,67 @@ func sameManagedRule(a,b ManagedRule)bool{return a.ID==b.ID&&sameManagedRuleConf
 func (d *IPRouteDriver) inspectManagedState(ctx context.Context,ipPath string)(routeDriverState,error){
 	state:=routeDriverState{Routes:[]ManagedRoute{},Rules:[]ManagedRule{}}
 	for _,family:=range []int{4,6}{
-		raw,err:=d.runner.Run(ctx,ipPath,"-"+strconv.Itoa(family),"-j","route","show","table","all");if err!=nil{return routeDriverState{},fmt.Errorf("list IPv%d routes: %w",family,err)}
-		var routes []ipRouteRecord;if err:=json.Unmarshal(raw,&routes);err!=nil{return routeDriverState{},fmt.Errorf("decode IPv%d route inventory: %w",family,err)}
-		for _,r:=range routes{
-			table:=parseJSONInt(r.Table);if table<managedRouteTableMin||table>managedRouteTableMax{continue}
-			if strings.TrimSpace(r.Protocol)!=strconv.Itoa(managedRouteProtocol){return routeDriverState{},fmt.Errorf("reserved routing table %d contains a route not owned by FeatherWings",table)}
-			if strings.TrimSpace(r.Dst)==""||strings.TrimSpace(r.Dst)=="default"{return routeDriverState{},fmt.Errorf("reserved routing table %d contains an unsupported default route",table)}
-			state.Routes=append(state.Routes,ManagedRoute{Destination:strings.TrimSpace(r.Dst),Gateway:strings.TrimSpace(r.Gateway),Device:strings.TrimSpace(r.Dev),Table:table,Metric:r.Metric})
+		raw,err:=d.runner.Run(ctx,ipPath,"-"+strconv.Itoa(family),"-j","route","show","table","all")
+		if err!=nil{return routeDriverState{},fmt.Errorf("list IPv%d routes: %w",family,err)}
+		var routes []ipRouteRecord
+		if err:=json.Unmarshal(raw,&routes);err!=nil{return routeDriverState{},fmt.Errorf("decode IPv%d route inventory: %w",family,err)}
+		var rawRoutes []map[string]json.RawMessage
+		if err:=json.Unmarshal(raw,&rawRoutes);err!=nil{return routeDriverState{},fmt.Errorf("decode IPv%d raw route inventory: %w",family,err)}
+		for index,record:=range routes{
+			table:=parseJSONInt(record.Table)
+			if table<managedRouteTableMin||table>managedRouteTableMax{continue}
+			if err:=validateManagedKernelRouteRecord(record,rawRoutes[index]);err!=nil{return routeDriverState{},fmt.Errorf("reserved routing table %d: %w",table,err)}
+			if strings.TrimSpace(record.Protocol)!=strconv.Itoa(managedRouteProtocol){return routeDriverState{},fmt.Errorf("reserved routing table %d contains a route not owned by FeatherWings",table)}
+			if strings.TrimSpace(record.Dst)==""||strings.TrimSpace(record.Dst)=="default"{return routeDriverState{},fmt.Errorf("reserved routing table %d contains an unsupported default route",table)}
+			state.Routes=append(state.Routes,ManagedRoute{Destination:strings.TrimSpace(record.Dst),Gateway:strings.TrimSpace(record.Gateway),Device:strings.TrimSpace(record.Dev),Table:table,Metric:record.Metric})
 		}
-		raw,err=d.runner.Run(ctx,ipPath,"-"+strconv.Itoa(family),"-j","rule","show");if err!=nil{return routeDriverState{},fmt.Errorf("list IPv%d policy rules: %w",family,err)}
-		var rules []ipRuleRecord;if err:=json.Unmarshal(raw,&rules);err!=nil{return routeDriverState{},fmt.Errorf("decode IPv%d policy rule inventory: %w",family,err)}
-		for _,r:=range rules{priority:=parseJSONInt(r.Priority);if priority<managedRulePriorityMin||priority>managedRulePriorityMax{continue};managed,err:=managedRuleFromInventory(family,r);if err!=nil{return routeDriverState{},err};state.Rules=append(state.Rules,managed)}
+		raw,err=d.runner.Run(ctx,ipPath,"-"+strconv.Itoa(family),"-j","rule","show")
+		if err!=nil{return routeDriverState{},fmt.Errorf("list IPv%d policy rules: %w",family,err)}
+		var rules []ipRuleRecord
+		if err:=json.Unmarshal(raw,&rules);err!=nil{return routeDriverState{},fmt.Errorf("decode IPv%d policy rules: %w",family,err)}
+		var rawRules []map[string]json.RawMessage
+		if err:=json.Unmarshal(raw,&rawRules);err!=nil{return routeDriverState{},fmt.Errorf("decode IPv%d raw policy rules: %w",family,err)}
+		for index,record:=range rules{
+			priority:=parseJSONInt(record.Priority)
+			if priority<managedRulePriorityMin||priority>managedRulePriorityMax{continue}
+			if err:=validateManagedKernelRuleRecord(rawRules[index]);err!=nil{return routeDriverState{},fmt.Errorf("reserved policy rule priority %d: %w",priority,err)}
+			managed,err:=managedRuleFromInventory(family,record)
+			if err!=nil{return routeDriverState{},err}
+			state.Rules=append(state.Rules,managed)
+		}
 	}
-	sortRouteDriverState(&state);return state,nil
+	sortRouteDriverState(&state)
+	return state,nil
 }
+
+func validateManagedKernelRouteRecord(record ipRouteRecord,raw map[string]json.RawMessage)error{
+	allowed:=map[string]struct{}{"dst":{},"gateway":{},"dev":{},"table":{},"protocol":{},"scope":{},"type":{},"metric":{},"prefsrc":{},"flags":{}}
+	for key:=range raw{if _,ok:=allowed[key];!ok{return fmt.Errorf("unsupported route attribute %q",key)}}
+	if record.Type!=""&&record.Type!="unicast"{return fmt.Errorf("unsupported route type %q",record.Type)}
+	if record.Scope!=""{
+		expectedScope:="link"
+		if record.Gateway!=""{expectedScope="global"}
+		if record.Scope!=expectedScope{return fmt.Errorf("unsupported route scope %q (expected %q)",record.Scope,expectedScope)}
+	}
+	if rawPrefsrc,ok:=raw["prefsrc"];ok{
+		var preferred string
+		if err:=json.Unmarshal(rawPrefsrc,&preferred);err!=nil{return fmt.Errorf("decode preferred source: %w",err)}
+		if strings.TrimSpace(preferred)!=""{return fmt.Errorf("preferred source routes are not supported")}
+	}
+	if rawFlags,ok:=raw["flags"];ok{
+		var flags []string
+		if err:=json.Unmarshal(rawFlags,&flags);err!=nil{return fmt.Errorf("decode route flags: %w",err)}
+		if len(flags)>0{return fmt.Errorf("route flags %v are not supported",flags)}
+	}
+	return nil
+}
+
+func validateManagedKernelRuleRecord(raw map[string]json.RawMessage)error{
+	allowed:=map[string]struct{}{"priority":{},"src":{},"srclen":{},"dst":{},"dstlen":{},"table":{},"fwmark":{},"fwmask":{},"not":{},"iif":{},"oif":{}}
+	for key:=range raw{if _,ok:=allowed[key];!ok{return fmt.Errorf("unsupported policy rule selector %q",key)}}
+	return nil
+}
+
 func managedRuleFromInventory(family int,r ipRuleRecord)(ManagedRule,error){
 	priority,table:=parseJSONInt(r.Priority),parseJSONInt(r.Table)
 	if table<managedRouteTableMin||table>managedRouteTableMax{return ManagedRule{},fmt.Errorf("reserved rule priority %d points outside FeatherWings routing tables",priority)}

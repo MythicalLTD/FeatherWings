@@ -39,3 +39,10 @@ func TestManagedRouteRejectsUnsafeIdentifiersAndInterfaceNames(t *testing.T) {
 	r.ID="mesh";r.Device="wg0;reboot"
 	if e:=validateManagedRoute(r);e==nil{t.Fatal("expected invalid device rejection")}
 }
+
+func TestManagedKernelRouteRejectsUnsupportedRouteAttributes(t *testing.T) {
+	record:=ipRouteRecord{Dst:"10.80.0.0/16",Gateway:"10.80.0.1",Dev:"wg0",Type:"unicast",Scope:"global"}
+	if err:=validateManagedKernelRouteRecord(record,map[string]json.RawMessage{"dst":nil,"gateway":nil,"dev":nil,"table":nil,"protocol":nil,"scope":nil,"type":nil,"metric":nil});err!=nil{t.Fatalf("supported route rejected: %v",err)}
+	if err:=validateManagedKernelRouteRecord(record,map[string]json.RawMessage{"dst":nil,"multipath":nil});err==nil{t.Fatal("expected multipath route rejection")}
+	if err:=validateManagedKernelRuleRecord(map[string]json.RawMessage{"priority":nil,"table":nil,"uidrange":nil});err==nil{t.Fatal("expected unsupported policy selector rejection")}
+}
