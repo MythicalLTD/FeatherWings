@@ -1051,6 +1051,13 @@ func SetDebugViaFlag(d bool) {
 // by modifying the struct returned by this function. The only way to make
 // modifications is by using the Update() function and passing data through in
 // the callback.
+// IsInitialized reports whether the process-wide configuration has been loaded.
+func IsInitialized() bool {
+	mu.RLock()
+	defer mu.RUnlock()
+	return _config != nil
+}
+
 func Get() *Configuration {
 	mu.RLock()
 	// Create a copy of the struct so that all modifications made beyond this
