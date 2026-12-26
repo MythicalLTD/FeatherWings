@@ -46,7 +46,7 @@ func (p ICMPFailoverProbeRunner) ProbeTable(ctx context.Context, interfaceName, 
 	return p.probe(ctx, interfaceName, target, table, timeoutSeconds, count)
 }
 
-func (p ICMPFailoverProbeRunner) probe(ctx context.Context, interfaceName, target string, table, timeoutSeconds, count int) (bool, float64, float64, error) {
+func (p ICMPFailoverProbeRunner) probe(ctx context.Context, interfaceName, target string, table, timeoutSeconds, count int) (up bool, latency, loss float64, resultErr error) {
 	runner := p.Runner
 	if runner == nil { runner = ExecCommandRunner() }
 	if runtime.GOOS != "linux" { return false, 0, 100, fmt.Errorf("path-bound ICMP probes are supported only on Linux") }
@@ -73,7 +73,9 @@ func (p ICMPFailoverProbeRunner) probe(ctx context.Context, interfaceName, targe
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 			defer cancel()
 			deleteArgs := []string{"-" + strconv.Itoa(family), "rule", "del", "priority", "1", "fwmark", markValue, "table", strconv.Itoa(table)}
-			if _, cleanupErr := runner.Run(cleanupCtx, ipPath, deleteArgs...); cleanupErr != nil { /* best-effort cleanup; the unique mark prevents affecting other traffic */ }
+			if _, cleanupErr := runner.Run(cleanupCtx, ipPath, deleteArgs...); cleanupErr != nil {
+				if resultErr != nil { resultErr = fmt.Errorf("%v; failed to remove temporary failover probe rule: %w", resultErr, cleanupErr) } else { resultErr = fmt.Errorf("failed to remove temporary failover probe rule: %w", cleanupErr); up = false }
+			}
 		}()
 		args = append(args, "-m", fmt.Sprintf("%#x", mark))
 	}
@@ -185,7 +187,7 @@ func (m *Manager) RunFailoverMonitor(ctx context.Context,options FailoverMonitor
 					if tableProbe, ok := options.ProbeRunner.(interface { ProbeTable(context.Context,string,string,int,int,int)(bool,float64,float64,error) }); ok {
 						return tableProbe.ProbeTable(ctx,device,group.ProbeTarget,primary.Table,group.TimeoutSeconds,group.ProbeCount)
 					}
-					return options.ProbeRunner.Probe(ctx,device,group.ProbeTarget,group.TimeoutSeconds,group.ProbeCount)
+					return false,0,100,fmt.Errorf("configured failover probe runner does not support managed routing-table selection")
 				}
 				go func(){a,b,c,e:=probePath(primary.Device);primaryResultCh<-outcome{a,b,c,e}}()
 				go func(){a,b,c,e:=probePath(backup.Device);backupResultCh<-outcome{a,b,c,e}}()
