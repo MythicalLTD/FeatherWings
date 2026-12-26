@@ -47,8 +47,12 @@ func (d *IPRouteDriver) Preflight(ctx context.Context,plan DriverPlan)error{
 	if len(plan.Changes)==0{return nil}
 	if runtime.GOOS!="linux"{return fmt.Errorf("managed routes and policy rules are supported only on Linux")}
 	ipPath,err:=d.runner.LookPath("ip");if err!=nil{return fmt.Errorf("iproute2 is required for managed routes and policy rules: %w",err)}
+	desiredManagedLinks:=make(map[string]struct{},len(payload.Desired.ManagedLinks))
+	for _,link:=range payload.Desired.ManagedLinks{desiredManagedLinks[link.Name]=struct{}{}}
 	for _,route:=range payload.Desired.Routes{
-		if _,linkErr:=net.InterfaceByName(route.Device);linkErr!=nil{return fmt.Errorf("managed route %q references unavailable interface %q: %w",route.ID,route.Device,linkErr)}
+		if _,linkErr:=net.InterfaceByName(route.Device);linkErr!=nil{
+			if _,planned:=desiredManagedLinks[route.Device];!planned{return fmt.Errorf("managed route %q references unavailable interface %q: %w",route.ID,route.Device,linkErr)}
+		}
 	}
 	live,err:=d.inspectManagedState(ctx,ipPath);if err!=nil{return fmt.Errorf("inspect existing managed routes and rules: %w",err)}
 	if !sameRouteDriverState(live,payload.Previous){return fmt.Errorf("managed routing state drifted from the persisted contract; refusing to overwrite unmanaged or externally changed routes/rules")}

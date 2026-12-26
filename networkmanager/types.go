@@ -44,6 +44,8 @@ type Endpoint struct {
 type Contract struct {
 	Reservations []Reservation `json:"reservations,omitempty"`
 	Endpoints []Endpoint `json:"endpoints,omitempty"`
+	ManagedLinks []ManagedLink `json:"managed_links,omitempty"`
+	ManagedAddresses []ManagedAddress `json:"managed_addresses,omitempty"`
 	ManagedRoutes []ManagedRoute `json:"managed_routes,omitempty"`
 	ManagedRules []ManagedRule `json:"managed_rules,omitempty"`
 	ManagedDockerNetworks []ManagedDockerNetwork `json:"managed_docker_networks,omitempty"`
@@ -53,6 +55,24 @@ type Contract struct {
 	FeatherProxyTopology json.RawMessage `json:"featherproxy_topology,omitempty"`
 	allowedRemovals []string
 	validatedTopology *featherProxyTopology
+}
+
+// ManagedLink is a virtual Linux link created and owned by Network Manager.
+type ManagedLink struct {
+	ID string `json:"id"`
+	Name string `json:"name"`
+	Kind string `json:"kind"`
+	Parent string `json:"parent,omitempty"`
+	VLANID int `json:"vlan_id,omitempty"`
+	MTU int `json:"mtu,omitempty"`
+	Up bool `json:"up"`
+}
+
+// ManagedAddress is an IP prefix assigned to a Network Manager-owned virtual link.
+type ManagedAddress struct {
+	ID string `json:"id"`
+	LinkID string `json:"link_id"`
+	Prefix string `json:"prefix"`
 }
 
 type ManagedRoute struct {

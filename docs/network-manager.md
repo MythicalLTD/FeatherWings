@@ -38,6 +38,12 @@ On Linux, the read-only inspector gathers interface metadata, IPv4/IPv6 addresse
 
 FeatherProxy status is included when the agent is configured. The snapshot reports version, node identity, WireGuard mode, revision, capabilities, networks, and peers. It does not duplicate or directly mutate the agent's WireGuard interfaces.
 
+## Managed virtual links and addresses
+
+The Linux link driver manages only virtual `bridge`, `dummy`, and `vlan` interfaces tagged with the `featherwings-nm:<id>` interface alias. It can configure MTU, administrative state, VLAN parent/ID, and static IP prefixes on those owned links. It will not rename, enslave, bring down, or reconfigure physical host interfaces; it also refuses to delete a bridge that has attached ports it does not explicitly own. A VLAN's parent must be an existing host interface, not another Network Manager-created link.
+
+Link removal or recreation requires explicit approval (`link:<id>`); managed address removal/change requires `address:<id>`. Routes can reference a virtual link created in the same transaction. The coordinator applies virtual links before routes and checks the completed state before committing the contract.
+
 ## Managed routes and policy routing
 
 The Linux iproute driver manages only explicit routes and policy rules in reserved namespaces: routing tables 10000–19999, rule priorities 10000–19999, and route protocol marker 186. It refuses default-route changes, refuses to take over an occupied reserved table or priority, and verifies that live managed state matches the persisted contract before applying a change. Removing a route or policy rule requires an explicit approval identifier such as route:ID or rule:ID. The driver never flushes the main, default, or local routing tables and does not change interface addresses or link state.

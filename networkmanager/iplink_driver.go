@@ -1,0 +1,301 @@
+package networkmanager
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/netip"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+const managedLinkAliasPrefix = "featherwings-nm:"
+
+type ipLinkInfoData struct { ID *int `json:"id"` }
+type ipLinkInfo struct {
+	Kind string `json:"info_kind"`
+	Data ipLinkInfoData `json:"info_data"`
+}
+type ipLinkRecord struct {
+	Index int `json:"ifindex"`
+	Name string `json:"ifname"`
+	MTU int `json:"mtu"`
+	Flags []string `json:"flags"`
+	Alias string `json:"ifalias"`
+	Parent string `json:"link"`
+	Master string `json:"master"`
+	Info ipLinkInfo `json:"linkinfo"`
+}
+type ipAddressInfoRecord struct {
+	Family string `json:"family"`
+	Local string `json:"local"`
+	PrefixLen int `json:"prefixlen"`
+	Scope string `json:"scope"`
+}
+type ipAddressLinkRecord struct {
+	Name string `json:"ifname"`
+	Addresses []ipAddressInfoRecord `json:"addr_info"`
+}
+
+type ipLinkDriverState struct {
+	Links []ManagedLink `json:"links,omitempty"`
+	Addresses []ManagedAddress `json:"addresses,omitempty"`
+}
+type ipLinkDriverPlan struct {
+	Previous ipLinkDriverState `json:"previous"`
+	Desired ipLinkDriverState `json:"desired"`
+}
+type ipLinkRollbackToken struct {
+	Previous ipLinkDriverState `json:"previous"`
+	Desired ipLinkDriverState `json:"desired"`
+}
+
+// IPLinkDriver creates and configures only manager-owned virtual interfaces.
+type IPLinkDriver struct { runner CommandRunner }
+
+func NewIPLinkDriver(runner CommandRunner) *IPLinkDriver {
+	if runner==nil { runner=ExecCommandRunner() }
+	return &IPLinkDriver{runner:runner}
+}
+func (d *IPLinkDriver) Name()string{return "linux-interfaces"}
+
+func (d *IPLinkDriver) Plan(_ context.Context,previous,desired Contract)(DriverPlan,error){
+	before,after:=linkStateFromContract(previous),linkStateFromContract(desired)
+	opaque,err:=json.Marshal(ipLinkDriverPlan{Previous:before,Desired:after})
+	if err!=nil{return DriverPlan{},fmt.Errorf("encode interface plan: %w",err)}
+	changes:=append(linkChanges(before.Links,after.Links),addressChanges(before.Addresses,after.Addresses)...)
+	sort.Slice(changes,func(i,j int)bool{return changes[i].Resource<changes[j].Resource})
+	return DriverPlan{Driver:d.Name(),Changes:changes,Opaque:opaque},nil
+}
+
+func (d *IPLinkDriver) Preflight(ctx context.Context,plan DriverPlan)error{
+	payload,err:=decodeIPLinkPlan(plan);if err!=nil{return err}
+	if len(plan.Changes)==0{return nil}
+	if runtime.GOOS!="linux"{return fmt.Errorf("managed Linux virtual links are supported only on Linux")}
+	path,err:=d.runner.LookPath("ip");if err!=nil{return fmt.Errorf("iproute2 is required for managed virtual links: %w",err)}
+	live,err:=d.inspectState(ctx,path);if err!=nil{return err}
+	if !sameIPLinkState(live,payload.Previous){return fmt.Errorf("managed virtual links or addresses drifted from the persisted contract")}
+	oldByID:=managedLinkMap(payload.Previous.Links)
+	for _,next:=range payload.Desired.Links{
+		old,exists:=oldByID[next.ID]
+		if exists&&sameManagedLinkConfig(old,next){continue}
+		if record,found,err:=d.inspectLinkByName(ctx,path,next.Name);err!=nil{return err}else if found{
+			if exists&&record.Name==old.Name&&record.Alias==managedLinkAliasPrefix+old.ID{continue}
+			return fmt.Errorf("interface name %q is already occupied by an unmanaged link",next.Name)
+		}
+		if next.Parent!=""{
+			if _,found,err:=d.inspectLinkByName(ctx,path,next.Parent);err!=nil{return err}else if !found{return fmt.Errorf("VLAN parent interface %q does not exist",next.Parent)}
+		}
+	}
+	if err:=d.verifyNoBridgePorts(ctx,path,payload.Previous.Links,payload.Desired.Links);err!=nil{return err}
+	return nil
+}
+
+func (d *IPLinkDriver) Apply(ctx context.Context,plan DriverPlan)(RollbackToken,error){
+	payload,err:=decodeIPLinkPlan(plan);if err!=nil{return nil,err}
+	if len(plan.Changes)==0{return nil,nil}
+	if runtime.GOOS!="linux"{return nil,fmt.Errorf("managed Linux virtual links are supported only on Linux")}
+	path,err:=d.runner.LookPath("ip");if err!=nil{return nil,fmt.Errorf("locate iproute2: %w",err)}
+	live,err:=d.inspectState(ctx,path);if err!=nil{return nil,err}
+	if !sameIPLinkState(live,payload.Previous){return nil,fmt.Errorf("managed link state changed after preflight")}
+	token,err:=json.Marshal(ipLinkRollbackToken{Previous:payload.Previous,Desired:payload.Desired})
+	if err!=nil{return nil,fmt.Errorf("encode interface rollback token: %w",err)}
+	if err:=d.applyDelta(ctx,path,payload.Previous,payload.Desired);err!=nil{return RollbackToken(token),err}
+	return RollbackToken(token),nil
+}
+
+func (d *IPLinkDriver) HealthCheck(ctx context.Context,desired Contract)error{
+	if runtime.GOOS!="linux"{
+		if len(desired.ManagedLinks)==0&&len(desired.ManagedAddresses)==0{return nil}
+		return fmt.Errorf("managed Linux virtual links are supported only on Linux")
+	}
+	path,err:=d.runner.LookPath("ip");if err!=nil{return fmt.Errorf("locate iproute2 for interface health check: %w",err)}
+	live,err:=d.inspectState(ctx,path);if err!=nil{return err}
+	if !sameIPLinkState(live,linkStateFromContract(desired)){return fmt.Errorf("managed virtual links or addresses do not match the desired contract")}
+	return nil
+}
+func (d *IPLinkDriver) HealthCheckPlan(ctx context.Context,desired Contract,plan DriverPlan)error{
+	if len(plan.Changes)==0{return nil}
+	return d.HealthCheck(ctx,desired)
+}
+
+func (d *IPLinkDriver) Rollback(ctx context.Context,_ DriverPlan,token RollbackToken)error{
+	if len(token)==0{return nil}
+	var rollback ipLinkRollbackToken
+	if err:=json.Unmarshal(token,&rollback);err!=nil{return fmt.Errorf("decode interface rollback token: %w",err)}
+	if runtime.GOOS!="linux"{return fmt.Errorf("managed Linux virtual links are supported only on Linux")}
+	path,err:=d.runner.LookPath("ip");if err!=nil{return fmt.Errorf("locate iproute2 for interface rollback: %w",err)}
+	live,err:=d.inspectState(ctx,path);if err!=nil{return err}
+	if !sameIPLinkState(live,rollback.Desired){return fmt.Errorf("refusing interface rollback because managed state drifted")}
+	return d.applyDelta(ctx,path,rollback.Desired,rollback.Previous)
+}
+
+func decodeIPLinkPlan(plan DriverPlan)(ipLinkDriverPlan,error){
+	var payload ipLinkDriverPlan
+	if len(plan.Opaque)==0{return payload,fmt.Errorf("interface plan payload is missing")}
+	if err:=json.Unmarshal(plan.Opaque,&payload);err!=nil{return payload,fmt.Errorf("decode interface plan: %w",err)}
+	if err:=ValidateContract(Contract{ManagedLinks:payload.Previous.Links,ManagedAddresses:payload.Previous.Addresses});err!=nil{return payload,fmt.Errorf("invalid previous interface state: %w",err)}
+	if err:=ValidateContract(Contract{ManagedLinks:payload.Desired.Links,ManagedAddresses:payload.Desired.Addresses});err!=nil{return payload,fmt.Errorf("invalid desired interface state: %w",err)}
+	return payload,nil
+}
+func linkStateFromContract(c Contract)ipLinkDriverState{return ipLinkDriverState{Links:append([]ManagedLink(nil),c.ManagedLinks...),Addresses:append([]ManagedAddress(nil),c.ManagedAddresses...)}}
+func managedLinkMap(items []ManagedLink)map[string]ManagedLink{out:=make(map[string]ManagedLink,len(items));for _,v:=range items{out[v.ID]=v};return out}
+func managedAddressMap(items []ManagedAddress)map[string]ManagedAddress{out:=make(map[string]ManagedAddress,len(items));for _,v:=range items{out[v.ID]=v};return out}
+
+func linkChanges(oldList,newList []ManagedLink)[]Change{
+	oldMap,newMap:=managedLinkMap(oldList),managedLinkMap(newList);ids:=map[string]struct{}{}
+	for id:=range oldMap{ids[id]=struct{}{}};for id:=range newMap{ids[id]=struct{}{}}
+	ordered:=make([]string,0,len(ids));for id:=range ids{ordered=append(ordered,id)};sort.Strings(ordered)
+	out:=make([]Change,0)
+	for _,id:=range ordered{a,had:=oldMap[id];b,has:=newMap[id];switch{
+	case !had&&has:out=append(out,Change{Resource:"link:"+id,Action:"create",After:linkSummary(b),Risk:"medium"})
+	case had&&!has:out=append(out,Change{Resource:"link:"+id,Action:"remove",Before:linkSummary(a),Risk:"high"})
+	case had&&has&&!sameManagedLinkConfig(a,b):out=append(out,Change{Resource:"link:"+id,Action:"recreate",Before:linkSummary(a),After:linkSummary(b),Risk:"high"})
+	}}
+	return out
+}
+func addressChanges(oldList,newList []ManagedAddress)[]Change{
+	oldMap,newMap:=managedAddressMap(oldList),managedAddressMap(newList);ids:=map[string]struct{}{}
+	for id:=range oldMap{ids[id]=struct{}{}};for id:=range newMap{ids[id]=struct{}{}}
+	ordered:=make([]string,0,len(ids));for id:=range ids{ordered=append(ordered,id)};sort.Strings(ordered)
+	out:=make([]Change,0)
+	for _,id:=range ordered{a,had:=oldMap[id];b,has:=newMap[id];switch{
+	case !had&&has:out=append(out,Change{Resource:"address:"+id,Action:"add",After:addressSummary(b),Risk:"medium"})
+	case had&&!has:out=append(out,Change{Resource:"address:"+id,Action:"remove",Before:addressSummary(a),Risk:"high"})
+	case had&&has&&!sameManagedAddress(a,b):out=append(out,Change{Resource:"address:"+id,Action:"update",Before:addressSummary(a),After:addressSummary(b),Risk:"high"})
+	}}
+	return out
+}
+func linkSummary(v ManagedLink)string{b,_:=json.Marshal(v);return string(b)}
+func addressSummary(v ManagedAddress)string{b,_:=json.Marshal(v);return string(b)}
+func sameManagedLinkConfig(a,b ManagedLink)bool{return a.ID==b.ID&&a.Name==b.Name&&a.Kind==b.Kind&&a.Parent==b.Parent&&a.VLANID==b.VLANID&&(b.MTU==0||a.MTU==b.MTU)&&a.Up==b.Up}
+func sameManagedAddress(a,b ManagedAddress)bool{return a.ID==b.ID&&a.LinkID==b.LinkID&&canonicalPrefix(a.Prefix)==canonicalPrefix(b.Prefix)}
+
+func (d *IPLinkDriver) inspectState(ctx context.Context,path string)(ipLinkDriverState,error){
+	raw,err:=d.runner.Run(ctx,path,"-j","-d","link","show")
+	if err!=nil{return ipLinkDriverState{},fmt.Errorf("list Linux links: %w",err)}
+	var links []ipLinkRecord
+	if err:=json.Unmarshal(raw,&links);err!=nil{return ipLinkDriverState{},fmt.Errorf("decode Linux link inventory: %w",err)}
+	state:=ipLinkDriverState{Links:[]ManagedLink{},Addresses:[]ManagedAddress{}}
+	for _,record:=range links{
+		if !strings.HasPrefix(record.Alias,managedLinkAliasPrefix){continue}
+		id:=strings.TrimPrefix(record.Alias,managedLinkAliasPrefix)
+		if !validManagedID(id){return ipLinkDriverState{},fmt.Errorf("interface %q has an invalid Network Manager ownership alias",record.Name)}
+		managed:=ManagedLink{ID:id,Name:record.Name,Kind:record.Info.Kind,Parent:record.Parent,MTU:record.MTU,Up:containsStringFold(record.Flags,"UP")}
+		if record.Info.Data.ID!=nil{managed.VLANID=*record.Info.Data.ID}
+		state.Links=append(state.Links,managed)
+		addressRaw,err:=d.runner.Run(ctx,path,"-j","address","show","dev",record.Name)
+		if err!=nil{return ipLinkDriverState{},fmt.Errorf("inspect addresses on managed link %q: %w",record.Name,err)}
+		var addressLinks []ipAddressLinkRecord
+		if err:=json.Unmarshal(addressRaw,&addressLinks);err!=nil{return ipLinkDriverState{},fmt.Errorf("decode addresses on managed link %q: %w",record.Name,err)}
+		for _,addressLink:=range addressLinks{for _,item:=range addressLink.Addresses{
+			ip,parseErr:=netip.ParseAddr(item.Local);if parseErr!=nil{return ipLinkDriverState{},fmt.Errorf("invalid address on managed link %q",record.Name)}
+			if ip.IsLinkLocalUnicast(){continue}
+			prefix:=netip.PrefixFrom(ip,item.PrefixLen)
+			state.Addresses=append(state.Addresses,ManagedAddress{ID:"",LinkID:id,Prefix:prefix.String()})
+		}}
+	}
+	sortIPLinkState(&state)
+	return state,nil
+}
+func containsStringFold(items []string,want string)bool{for _,item:=range items{if strings.EqualFold(item,want){return true}};return false}
+
+func (d *IPLinkDriver) inspectLinkByName(ctx context.Context,path,name string)(ipLinkRecord,bool,error){
+	raw,err:=d.runner.Run(ctx,path,"-j","-d","link","show","dev",name)
+	if err!=nil{if isMissingKernelObject(err){return ipLinkRecord{},false,nil};return ipLinkRecord{},false,fmt.Errorf("inspect interface %q: %w",name,err)}
+	var records []ipLinkRecord;if err:=json.Unmarshal(raw,&records);err!=nil{return ipLinkRecord{},false,fmt.Errorf("decode interface %q: %w",name,err)}
+	if len(records)==0{return ipLinkRecord{},false,nil}
+	return records[0],true,nil
+}
+
+func (d *IPLinkDriver) verifyNoBridgePorts(ctx context.Context,path string,previous,desired []ManagedLink)error{
+	next:=managedLinkMap(desired)
+	for _,old:=range previous{
+		if old.Kind!="bridge"{continue}
+		nextLink,ok:=next[old.ID]
+		if ok&&sameManagedLinkConfig(old,nextLink){continue}
+		raw,err:=d.runner.Run(ctx,path,"-j","link","show","master",old.Name)
+		if err!=nil{return fmt.Errorf("inspect members of bridge %q: %w",old.Name,err)}
+		var members []ipLinkRecord;if err:=json.Unmarshal(raw,&members);err!=nil{return fmt.Errorf("decode members of bridge %q: %w",old.Name,err)}
+		if len(members)>0{return fmt.Errorf("refusing to recreate or delete bridge %q while it has attached ports",old.Name)}
+	}
+	return nil
+}
+
+func (d *IPLinkDriver) applyDelta(ctx context.Context,path string,from,to ipLinkDriverState)error{
+	oldLinks,newLinks:=managedLinkMap(from.Links),managedLinkMap(to.Links)
+	oldAddresses,newAddresses:=managedAddressMap(from.Addresses),managedAddressMap(to.Addresses)
+	for _,old:=range from.Addresses{
+		next,ok:=newAddresses[old.ID]
+		if !ok||!sameManagedAddress(old,next){
+			link:=oldLinks[old.LinkID]
+			if _,err:=d.runner.Run(ctx,path,"address","del",old.Prefix,"dev",link.Name);err!=nil&&!isMissingKernelObject(err){return fmt.Errorf("remove address %q: %w",old.ID,err)}
+		}
+	}
+	for _,old:=range from.Links{
+		next,ok:=newLinks[old.ID]
+		if ok&&sameManagedLinkConfig(old,next){continue}
+		if _,err:=d.runner.Run(ctx,path,"link","delete","dev",old.Name);err!=nil&&!isMissingKernelObject(err){return fmt.Errorf("delete managed interface %q: %w",old.Name,err)}
+	}
+	for _,next:=range to.Links{
+		old,ok:=oldLinks[next.ID]
+		if ok&&sameManagedLinkConfig(old,next){continue}
+		args:=[]string{"link","add","name",next.Name,"type",next.Kind}
+		switch next.Kind{
+		case "bridge","dummy":
+		case "vlan":args=[]string{"link","add","link",next.Parent,"name",next.Name,"type","vlan","id",strconv.Itoa(next.VLANID)}
+		}
+		if _,err:=d.runner.Run(ctx,path,args...);err!=nil{return fmt.Errorf("create managed interface %q: %w",next.Name,err)}
+		if _,err:=d.runner.Run(ctx,path,"link","set","dev",next.Name,"alias",managedLinkAliasPrefix+next.ID);err!=nil{return fmt.Errorf("mark managed interface %q: %w",next.Name,err)}
+	}
+	for _,next:=range to.Links{
+		if next.MTU>0{if _,err:=d.runner.Run(ctx,path,"link","set","dev",next.Name,"mtu",strconv.Itoa(next.MTU));err!=nil{return fmt.Errorf("set MTU for managed interface %q: %w",next.Name,err)}}
+		state:="down";if next.Up{state="up"}
+		if _,err:=d.runner.Run(ctx,path,"link","set","dev",next.Name,state);err!=nil{return fmt.Errorf("set administrative state for managed interface %q: %w",next.Name,err)}
+	}
+	for _,next:=range to.Addresses{
+		old,ok:=oldAddresses[next.ID]
+		if ok&&sameManagedAddress(old,next){continue}
+		link:=newLinks[next.LinkID]
+		if _,err:=d.runner.Run(ctx,path,"address","replace",next.Prefix,"dev",link.Name);err!=nil{return fmt.Errorf("assign address %q to %q: %w",next.Prefix,link.Name,err)}
+	}
+	return nil
+}
+
+func sortIPLinkState(state *ipLinkDriverState){
+	sort.Slice(state.Links,func(i,j int)bool{return state.Links[i].ID<state.Links[j].ID})
+	sort.Slice(state.Addresses,func(i,j int)bool{a,b:=state.Addresses[i],state.Addresses[j];if a.LinkID!=b.LinkID{return a.LinkID<b.LinkID};return a.Prefix<b.Prefix})
+}
+func sameIPLinkState(actual,expected ipLinkDriverState)bool{
+	a:=ipLinkDriverState{Links:append([]ManagedLink(nil),actual.Links...),Addresses:append([]ManagedAddress(nil),actual.Addresses...)}
+	b:=ipLinkDriverState{Links:append([]ManagedLink(nil),expected.Links...),Addresses:append([]ManagedAddress(nil),expected.Addresses...)}
+	sortIPLinkState(&a);sortIPLinkState(&b)
+	if len(a.Links)!=len(b.Links)||len(a.Addresses)!=len(b.Addresses){return false}
+	for i:=range a.Links{if !sameManagedLinkConfig(a.Links[i],b.Links[i]){return false}}
+	for i:=range a.Addresses{if a.Addresses[i].LinkID!=b.Addresses[i].LinkID||canonicalPrefix(a.Addresses[i].Prefix)!=canonicalPrefix(b.Addresses[i].Prefix){return false}}
+	return true
+}
+func validateManagedLink(v ManagedLink)error{
+	if !validManagedID(v.ID){return fmt.Errorf("managed link ID %q is invalid",v.ID)}
+	if !validInterfaceName(v.Name){return fmt.Errorf("managed link %q name must be a valid Linux interface name",v.ID)}
+	switch v.Kind{
+	case "bridge","dummy":
+		if v.Parent!=""||v.VLANID!=0{return fmt.Errorf("managed %s link %q cannot have a parent or VLAN ID",v.Kind,v.ID)}
+	case "vlan":
+		if !validInterfaceName(v.Parent){return fmt.Errorf("managed VLAN link %q requires a valid parent interface",v.ID)}
+		if v.VLANID<1||v.VLANID>4094{return fmt.Errorf("managed VLAN link %q ID must be in range 1-4094",v.ID)}
+	default:return fmt.Errorf("managed link %q kind must be bridge, dummy, or vlan",v.ID)
+	}
+	if v.MTU!=0&&(v.MTU<576||v.MTU>65535){return fmt.Errorf("managed link %q MTU is outside 576-65535",v.ID)}
+	return nil
+}
+func validateManagedAddress(v ManagedAddress)error{
+	if !validManagedID(v.ID)||!validManagedID(v.LinkID){return fmt.Errorf("managed address or link ID is invalid")}
+	prefix,err:=netip.ParsePrefix(v.Prefix)
+	if err!=nil||prefix!=prefix.Masked(){return fmt.Errorf("managed address %q must be a canonical CIDR prefix",v.ID)}
+	if prefix.Addr().IsUnspecified()||prefix.Addr().IsMulticast(){return fmt.Errorf("managed address %q must be a unicast prefix",v.ID)}
+	return nil
+}

@@ -50,6 +50,32 @@ func ValidateContract(contract Contract) error {
 			}
 		}
 	}
+	linkIDs:=make(map[string]ManagedLink,len(contract.ManagedLinks))
+	linkNames:=make(map[string]string,len(contract.ManagedLinks))
+	for _,link:=range contract.ManagedLinks{
+		if err:=validateManagedLink(link);err!=nil{return err}
+		if _,ok:=linkIDs[link.ID];ok{return fmt.Errorf("duplicate managed link ID %q",link.ID)}
+		if existing,ok:=linkNames[link.Name];ok{return fmt.Errorf("managed links %q and %q share a name",existing,link.ID)}
+		linkIDs[link.ID]=link
+		linkNames[link.Name]=link.ID
+	}
+	addressIDs:=make(map[string]struct{},len(contract.ManagedAddresses))
+	addressPrefixes:=make(map[string]string,len(contract.ManagedAddresses))
+	for _,address:=range contract.ManagedAddresses{
+		if err:=validateManagedAddress(address);err!=nil{return err}
+		if _,ok:=addressIDs[address.ID];ok{return fmt.Errorf("duplicate managed address ID %q",address.ID)}
+		addressIDs[address.ID]=struct{}{}
+		if _,ok:=linkIDs[address.LinkID];!ok{return fmt.Errorf("managed address %q references unknown link %q",address.ID,address.LinkID)}
+		key:=address.LinkID+"|"+canonicalPrefix(address.Prefix)
+		if existing,ok:=addressPrefixes[key];ok{return fmt.Errorf("managed addresses %q and %q duplicate a prefix on the same link",existing,address.ID)}
+		addressPrefixes[key]=address.ID
+	}
+	for _,link:=range contract.ManagedLinks{
+		if link.Parent!=""{
+			if _,managed:=linkNames[link.Parent];managed{return fmt.Errorf("managed link %q cannot use another managed link as its parent in the current driver",link.ID)}
+		}
+	}
+
 	routeIDs:=make(map[string]struct{},len(contract.ManagedRoutes))
 	routeDestinations:=make(map[string]string,len(contract.ManagedRoutes))
 	for _,route:=range contract.ManagedRoutes{
@@ -177,6 +203,23 @@ func ValidateTransition(previous, desired Contract, allowedRemovals []string) er
 			return fmt.Errorf("public identity for endpoint %q is immutable", endpoint.ID)
 		}
 	}
+	desiredLinks:=make(map[string]ManagedLink,len(desired.ManagedLinks))
+	for _,link:=range desired.ManagedLinks{desiredLinks[link.ID]=link}
+	for _,link:=range previous.ManagedLinks{
+		next,ok:=desiredLinks[link.ID]
+		if !ok||!sameManagedLinkConfig(link,next){
+			if _,approved:=allowed["link:"+link.ID];!approved{return fmt.Errorf("managed link %q cannot be removed or changed without explicit approval (approve link:%s)",link.ID,link.ID)}
+		}
+	}
+	desiredAddresses:=make(map[string]ManagedAddress,len(desired.ManagedAddresses))
+	for _,address:=range desired.ManagedAddresses{desiredAddresses[address.ID]=address}
+	for _,address:=range previous.ManagedAddresses{
+		next,ok:=desiredAddresses[address.ID]
+		if !ok||!sameManagedAddress(address,next){
+			if _,approved:=allowed["address:"+address.ID];!approved{return fmt.Errorf("managed address %q cannot be removed or changed without explicit approval (approve address:%s)",address.ID,address.ID)}
+		}
+	}
+
 	desiredRoutes:=make(map[string]struct{},len(desired.ManagedRoutes))
 	for _,route:=range desired.ManagedRoutes{desiredRoutes[route.ID]=struct{}{}}
 	for _,route:=range previous.ManagedRoutes{if _,ok:=desiredRoutes[route.ID];!ok{if _,approved:=allowed["route:"+route.ID];!approved{return fmt.Errorf("managed route %q cannot be removed without explicit approval (approve route:%s)",route.ID,route.ID)}}}

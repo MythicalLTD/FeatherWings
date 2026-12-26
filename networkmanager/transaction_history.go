@@ -142,6 +142,16 @@ func (m *Manager) RollbackTransaction(ctx context.Context,id string)(Transaction
  current:=cloneContract(m.contract)
  currentJSON,_:=json.Marshal(current);desiredJSON,_:=json.Marshal(record.Desired)
  if !bytes.Equal(currentJSON,desiredJSON) { return TransactionResult{},fmt.Errorf("network contract changed since transaction %q; refusing stale rollback",id) }
+ for _,link:=range current.ManagedLinks{
+  retained:=false
+  for _,oldLink:=range record.Previous.ManagedLinks{if oldLink.ID==link.ID&&sameManagedLinkConfig(oldLink,link){retained=true;break}}
+  if !retained{allowed=append(allowed,"link:"+link.ID)}
+ }
+ for _,address:=range current.ManagedAddresses{
+  retained:=false
+  for _,oldAddress:=range record.Previous.ManagedAddresses{if oldAddress.ID==address.ID&&sameManagedAddress(oldAddress,address){retained=true;break}}
+  if !retained{allowed=append(allowed,"address:"+address.ID)}
+ }
  oldIDs:=make(map[string]struct{},len(record.Previous.Endpoints))
  for _,endpoint:=range record.Previous.Endpoints { oldIDs[endpoint.ID]=struct{}{} }
  allowed:=make([]string,0)

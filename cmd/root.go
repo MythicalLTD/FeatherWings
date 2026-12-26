@@ -335,6 +335,7 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 		AllocationFirewall: allocReconciler,
 		Store: contractStore,
 		Drivers: []networkmanager.Driver{
+			networkmanager.NewIPLinkDriver(nil),
 			networkmanager.NewIPRouteDriver(nil),
 			dockerNetworkDriver,
 			networkmanager.NewNFTablesDriver(nil),
