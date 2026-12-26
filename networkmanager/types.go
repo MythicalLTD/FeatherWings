@@ -53,6 +53,7 @@ type Contract struct {
 	ManagedDockerAttachments []ManagedDockerAttachment `json:"managed_docker_attachments,omitempty"`
 	ManagedFirewallRules []ManagedFirewallRule `json:"managed_firewall_rules,omitempty"`
 	ManagedNATRules []ManagedNATRule `json:"managed_nat_rules,omitempty"`
+	ManagedSNATRules []ManagedSNATRule `json:"managed_snat_rules,omitempty"`
 	ManagedForwarding *ManagedForwardingPolicy `json:"managed_forwarding,omitempty"`
 	FeatherProxyTopology json.RawMessage `json:"featherproxy_topology,omitempty"`
 	allowedRemovals []string
@@ -188,6 +189,15 @@ type ManagedNATRule struct {
 	TargetAddress string `json:"target_address"`
 	TargetPort int `json:"target_port"`
 	InputInterface string `json:"input_interface,omitempty"`
+}
+
+// ManagedSNATRule describes narrowly scoped outbound source NAT or masquerade.
+type ManagedSNATRule struct {
+	ID string `json:"id"`
+	Source string `json:"source,omitempty"`
+	Destination string `json:"destination,omitempty"`
+	OutputInterface string `json:"output_interface"`
+	ToAddress string `json:"to_address,omitempty"`
 }
 
 // ManagedForwardingPolicy explicitly opts into changing host IP forwarding.

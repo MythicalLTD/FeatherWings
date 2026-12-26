@@ -321,6 +321,11 @@ func (m *Manager) RollbackTransaction(ctx context.Context,id string)(Transaction
   for i:=range record.Previous.ManagedNATRules{oldRule:=record.Previous.ManagedNATRules[i];if oldRule.ID==rule.ID&&sameManagedNATRule(oldRule,rule){retained=true;break}}
   if !retained{allowed=append(allowed,"nat:"+rule.ID)}
  }
+ for _,rule:=range current.ManagedSNATRules{
+  retained:=false
+  for i:=range record.Previous.ManagedSNATRules{oldRule:=record.Previous.ManagedSNATRules[i];if oldRule.ID==rule.ID&&sameManagedSNATRule(oldRule,rule){retained=true;break}}
+  if !retained{allowed=append(allowed,"snat:"+rule.ID)}
+ }
  if current.ManagedForwarding!=nil&&!sameManagedForwardingPolicy(current.ManagedForwarding,record.Previous.ManagedForwarding){
   allowed=append(allowed,"forwarding:policy")
  }

@@ -222,6 +222,16 @@ func ValidateContract(contract Contract) error {
 			}
 		}
 	}
+	snatIDs := make(map[string]struct{}, len(contract.ManagedSNATRules))
+	snatKeys := make(map[string]string, len(contract.ManagedSNATRules))
+	for _, rule := range contract.ManagedSNATRules {
+		if err := validateManagedSNATRule(rule); err != nil { return err }
+		if _, exists := snatIDs[rule.ID]; exists { return fmt.Errorf("duplicate managed SNAT rule ID %q", rule.ID) }
+		snatIDs[rule.ID] = struct{}{}
+		key := strings.Join([]string{canonicalOptionalPrefix(rule.Source), canonicalOptionalPrefix(rule.Destination), rule.OutputInterface, normalizeIPString(rule.ToAddress)}, "|")
+		if existing, exists := snatKeys[key]; exists { return fmt.Errorf("managed SNAT rules %q and %q have identical selectors", existing, rule.ID) }
+		snatKeys[key] = rule.ID
+	}
 	if len(contract.FeatherProxyTopology) > 0 {
 		if _, err := topologyForContract(contract); err != nil { return fmt.Errorf("invalid FeatherProxy topology: %w", err) }
 		// Proxy listeners are node-scoped. Their conflicts with host reservations are checked by EffectiveReservations with the local node identity.
@@ -358,6 +368,16 @@ func ValidateTransition(previous, desired Contract, allowedRemovals []string) er
 	desiredNAT:=make(map[string]ManagedNATRule,len(desired.ManagedNATRules))
 	for _,rule:=range desired.ManagedNATRules{desiredNAT[rule.ID]=rule}
 	for _,rule:=range previous.ManagedNATRules{next,ok:=desiredNAT[rule.ID];if !ok||!sameManagedNATRule(rule,next){if _,approved:=allowed["nat:"+rule.ID];!approved{return fmt.Errorf("managed NAT rule %q cannot be removed or changed without explicit approval (approve nat:%s)",rule.ID,rule.ID)}}}
+	desiredSNAT := make(map[string]ManagedSNATRule, len(desired.ManagedSNATRules))
+	for _, rule := range desired.ManagedSNATRules { desiredSNAT[rule.ID] = rule }
+	for _, rule := range previous.ManagedSNATRules {
+		next, ok := desiredSNAT[rule.ID]
+		if !ok || !sameManagedSNATRule(rule, next) {
+			if _, approved := allowed["snat:"+rule.ID]; !approved {
+				return fmt.Errorf("managed SNAT rule %q cannot be removed or changed without explicit approval (approve snat:%s)", rule.ID, rule.ID)
+			}
+		}
+	}
 	if len(previous.FeatherProxyTopology) > 0 && len(desired.FeatherProxyTopology) == 0 {
 		return fmt.Errorf("FeatherProxy topology cannot be cleared implicitly")
 	}
