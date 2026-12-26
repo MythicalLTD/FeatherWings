@@ -45,8 +45,15 @@ func TestFailoverGroupRemovalRequiresApproval(t *testing.T) {
 	primary:=ManagedRoute{ID:"primary",Destination:"0.0.0.0/0",Device:"eth0",Gateway:"192.0.2.1",Table:10080,Metric:100}
 	backup:=ManagedRoute{ID:"backup",Destination:"0.0.0.0/0",Device:"eth1",Gateway:"198.51.100.1",Table:10080,Metric:200}
 	group:=ManagedFailoverGroup{ID:"wan",PrimaryRouteID:"primary",BackupRouteID:"backup",ProbeTarget:"203.0.113.1",IntervalSeconds:15,TimeoutSeconds:2,ProbeCount:2,MaxLossPercent:20,FailureThreshold:3,RecoveryThreshold:4,PreferredMetric:100,StandbyMetric:200}
-	previous:=Contract{ManagedRoutes:[]ManagedRoute{primary,backup},FailoverGroups:[]ManagedFailoverGroup{group}}
-	desired:=Contract{ManagedRoutes:[]ManagedRoute{primary,backup}}
+	previous:=Contract{
+		ManagedRoutes:[]ManagedRoute{primary,backup},
+		ManagedRules:[]ManagedRule{{ID:"wan-policy",Family:4,Priority:10080,Source:"10.80.0.0/16",Table:10080}},
+		FailoverGroups:[]ManagedFailoverGroup{group},
+	}
+	desired:=Contract{
+		ManagedRoutes:[]ManagedRoute{primary,backup},
+		ManagedRules:append([]ManagedRule(nil),previous.ManagedRules...),
+	}
 	if err:=ValidateTransition(previous,desired,nil);err==nil||!strings.Contains(err.Error(),"failover:wan"){t.Fatalf("expected explicit failover approval, got %v",err)}
 	if err:=ValidateTransition(previous,desired,[]string{"failover:wan"});err!=nil{t.Fatalf("approved failover removal rejected: %v",err)}
 }
