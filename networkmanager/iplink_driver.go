@@ -326,8 +326,9 @@ func validateRecoverableLinkState(live,previous,desired ipLinkDriverState)error{
 		old,oldOK:=previousLinks[link.ID]
 		next,nextOK:=desiredLinks[link.ID]
 		if !oldOK&&!nextOK{return fmt.Errorf("unexpected manager-owned link ID %q is present",link.ID)}
-		knownName:=oldOK&&link.Name==old.Name||nextOK&&link.Name==next.Name
-		if !knownName{return fmt.Errorf("managed link %q has an unexpected name %q",link.ID,link.Name)}
+		matchesPrevious:=oldOK&&sameManagedLinkIdentity(link,old)
+		matchesDesired:=nextOK&&sameManagedLinkIdentity(link,next)
+		if !matchesPrevious&&!matchesDesired{return fmt.Errorf("managed link %q has an unexpected identity or configuration",link.ID)}
 		if link.Kind!="bridge"&&link.Kind!="dummy"&&link.Kind!="vlan"{return fmt.Errorf("managed link %q has an unsupported kind",link.ID)}
 	}
 	if _,err:=correlateLiveAddressIDs(live,previous,desired);err!=nil{return err}
