@@ -2,6 +2,8 @@ package networkmanager
 
 import (
 	"strings"
+	"context"
+	"fmt"
 	"testing"
 )
 
@@ -15,6 +17,42 @@ func TestManagedFailoverGroupValidation(t *testing.T) {
 	group.ActiveRouteID="backup"
 	if err:=validateManagedFailoverGroup(group,routes);err==nil||!strings.Contains(err.Error(),"metrics"){t.Fatalf("expected route metric mismatch, got %v",err)}
 }
+
+func TestManagedFailoverRequiresPreferredMetricToBeLower(t *testing.T) {
+	routes := map[string]ManagedRoute{
+		"primary": {ID:"primary",Destination:"0.0.0.0/0",Device:"eth0",Gateway:"192.0.2.1",Table:10080,Metric:200},
+		"backup": {ID:"backup",Destination:"0.0.0.0/0",Device:"eth1",Gateway:"198.51.100.1",Table:10080,Metric:100},
+	}
+	group := ManagedFailoverGroup{ID:"wan",PrimaryRouteID:"primary",BackupRouteID:"backup",ProbeTarget:"203.0.113.1",IntervalSeconds:15,TimeoutSeconds:2,ProbeCount:2,MaxLossPercent:20,FailureThreshold:3,RecoveryThreshold:4,PreferredMetric:200,StandbyMetric:100}
+	if err := validateManagedFailoverGroup(group,routes); err == nil || !strings.Contains(err.Error(),"lower than its standby") {
+		t.Fatalf("expected preferred metric ordering to be enforced, got %v", err)
+	}
+}
+
+type tableProbeCommandRunner struct { commands [][]string }
+func (r *tableProbeCommandRunner) LookPath(name string) (string,error) {
+	if name=="ip" { return "/sbin/ip",nil }; if name=="ping" { return "/bin/ping",nil }; return "",fmt.Errorf("not found")
+}
+func (r *tableProbeCommandRunner) Run(_ context.Context,path string,args ...string)([]byte,error) {
+	r.commands=append(r.commands,append([]string{path},args...))
+	if path=="/bin/ping" { return []byte("1 packets transmitted, 1 received, 0% packet loss\nrtt min/avg/max/mdev = 1.0/1.0/1.0/0.0 ms"),nil }
+	return nil,nil
+}
+func TestICMPFailoverProbeSelectsManagedTable(t *testing.T) {
+	runner:=&tableProbeCommandRunner{}
+	ok,_,loss,err:=(ICMPFailoverProbeRunner{Runner:runner}).ProbeTable(context.Background(),"lo","127.0.0.1",10080,1,1)
+	if err!=nil||!ok||loss!=0 { t.Fatalf("table-bound probe failed: ok=%v loss=%v err=%v",ok,loss,err) }
+	if len(runner.commands)!=3 { t.Fatalf("expected add rule, ping, and delete rule; got %#v",runner.commands) }
+	if runner.commands[0][1]!="-4"||runner.commands[0][2]!="rule"||runner.commands[0][3]!="add"||runner.commands[0][10]!="10080" {
+		t.Fatalf("probe did not add the managed-table rule: %#v",runner.commands[0])
+	}
+	pingArgs:=runner.commands[1]
+	foundMark:=false
+	for i,arg:=range pingArgs { if arg=="-m"&&i+1<len(pingArgs){foundMark=true} }
+	if !foundMark { t.Fatalf("ping was not marked for table selection: %#v",pingArgs) }
+	if runner.commands[2][3]!="del" { t.Fatalf("temporary table rule was not removed: %#v",runner.commands[2]) }
+}
+
 
 func TestEvaluateFailoverThresholds(t *testing.T) {
 	group:=ManagedFailoverGroup{PrimaryRouteID:"primary",BackupRouteID:"backup",FailureThreshold:3,RecoveryThreshold:2}

@@ -2,6 +2,8 @@ package networkmanager
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"fmt"
 	"net"
 	"net/netip"
@@ -34,37 +36,68 @@ type timedCommandRunner interface {
 type ICMPFailoverProbeRunner struct { Runner CommandRunner }
 
 func (p ICMPFailoverProbeRunner) Probe(ctx context.Context, interfaceName, target string, timeoutSeconds, count int) (bool, float64, float64, error) {
-	runner:=p.Runner
-	if runner==nil { runner=ExecCommandRunner() }
-	if runtime.GOOS!="linux" { return false,0,100,fmt.Errorf("path-bound ICMP probes are supported only on Linux") }
-	ip,err:=netip.ParseAddr(target)
-	if err!=nil||ip.IsUnspecified()||ip.IsMulticast() { return false,0,100,fmt.Errorf("probe target must be a unicast IP address") }
-	if !validInterfaceName(interfaceName) { return false,0,100,fmt.Errorf("probe interface %q is invalid",interfaceName) }
-	if _,err:=net.InterfaceByName(interfaceName);err!=nil { return false,0,100,fmt.Errorf("probe interface %q is unavailable: %w",interfaceName,err) }
-	if timeoutSeconds<1||timeoutSeconds>3||count<1||count>3{return false,0,100,fmt.Errorf("probe timeout and count must be between 1 and 3")}
-	pingPath,err:=runner.LookPath("ping")
-	if err!=nil { return false,0,100,fmt.Errorf("ping is required for path health checks: %w",err) }
-	args:=[]string{"-n","-q","-c",strconv.Itoa(count),"-W",strconv.Itoa(timeoutSeconds),"-I",interfaceName,target}
-	probeTimeout:=time.Duration(timeoutSeconds*count+2)*time.Second
+	return p.probe(ctx, interfaceName, target, 0, timeoutSeconds, count)
+}
+
+// ProbeTable pins the probe packet to the failover group's managed routing table
+// with a temporary fwmark rule, while retaining the interface binding.
+func (p ICMPFailoverProbeRunner) ProbeTable(ctx context.Context, interfaceName, target string, table, timeoutSeconds, count int) (bool, float64, float64, error) {
+	if table < managedRouteTableMin || table > managedRouteTableMax { return false, 0, 100, fmt.Errorf("failover probe table %d is outside the managed range", table) }
+	return p.probe(ctx, interfaceName, target, table, timeoutSeconds, count)
+}
+
+func (p ICMPFailoverProbeRunner) probe(ctx context.Context, interfaceName, target string, table, timeoutSeconds, count int) (bool, float64, float64, error) {
+	runner := p.Runner
+	if runner == nil { runner = ExecCommandRunner() }
+	if runtime.GOOS != "linux" { return false, 0, 100, fmt.Errorf("path-bound ICMP probes are supported only on Linux") }
+	address, err := netip.ParseAddr(target)
+	if err != nil || address.IsUnspecified() || address.IsMulticast() { return false, 0, 100, fmt.Errorf("probe target must be a unicast IP address") }
+	if !validInterfaceName(interfaceName) { return false, 0, 100, fmt.Errorf("probe interface %q is invalid", interfaceName) }
+	if _, err := net.InterfaceByName(interfaceName); err != nil { return false, 0, 100, fmt.Errorf("probe interface %q is unavailable: %w", interfaceName, err) }
+	if timeoutSeconds < 1 || timeoutSeconds > 3 || count < 1 || count > 3 { return false, 0, 100, fmt.Errorf("probe timeout and count must be between 1 and 3") }
+	pingPath, err := runner.LookPath("ping")
+	if err != nil { return false, 0, 100, fmt.Errorf("ping is required for path health checks: %w", err) }
+	args := []string{"-n", "-q", "-c", strconv.Itoa(count), "-W", strconv.Itoa(timeoutSeconds), "-I", interfaceName}
+	if table > 0 {
+		ipPath, lookupErr := runner.LookPath("ip")
+		if lookupErr != nil { return false, 0, 100, fmt.Errorf("iproute2 is required for table-bound failover probes: %w", lookupErr) }
+		var rawMark [4]byte
+		if _, err := rand.Read(rawMark[:]); err != nil { return false, 0, 100, fmt.Errorf("generate failover probe mark: %w", err) }
+		mark := binary.BigEndian.Uint32(rawMark[:])
+		if mark == 0 { mark = 1 }
+		markValue := fmt.Sprintf("%#x/0xffffffff", mark)
+		family := familyForAddr(address)
+		ruleArgs := []string{"-" + strconv.Itoa(family), "rule", "add", "priority", "1", "fwmark", markValue, "table", strconv.Itoa(table)}
+		if _, err := runner.Run(ctx, ipPath, ruleArgs...); err != nil { return false, 0, 100, fmt.Errorf("select managed failover routing table %d: %w", table, err) }
+		defer func() {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			defer cancel()
+			deleteArgs := []string{"-" + strconv.Itoa(family), "rule", "del", "priority", "1", "fwmark", markValue, "table", strconv.Itoa(table)}
+			if _, cleanupErr := runner.Run(cleanupCtx, ipPath, deleteArgs...); cleanupErr != nil { /* best-effort cleanup; the unique mark prevents affecting other traffic */ }
+		}()
+		args = append(args, "-m", fmt.Sprintf("%#x", mark))
+	}
+	args = append(args, target)
+	probeTimeout := time.Duration(timeoutSeconds*count+2) * time.Second
 	var output []byte
 	var runErr error
-	if timed,ok:=runner.(timedCommandRunner);ok{
-		output,runErr=timed.RunWithTimeout(ctx,probeTimeout,pingPath,args...)
-	}else{
-		probeCtx,cancel:=context.WithTimeout(ctx,probeTimeout)
+	if timed, ok := runner.(timedCommandRunner); ok {
+		output, runErr = timed.RunWithTimeout(ctx, probeTimeout, pingPath, args...)
+	} else {
+		probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
 		defer cancel()
-		output,runErr=runner.Run(probeCtx,pingPath,args...)
+		output, runErr = runner.Run(probeCtx, pingPath, args...)
 	}
-	latency,loss,parseErr:=ParseFailoverProbe(string(output))
-	if parseErr!=nil {
-		if runErr!=nil { return false,0,100,runErr }
-		return false,0,100,parseErr
+	latency, loss, parseErr := ParseFailoverProbe(string(output))
+	if parseErr != nil {
+		if runErr != nil { return false, 0, 100, runErr }
+		return false, 0, 100, parseErr
 	}
-	if loss>=100 {
-		if runErr!=nil { return false,latency,loss,runErr }
-		return false,latency,loss,nil
+	if loss >= 100 {
+		if runErr != nil { return false, latency, loss, runErr }
+		return false, latency, loss, nil
 	}
-	return true,latency,loss,nil
+	return true, latency, loss, nil
 }
 
 func validateManagedFailoverGroup(group ManagedFailoverGroup,routes map[string]ManagedRoute)error {
@@ -86,7 +119,7 @@ func validateManagedFailoverGroup(group ManagedFailoverGroup,routes map[string]M
 	if group.MaxLossPercent<0||group.MaxLossPercent>100{return fmt.Errorf("failover group %q max_loss_percent must be in range 0-100",group.ID)}
 	if group.MaxLatencyMillis<0||group.MaxLatencyMillis>60000{return fmt.Errorf("failover group %q max_latency_millis must be in range 0-60000",group.ID)}
 	if group.FailureThreshold<1||group.FailureThreshold>20||group.RecoveryThreshold<1||group.RecoveryThreshold>20{return fmt.Errorf("failover group %q thresholds must be in range 1-20",group.ID)}
-	if group.PreferredMetric<1||uint64(group.PreferredMetric)>uint64(^uint32(0))||group.StandbyMetric<1||uint64(group.StandbyMetric)>uint64(^uint32(0))||group.PreferredMetric==group.StandbyMetric{return fmt.Errorf("failover group %q requires distinct positive 32-bit metrics",group.ID)}
+	if group.PreferredMetric<1||uint64(group.PreferredMetric)>uint64(^uint32(0))||group.StandbyMetric<1||uint64(group.StandbyMetric)>uint64(^uint32(0))||group.PreferredMetric>=group.StandbyMetric{return fmt.Errorf("failover group %q requires a positive preferred metric lower than its standby metric",group.ID)}
 	active:=group.ActiveRouteID
 	if active==""{active=group.PrimaryRouteID}
 	if active!=group.PrimaryRouteID&&active!=group.BackupRouteID{return fmt.Errorf("failover group %q active_route_id must be primary or backup",group.ID)}
@@ -148,8 +181,14 @@ func (m *Manager) RunFailoverMonitor(ctx context.Context,options FailoverMonitor
 				}
 				primaryResultCh:=make(chan outcome,1)
 				backupResultCh:=make(chan outcome,1)
-				go func(){a,b,c,e:=options.ProbeRunner.Probe(ctx,primary.Device,group.ProbeTarget,group.TimeoutSeconds,group.ProbeCount);primaryResultCh<-outcome{a,b,c,e}}()
-				go func(){a,b,c,e:=options.ProbeRunner.Probe(ctx,backup.Device,group.ProbeTarget,group.TimeoutSeconds,group.ProbeCount);backupResultCh<-outcome{a,b,c,e}}()
+				probePath := func(device string) (bool,float64,float64,error) {
+					if tableProbe, ok := options.ProbeRunner.(interface { ProbeTable(context.Context,string,string,int,int,int)(bool,float64,float64,error) }); ok {
+						return tableProbe.ProbeTable(ctx,device,group.ProbeTarget,primary.Table,group.TimeoutSeconds,group.ProbeCount)
+					}
+					return options.ProbeRunner.Probe(ctx,device,group.ProbeTarget,group.TimeoutSeconds,group.ProbeCount)
+				}
+				go func(){a,b,c,e:=probePath(primary.Device);primaryResultCh<-outcome{a,b,c,e}}()
+				go func(){a,b,c,e:=probePath(backup.Device);backupResultCh<-outcome{a,b,c,e}}()
 				var p,b outcome
 				select{case p=<-primaryResultCh:case <-ctx.Done():return}
 				select{case b=<-backupResultCh:case <-ctx.Done():return}
