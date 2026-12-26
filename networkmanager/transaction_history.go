@@ -146,6 +146,27 @@ func cloneDriverPlans(plans []DriverPlan)[]DriverPlan{
 }
 
 
+// verifyTransactionDesiredState prevents a renamed-but-not-durable desired
+// contract from being treated as committed when the coordinator rolled its
+// drivers back before process exit.
+func verifyTransactionDesiredState(ctx context.Context, coordinator *Coordinator, record TransactionRecord) error {
+	if coordinator == nil || len(record.DriverPlans) != len(coordinator.drivers) {
+		return fmt.Errorf("transaction does not contain a complete driver plan for the configured drivers")
+	}
+	for i, driver := range coordinator.drivers {
+		plan := record.DriverPlans[i]
+		if plan.Driver != driver.Name() { return fmt.Errorf("transaction has a mismatched driver plan at index %d", i) }
+		var err error
+		if planAware, ok := driver.(interface { HealthCheckPlan(context.Context, Contract, DriverPlan) error }); ok {
+			err = planAware.HealthCheckPlan(ctx, record.Desired, plan)
+		} else {
+			err = driver.HealthCheck(ctx, record.Desired)
+		}
+		if err != nil { return fmt.Errorf("driver %s does not match the desired contract: %w", driver.Name(), err) }
+	}
+	return nil
+}
+
 // VerifyInterruptedTransaction only clears a crash-recovery block after every
 // configured driver confirms that the host matches the transaction's previous
 // contract. It never mutates host networking state.
@@ -167,7 +188,8 @@ func (m *Manager) VerifyInterruptedTransaction(ctx context.Context,id string)(Tr
 		}
 	}
 	if record==nil{return TransactionRecoveryStatus{},fmt.Errorf("interrupted network transaction %q is not pending recovery",id)}
-	if contractsPersistedEqual(m.contract,record.Desired)&&record.Phase=="applying"{
+	if contractsPersistedEqualIgnoringReservations(m.contract,record.Desired)&&record.Phase=="applying"{
+		if verifyErr:=verifyTransactionDesiredState(ctx,m.coordinator,*record);verifyErr==nil{
 		record.Phase="committed"
 		record.CompletedAt=time.Now().UTC()
 		record.Result.Committed=true
@@ -179,9 +201,10 @@ func (m *Manager) VerifyInterruptedTransaction(ctx context.Context,id string)(Tr
 		for _,pending:=range m.recoveryPending{if pending.ID!=id{remaining=append(remaining,pending)}}
 		m.recoveryPending=remaining
 		return TransactionRecoveryStatus{TransactionID:id,Phase:record.Phase,StartedAt:record.StartedAt},nil
+		}
 	}
 	featherProxyRevisionRecovery:=false
-	if !contractsPersistedEqual(m.contract,record.Previous) {
+	if !contractsPersistedEqualIgnoringReservations(m.contract,record.Previous) {
 		matches, currentRevision, previousRevision, compareErr := contractsEqualExceptFeatherProxyRevision(m.contract,record.Previous)
 		if compareErr != nil { return TransactionRecoveryStatus{},fmt.Errorf("compare FeatherProxy recovery baseline: %w",compareErr) }
 		if !matches || currentRevision < previousRevision {
@@ -212,6 +235,9 @@ func (m *Manager) VerifyInterruptedTransaction(ctx context.Context,id string)(Tr
 		if healthErr!=nil{return TransactionRecoveryStatus{},fmt.Errorf("driver %s has not returned to the previous contract: %w",driver.Name(),healthErr)}
 	}
 	recovered:=cloneContract(record.Previous)
+	// Built-in listener reservations are configuration-derived and may change
+	// independently of the interrupted transaction. Keep the current startup set.
+	recovered.Reservations=append([]Reservation(nil),m.contract.Reservations...)
 	for _,driver:=range m.coordinator.drivers {
 		if recovery,ok:=driver.(ContractRecovery);ok {
 			var recoveryErr error

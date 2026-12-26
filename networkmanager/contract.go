@@ -739,3 +739,14 @@ func contractsPersistedEqual(a, b Contract) bool {
 	if err != nil { return false }
 	return string(left) == string(right)
 }
+
+// contractsPersistedEqualIgnoringReservations is used only for interrupted
+// transaction recovery: protected reservations are re-derived from the
+// current Wings listener configuration at startup and are not transaction state.
+func contractsPersistedEqualIgnoringReservations(a, b Contract) bool {
+	a = cloneContract(a)
+	b = cloneContract(b)
+	a.Reservations = nil
+	b.Reservations = nil
+	return contractsPersistedEqual(a, b)
+}

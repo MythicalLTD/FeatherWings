@@ -188,15 +188,19 @@ func New(options Options) (*Manager, error) {
 		if historyLoadErr==nil {
 			for _,record:=range records{
 				if record.Phase!="applying"&&record.Phase!="recovery_required"{continue}
-				if record.Phase=="applying"&&contractsPersistedEqual(current,record.Desired){
-					record.Phase="committed"
-					record.Result.Committed=true
-					record.CompletedAt=time.Now().UTC()
-					record.Error=""
-					if err:=upsertTransactionRecord(context.Background(),options.HistoryStore,record);err!=nil{
-						historyLoadErr=fmt.Errorf("complete interrupted committed transaction history: %w",err)
+				if record.Phase=="applying"&&contractsPersistedEqualIgnoringReservations(current,record.Desired){
+					if verifyErr:=verifyTransactionDesiredState(context.Background(),coordinator,record);verifyErr==nil{
+						record.Phase="committed"
+						record.Result.Committed=true
+						record.CompletedAt=time.Now().UTC()
+						record.Error=""
+						if err:=upsertTransactionRecord(context.Background(),options.HistoryStore,record);err!=nil{
+							historyLoadErr=fmt.Errorf("complete interrupted committed transaction history: %w",err)
+						}
+						continue
+					}else{
+						record.Error=fmt.Sprintf("persisted desired contract is not confirmed by live drivers: %v",verifyErr)
 					}
-					continue
 				}
 				recoveryPending=append(recoveryPending,record)
 			}
