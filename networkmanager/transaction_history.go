@@ -187,6 +187,11 @@ func (m *Manager) VerifyInterruptedTransaction(ctx context.Context,id string)(Tr
 		if !matches || currentRevision < previousRevision {
 			return TransactionRecoveryStatus{},fmt.Errorf("current persisted contract does not match the previous contract or a monotonic FeatherProxy rollback baseline for interrupted transaction %q; automatic recovery verification is unsafe",id)
 		}
+		if currentRevision != previousRevision {
+			desiredTopology,topologyErr:=topologyForContract(record.Desired)
+			if topologyErr!=nil{return TransactionRecoveryStatus{},fmt.Errorf("decode interrupted FeatherProxy desired revision: %w",topologyErr)}
+			if currentRevision<=desiredTopology.Revision{return TransactionRecoveryStatus{},fmt.Errorf("persisted FeatherProxy revision %d is not newer than interrupted desired revision %d",currentRevision,desiredTopology.Revision)}
+		}
 		featherProxyRevisionRecovery = currentRevision > previousRevision
 	}
 	if m.coordinator==nil||len(record.DriverPlans)!=len(m.coordinator.drivers){
