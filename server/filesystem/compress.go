@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"emperror.dev/errors"
@@ -90,40 +91,10 @@ func (fs *Filesystem) CompressFiles(ctx context.Context, dir string, name string
 
 	destPath := path.Join(dir, name)
 
-	filesMap := make(map[string]string)
-	for _, file := range validPaths {
-		_, p, closeFd, err := fs.unixFS.SafePath(path.Join(dir, file))
-		if closeFd != nil {
-			defer closeFd()
-		}
-		if err != nil {
-			return nil, "", err
-		}
-
-		// Construct the absolute path on disk for reading the file
-		absolutePath := filepath.Join(fs.Path(), dir, p)
-		// A trailing slash would be treated as an archive destination and would
-		// prefix entries with an extra folder, which also breaks denylist checks.
-		filesMap[absolutePath] = strings.TrimRight(filepath.ToSlash(file), "/")
-	}
-
-	files, err := archives.FilesFromDisk(ctx, nil, filesMap)
+	files, err := fs.filesForArchive(ctx, dir, validPaths, extension != "zip")
 	if err != nil {
 		return nil, "", err
 	}
-
-	// Skip denylisted files inside selected folders, not only the top-level paths.
-	kept := files[:0]
-	for _, file := range files {
-		check := path.Join(dir, file.NameInArchive)
-		if file.IsDir() {
-			check += "/"
-		}
-		if fs.isIgnoredCtx(ctx, check) == nil {
-			kept = append(kept, file)
-		}
-	}
-	files = kept
 	if len(files) == 0 {
 		return nil, "", fmt.Errorf("no valid files to compress")
 	}
@@ -146,36 +117,26 @@ func (fs *Filesystem) CompressFiles(ctx context.Context, dir string, name string
 	}
 
 	// Call the correct archiver
+	var format archives.Archiver
 	switch extension {
 	case "zip":
-		zipper := archives.Zip{}
-		if err := zipper.Archive(ctx, cw, files); err != nil {
-			return fail(err)
-		}
+		format = archives.Zip{}
 	case "tar.bz2", "tbz2":
-		format := archives.CompressedArchive{
-			Compression: archives.Bz2{},
-			Archival:    archives.Tar{},
-		}
-		if err := format.Archive(ctx, cw, files); err != nil {
-			return fail(err)
-		}
+		format = archives.CompressedArchive{Compression: archives.Bz2{}, Archival: archives.Tar{}}
 	case "tar.xz", "txz":
-		format := archives.CompressedArchive{
-			Compression: archives.Xz{},
-			Archival:    archives.Tar{},
-		}
-		if err := format.Archive(ctx, cw, files); err != nil {
-			return fail(err)
-		}
+		format = archives.CompressedArchive{Compression: archives.Xz{}, Archival: archives.Tar{}}
 	default: // tar.gz and fallback
-		format := archives.CompressedArchive{
-			Compression: archives.Gz{},
-			Archival:    archives.Tar{},
-		}
-		if err := format.Archive(ctx, cw, files); err != nil {
-			return fail(err)
-		}
+		format = archives.CompressedArchive{Compression: archives.Gz{}, Archival: archives.Tar{}}
+	}
+	// The archivers write their last bytes when they are closed and drop the error
+	// of that, so check for failed writes separately.
+	w := &errWriter{w: cw}
+	err = format.Archive(ctx, w, files)
+	if werr := w.Err(); werr != nil {
+		err = werr
+	}
+	if err != nil {
+		return fail(err)
 	}
 
 	info, err := cw.Stat()
@@ -183,9 +144,128 @@ func (fs *Filesystem) CompressFiles(ctx context.Context, dir string, name string
 		return fail(err)
 	}
 	if err := cw.Close(); err != nil {
+		_ = fs.unixFS.Remove(destPath)
 		return nil, "", err
 	}
 	return info, mimetype, nil
+}
+
+// filesForArchive returns the files to add to an archive for the given paths,
+// which are relative to dir, including everything inside directories.
+//
+// The server can change its files at any time, so a path that was checked here can
+// be a symlink by the time it is read. Files are therefore only ever opened
+// through the server's filesystem, which does not follow one, and never by their
+// path on the host. Symlinks are stored as links.
+//
+// Named pipes are added without content if pipes is true and left out otherwise.
+// Sockets and devices are always left out.
+func (fs *Filesystem) filesForArchive(ctx context.Context, dir string, paths []string, pipes bool) ([]archives.FileInfo, error) {
+	var files []archives.FileInfo
+	seen := make(map[string]struct{})
+	for _, p := range paths {
+		// A trailing slash would prefix entries with an extra folder.
+		name := path.Clean(strings.TrimRight(filepath.ToSlash(p), "/"))
+		base := path.Join("/", dir, name)
+		if err := fs.walkForArchive(ctx, base, func(dirfd int, entry, relative string, d ufs.DirEntry) error {
+			full := path.Join(base, relative)
+			if _, ok := seen[full]; ok {
+				return nil
+			}
+			seen[full] = struct{}{}
+
+			nameInArchive := path.Join(name, relative)
+			// The contents of dir itself were selected, which go at the top of the archive.
+			if nameInArchive == "." {
+				return nil
+			}
+			// Skip denylisted files inside selected folders, not only the top-level paths.
+			check := full
+			if d.IsDir() {
+				check += "/"
+			}
+			if fs.isIgnoredCtx(ctx, check) != nil {
+				return nil
+			}
+
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			file := archives.FileInfo{FileInfo: info, NameInArchive: nameInArchive}
+			switch mode := info.Mode(); {
+			case mode.IsDir():
+			case mode.IsRegular():
+				file.Open = func() (iofs.File, error) {
+					return fs.unixFS.Open(full)
+				}
+			case mode&iofs.ModeSymlink != 0:
+				if file.LinkTarget, err = fs.unixFS.Readlinkat(dirfd, entry); err != nil {
+					return err
+				}
+			case mode&iofs.ModeNamedPipe != 0 && pipes:
+			default:
+				return nil
+			}
+			files = append(files, file)
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return files, nil
+}
+
+// walkForArchive calls fn for p and everything inside it. Files that are deleted
+// in the meantime are skipped, but p itself has to exist.
+func (fs *Filesystem) walkForArchive(ctx context.Context, p string, fn walkFunc) error {
+	dirfd, name, closeFd, err := fs.unixFS.SafePath(p)
+	defer closeFd()
+	if err != nil {
+		return err
+	}
+	return fs.unixFS.WalkDirat(dirfd, name, func(dirfd int, name, relative string, d ufs.DirEntry, err error) error {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		if err == nil {
+			err = fn(dirfd, name, relative, d)
+		}
+		if relative != "." && errors.Is(err, ufs.ErrNotExist) {
+			return nil
+		}
+		return err
+	})
+}
+
+// errWriter remembers the first error returned by a writer, for code that writes
+// to it but does not report every error.
+type errWriter struct {
+	w io.Writer
+
+	mu  sync.Mutex
+	err error
+}
+
+func (w *errWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.err != nil {
+		return 0, w.err
+	}
+	n, err := w.w.Write(p)
+	if err == nil && n < len(p) {
+		err = io.ErrShortWrite
+	}
+	w.err = err
+	return n, err
+}
+
+// Err returns the first error, if there was one.
+func (w *errWriter) Err() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.err
 }
 
 // openArchiveFS opens an on-disk archive as an io/fs.FS. The caller must invoke cleanup
@@ -304,7 +384,7 @@ func (fs *Filesystem) SpaceAvailableForDecompression(ctx context.Context, dir st
 			return ctx.Err()
 		default:
 		}
-		if len(name) > maxArchiveEntryNameLength {
+		if len(name) > maxArchiveEntryNameLength || len(filepath.Join(dir, name)) > maxArchiveEntryNameLength {
 			return errors.New("filesystem: archive contains an entry with a name that is too long")
 		}
 		if n <= 0 {
@@ -401,6 +481,17 @@ func (fs *Filesystem) ExtractTransfer(ctx context.Context, r io.Reader) error {
 	})
 }
 
+// decompressedName returns the name a single compressed file is written to. The
+// suffix of the format is removed whatever its case. A file without it, such as
+// a gzipped "level.dat", gets a new name: writing to the file that is being read
+// would destroy it.
+func decompressedName(name, ext string) string {
+	if n := len(name) - len(ext); ext != "" && n > 0 && strings.EqualFold(name[n:], ext) && !strings.HasSuffix(name[:n], "/") {
+		return name[:n]
+	}
+	return name + ".decompressed"
+}
+
 type extractStreamOptions struct {
 	// The directory to extract the archive to.
 	Directory string
@@ -429,8 +520,7 @@ func (fs *Filesystem) extractStream(ctx context.Context, opts extractStreamOptio
 			return nil
 		}
 
-		// Strip the compression suffix
-		p := filepath.Join(opts.Directory, strings.TrimSuffix(opts.FileName, opts.Format.Extension()))
+		p := filepath.Join(opts.Directory, decompressedName(opts.FileName, opts.Format.Extension()))
 
 		// Make sure it's not ignored
 		if err := fs.isIgnoredCtx(ctx, p); err != nil {
@@ -455,6 +545,9 @@ func (fs *Filesystem) extractStream(ctx context.Context, opts extractStreamOptio
 	dirModes := make(map[string]ufs.FileMode)
 	if err := ex.Extract(ctx, opts.Reader, func(ctx context.Context, f archives.FileInfo) error {
 		p := filepath.Join(opts.Directory, f.NameInArchive)
+		if len(p) > maxArchiveEntryNameLength {
+			return errors.New("filesystem: archive contains an entry with a name that is too long")
+		}
 		// If it is ignored, just don't do anything with the entry and skip over it.
 		if !opts.KeepDenylist {
 			if err := fs.IsIgnored(p); err != nil {

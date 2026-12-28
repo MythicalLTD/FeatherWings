@@ -1,7 +1,7 @@
 # Stage 1 (Build)
 # Run the builder natively on the build host and let Go cross-compile for the
 # target platform, instead of emulating the whole Go toolchain under QEMU.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS builder
 
 RUN apk add --update --no-cache git make
 WORKDIR /app/

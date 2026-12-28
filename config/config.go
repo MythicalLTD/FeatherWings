@@ -1075,10 +1075,7 @@ func WriteToDisk(c *Configuration) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(c.path, b, 0o600); err != nil {
-		return err
-	}
-	return nil
+	return writeFileAtomic(c.path, b)
 }
 
 // EnsureFeatherUser ensures that the FeatherPanel core user exists on the
@@ -1442,7 +1439,7 @@ func ConfigureTimezone() error {
 				return nil
 			}
 
-			r := regexp.MustCompile(`Time zone: ([\w/]+)`)
+			r := regexp.MustCompile(`Time zone: ([\w/+\-]+)`)
 			matches := r.FindSubmatch(out)
 			if len(matches) != 2 || string(matches[1]) == "" {
 				log.Warn("failed to parse timezone from \"timedatectl\" output, falling back to UTC")
@@ -1454,7 +1451,7 @@ func ConfigureTimezone() error {
 		}
 	}
 
-	_config.System.Timezone = regexp.MustCompile(`(?i)[^a-z_/]+`).ReplaceAllString(_config.System.Timezone, "")
+	_config.System.Timezone = regexp.MustCompile(`(?i)[^a-z0-9_/+\-]+`).ReplaceAllString(_config.System.Timezone, "")
 	_, err := time.LoadLocation(_config.System.Timezone)
 
 	return errors.WithMessage(err, fmt.Sprintf("the supplied timezone %s is invalid", _config.System.Timezone))

@@ -3,6 +3,7 @@ package cron
 import (
 	"context"
 	"net/http"
+	"slices"
 
 	"emperror.dev/errors"
 	"github.com/apex/log"
@@ -100,21 +101,55 @@ func deleteActivity(ctx context.Context, ids []int) error {
 }
 
 // pruneActivity deletes the oldest stored activity once there is more than max.
+// It is taken from the servers with the most activity, so that one busy server
+// does not push out the unsent activity of the others.
 func pruneActivity(ctx context.Context, max int64) error {
 	db := database.Instance().WithContext(ctx)
-	var count int64
-	if tx := db.Model(&models.Activity{}).Count(&count); tx.Error != nil {
+	var servers []struct {
+		Server string
+		Count  int64
+	}
+	tx := db.Model(&models.Activity{}).Select("server, COUNT(*) AS count").Group("server").Scan(&servers)
+	if tx.Error != nil {
 		return errors.WithStack(tx.Error)
 	}
-	if count <= max {
-		return nil
+
+	counts := make([]int64, len(servers))
+	for i, s := range servers {
+		counts[i] = min(s.Count, models.MaxStoredActivityPerServer)
 	}
-	excess := count - max
-	oldest := db.Model(&models.Activity{}).Select("id").Order("id ASC").Limit(int(excess))
-	if tx := db.Where("id IN (?)", oldest).Delete(&models.Activity{}); tx.Error != nil {
-		return errors.WithStack(tx.Error)
+	limit := sharedLimit(counts, max)
+
+	var deleted int64
+	for i, s := range servers {
+		keep := min(counts[i], limit)
+		if s.Count <= keep {
+			continue
+		}
+		n, err := models.PruneServerActivity(db, s.Server, keep)
+		if err != nil {
+			return errors.WithStack(err)
+		}
+		deleted += n
 	}
-	log.WithField("subsystem", "cron").WithField("deleted", excess).
-		Warn("deleted the oldest stored activity events because too many are waiting to be sent")
+	if deleted > 0 {
+		log.WithField("subsystem", "cron").WithField("deleted", deleted).
+			Warn("deleted the oldest stored activity events because too many are waiting to be sent")
+	}
 	return nil
+}
+
+// sharedLimit returns the highest limit for each of the counts with which they
+// add up to no more than max.
+func sharedLimit(counts []int64, max int64) int64 {
+	sorted := slices.Sorted(slices.Values(counts))
+	remaining := max
+	for i, c := range sorted {
+		share := remaining / int64(len(sorted)-i)
+		if c > share {
+			return share
+		}
+		remaining -= c
+	}
+	return max
 }

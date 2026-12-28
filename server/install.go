@@ -258,7 +258,12 @@ func (s *Server) IsInProtectedState() bool {
 
 // RemoveContainer removes the installation container for the server.
 func (ip *InstallationProcess) RemoveContainer() error {
-	err := ip.client.ContainerRemove(ip.Server.Context(), ip.Server.ID()+"_installer", container.RemoveOptions{
+	// The server's context is canceled when it is deleted, and the container has to
+	// be removed then too.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ip.Server.Context()), 30*time.Second)
+	defer cancel()
+
+	err := ip.client.ContainerRemove(ctx, ip.Server.ID()+"_installer", container.RemoveOptions{
 		RemoveVolumes: true,
 		Force:         true,
 	})

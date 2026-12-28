@@ -29,6 +29,35 @@ var wingsBootTime = time.Now()
 var denylist sync.Map
 var userDenylist sync.Map
 
+// denylistRetention is how long a denied token is remembered. It is far longer
+// than the Panel's tokens are valid for.
+const denylistRetention = 7 * 24 * time.Hour
+
+var denylistSweep struct {
+	sync.Mutex
+	last time.Time
+}
+
+// sweepDenylists forgets, at most once an hour, what was denied so long ago that
+// the tokens have expired.
+func sweepDenylists(now time.Time) {
+	denylistSweep.Lock()
+	defer denylistSweep.Unlock()
+	if now.Sub(denylistSweep.last) < time.Hour {
+		return
+	}
+	denylistSweep.last = now
+	for _, m := range []*sync.Map{&denylist, &userDenylist} {
+		m.Range(func(k, v any) bool {
+			if now.Sub(v.(time.Time)) > denylistRetention {
+				// Keep it if it was denied again in the meantime.
+				m.CompareAndDelete(k, v)
+			}
+			return true
+		})
+	}
+}
+
 // Adds a JTI to the denylist by marking any JWTs generated before the current time as
 // being invalid if they use the same JTI.
 //
@@ -36,7 +65,9 @@ var userDenylist sync.Map
 func DenyJTI(jti string) {
 	log.WithField("jti", jti).Debugf("adding \"%s\" to JTI denylist", jti)
 
-	denylist.Store(jti, time.Now())
+	now := time.Now()
+	denylist.Store(jti, now)
+	sweepDenylists(now)
 }
 
 // DenyForServer adds a user UUID to the denylist marking any existing JWTs issued
@@ -44,7 +75,9 @@ func DenyJTI(jti string) {
 func DenyForServer(s string, u string) {
 	log.WithField("user_uuid", u).WithField("server_uuid", s).Debugf("denying all JWTs created at or before current time for user \"%s\"", u)
 
-	userDenylist.Store(strings.Join([]string{s, u}, ":"), time.Now())
+	now := time.Now()
+	userDenylist.Store(strings.Join([]string{s, u}, ":"), now)
+	sweepDenylists(now)
 }
 
 // Checks if a user-bound JWT has been denied because it was issued before Wings

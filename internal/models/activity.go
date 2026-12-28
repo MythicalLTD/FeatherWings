@@ -3,10 +3,61 @@ package models
 import (
 	"net"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"gorm.io/gorm"
 )
+
+const (
+	// MaxStoredActivityPerServer is the most activity kept for one server while it
+	// waits to be sent. Once there is more, the oldest is deleted.
+	MaxStoredActivityPerServer int64 = 10_000
+	// activityPruneInterval is how many events are stored for a server between
+	// checks of that limit.
+	activityPruneInterval = 256
+)
+
+// activityInserts counts the events stored for each server.
+var activityInserts sync.Map
+
+// StoreActivity saves the activity and, every so often, deletes the server's
+// oldest activity if too much of it is stored.
+func StoreActivity(db *gorm.DB, a *Activity) error {
+	if tx := db.Create(a); tx.Error != nil {
+		return tx.Error
+	}
+	v, ok := activityInserts.Load(a.Server)
+	if !ok {
+		v, _ = activityInserts.LoadOrStore(a.Server, &atomic.Uint64{})
+	}
+	if v.(*atomic.Uint64).Add(1)%activityPruneInterval != 0 {
+		return nil
+	}
+	_, err := PruneServerActivity(db, a.Server, MaxStoredActivityPerServer)
+	return err
+}
+
+// ForgetServerActivity drops what is kept in memory for a deleted server.
+func ForgetServerActivity(server string) {
+	activityInserts.Delete(server)
+}
+
+// PruneServerActivity deletes the oldest stored activity of the server once
+// there is more than limit, and returns how much was deleted.
+func PruneServerActivity(db *gorm.DB, server string, limit int64) (int64, error) {
+	var count int64
+	if tx := db.Model(&Activity{}).Where("server = ?", server).Count(&count); tx.Error != nil {
+		return 0, tx.Error
+	}
+	if count <= limit {
+		return 0, nil
+	}
+	oldest := db.Model(&Activity{}).Select("id").Where("server = ?", server).Order("id ASC").Limit(int(count - limit))
+	tx := db.Where("id IN (?)", oldest).Delete(&Activity{})
+	return tx.RowsAffected, tx.Error
+}
 
 type Event string
 

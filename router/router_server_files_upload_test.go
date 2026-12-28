@@ -66,6 +66,7 @@ type uploadTest struct {
 	url  string
 	root string
 	read *atomic.Int64
+	srv  *server.Server
 }
 
 // newUploadTest starts the router with one server whose files live in a
@@ -106,7 +107,7 @@ func newUploadTest(t *testing.T, uploadLimit int64, diskLimit int64) *uploadTest
 	}))
 	t.Cleanup(srv.Close)
 
-	return &uploadTest{url: srv.URL, root: s.Filesystem().Path(), read: read}
+	return &uploadTest{url: srv.URL, root: s.Filesystem().Path(), read: read, srv: s}
 }
 
 func (u *uploadTest) token(t *testing.T) string {

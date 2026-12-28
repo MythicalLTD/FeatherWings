@@ -103,6 +103,8 @@ func (b *LocalBackup) Generate(ctx context.Context, fsys *filesystem.Filesystem,
 		}
 	}
 	if err := a.Create(ctx, b.Path()); err != nil {
+		// Don't leave a part of the backup behind.
+		_ = b.Remove()
 		return nil, err
 	}
 	b.log().Info("created backup successfully")

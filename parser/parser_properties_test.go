@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -53,5 +54,22 @@ func TestPropertiesMalformedReferenceIsKept(t *testing.T) {
 	require.Contains(t, got, "a=${b}\n")
 	require.Contains(t, got, "b=${a}\n")
 	require.Contains(t, got, "c=${unclosed\n")
+	require.Contains(t, got, "server-port=25565\n")
+}
+
+func TestPropertiesValueKeepsItsOwnQuotes(t *testing.T) {
+	got := parseProperties(t, "motd=say \"hi\"\nname=\"quoted\"\n", `[]`)
+
+	require.Contains(t, got, `motd=say \"hi\"`+"\n")
+	require.Contains(t, got, `name=\"quoted\"`+"\n")
+	// Writing the file again does not change it.
+	require.Equal(t, got, parseProperties(t, got, `[]`))
+}
+
+func TestPropertiesLongFirstLine(t *testing.T) {
+	long := strings.Repeat("a", 200_000)
+	got := parseProperties(t, "motd="+long+"\n", `[{"match":"server-port","replace_with":"25565"}]`)
+
+	require.Contains(t, got, "motd="+long+"\n")
 	require.Contains(t, got, "server-port=25565\n")
 }

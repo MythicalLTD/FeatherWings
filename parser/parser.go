@@ -636,6 +636,7 @@ func (f *ConfigurationFile) parsePropertiesFile(file ufs.File) error {
 
 	s := bytes.NewBuffer(nil)
 	scanner := bufio.NewScanner(bytes.NewReader(b))
+	scanner.Buffer(make([]byte, 0, 64*1024), maxConfigFileSize)
 	// Scan until we hit a line that is not a comment that actually has content
 	// on it. Keep appending the comments until that time.
 	for scanner.Scan() {
@@ -686,7 +687,9 @@ func (f *ConfigurationFile) parsePropertiesFile(file ufs.File) error {
 		//
 		// See the docblock for this function for more details, do not change this
 		// or you'll cause a flood of new issue reports no one wants to deal with.
-		s.WriteString(key + "=" + strings.Trim(strconv.QuoteToASCII(value), "\"") + "\n")
+		// Only the quotes QuoteToASCII adds are removed, the value can end in one too.
+		quoted := strconv.QuoteToASCII(value)
+		s.WriteString(key + "=" + quoted[1:len(quoted)-1] + "\n")
 	}
 
 	return rewrite(file, s.Bytes())

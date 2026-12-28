@@ -206,6 +206,13 @@ func postServerCommands(c *gin.Context) {
 		return
 	}
 
+	if len(data.Commands) > maxCommands {
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{
+			"error": "Too many commands were provided in a single request.",
+		})
+		return
+	}
+
 	for _, command := range data.Commands {
 		if err := s.Environment.SendCommand(command); err != nil {
 			s.Log().WithFields(log.Fields{"command": command, "error": err}).Warn("failed to send command to server instance")

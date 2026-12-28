@@ -151,6 +151,11 @@ func newStateReportServer(t *testing.T, client *stateReportClient, state string)
 		t.Fatal(err)
 	}
 	t.Cleanup(s.CtxCancel)
+	// Crashes are handled in the background, which can still be going on when the
+	// next test changes the global configuration. Turn it off for the server too, so
+	// that it does not try to restart it then.
+	s.cfg.crashDetectionFromPanel = true
+	s.cfg.CrashDetectionEnabled = false
 	env := &stateReportEnvironment{state: state, bus: events.NewBus()}
 	s.Environment = env
 	s.resources.State.Store(state)

@@ -7,6 +7,7 @@
 package ufs
 
 import (
+	"errors"
 	"fmt"
 	iofs "io/fs"
 	"os"
@@ -16,6 +17,14 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// ErrWalkTooDeep is reported by WalkDirat for a directory that is nested too
+// deeply to be read.
+var ErrWalkTooDeep = errors.New("ufs: directories are nested too deeply")
+
+// maxWalkDepth is how many levels of directories WalkDirat goes down. It keeps one
+// file descriptor open for each of them.
+const maxWalkDepth = 256
+
 type WalkDiratFunc func(dirfd int, name, relative string, d DirEntry, err error) error
 
 func (fs *UnixFS) WalkDirat(dirfd int, name string, fn WalkDiratFunc) error {
@@ -24,7 +33,7 @@ func (fs *UnixFS) WalkDirat(dirfd int, name string, fn WalkDiratFunc) error {
 		err = fn(dirfd, name, ".", nil, err)
 	} else {
 		b := newScratchBuffer()
-		err = fs.walkDir(b, dirfd, name, ".", iofs.FileInfoToDirEntry(info), fn)
+		err = fs.walkDir(b, 0, dirfd, name, ".", iofs.FileInfoToDirEntry(info), fn)
 	}
 	if err == SkipDir || err == SkipAll {
 		return nil
@@ -32,10 +41,18 @@ func (fs *UnixFS) WalkDirat(dirfd int, name string, fn WalkDiratFunc) error {
 	return err
 }
 
-func (fs *UnixFS) walkDir(b []byte, parentfd int, name, relative string, d DirEntry, walkDirFn WalkDiratFunc) error {
+func (fs *UnixFS) walkDir(b []byte, depth int, parentfd int, name, relative string, d DirEntry, walkDirFn WalkDiratFunc) error {
 	if err := walkDirFn(parentfd, name, relative, d, nil); err != nil || !d.IsDir() {
 		if err == SkipDir && d.IsDir() {
 			// Successfully skipped directory.
+			err = nil
+		}
+		return err
+	}
+
+	if depth >= maxWalkDepth {
+		err := walkDirFn(parentfd, name, relative, d, ErrWalkTooDeep)
+		if err == SkipDir {
 			err = nil
 		}
 		return err
@@ -82,7 +99,7 @@ func (fs *UnixFS) walkDir(b []byte, parentfd int, name, relative string, d DirEn
 		} else {
 			rel = path.Join(relative, name)
 		}
-		if err := fs.walkDir(b, dirfd, name, rel, d1, walkDirFn); err != nil {
+		if err := fs.walkDir(b, depth+1, dirfd, name, rel, d1, walkDirFn); err != nil {
 			if err == SkipDir {
 				break
 			}

@@ -31,6 +31,9 @@ const (
 	sftpAttributeExtended     = 1 << 31
 	// maxOpenFiles is the number of files a session may have open at once.
 	maxOpenFiles = 64
+	// maxOpenDirs is the number of directory listings a session may have open at
+	// once. Each keeps all of the directory's entries in memory.
+	maxOpenDirs = 16
 )
 
 type Handler struct {
@@ -42,6 +45,7 @@ type Handler struct {
 	logger      *log.Entry
 	ro          bool
 	open        atomic.Int32
+	openDirs    atomic.Int32
 	// ignoredBase are the user's ignored_files patterns from the Panel when the
 	// session was authenticated; authAt is when that happened. Patterns the
 	// Panel pushes later replace them (see userIgnore).
@@ -57,6 +61,27 @@ func (h *Handler) openFile() *openFile {
 		return nil
 	}
 	return &openFile{release: func() { h.open.Add(-1) }}
+}
+
+// openDir returns a slot for a directory listing opened by the session, or nil if
+// too many are open already.
+func (h *Handler) openDir() *openFile {
+	if h.openDirs.Add(1) > maxOpenDirs {
+		h.openDirs.Add(-1)
+		return nil
+	}
+	return &openFile{release: func() { h.openDirs.Add(-1) }}
+}
+
+// dirListing is an open directory listing, which holds a slot until it is closed.
+type dirListing struct {
+	ListerAt
+	slot *openFile
+}
+
+func (l dirListing) Close() error {
+	l.slot.close()
+	return nil
 }
 
 // openFile is a session's slot for an open file, released when it is closed.
@@ -491,8 +516,13 @@ func (h *Handler) Filelist(request *sftp.Request) (sftp.ListerAt, error) {
 
 	switch request.Method {
 	case "List":
+		slot := h.openDir()
+		if slot == nil {
+			return nil, sftp.ErrSSHFxFailure
+		}
 		entries, err := h.fs.ReadDirStat(request.Filepath)
 		if err != nil {
+			slot.close()
 			h.logger.WithField("source", request.Filepath).WithField("error", err).Error("error while listing directory")
 			return nil, sftp.ErrSSHFxFailure
 		}
@@ -506,7 +536,7 @@ func (h *Handler) Filelist(request *sftp.Request) (sftp.ListerAt, error) {
 				visible = append(visible, e)
 			}
 		}
-		return ListerAt(visible), nil
+		return dirListing{ListerAt: visible, slot: slot}, nil
 	case "Stat":
 		st, err := h.fs.Stat(request.Filepath)
 		if err != nil {

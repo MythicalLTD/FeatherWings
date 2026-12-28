@@ -3,7 +3,6 @@
 package filesystem
 
 import (
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -137,7 +136,7 @@ func (fs *Filesystem) refreshDiskUsage() (int64, error) {
 	fs.lookupMu.Lock()
 	defer fs.lookupMu.Unlock()
 
-	if fs.lastLookupTime.Get().After(time.Now().Add(time.Second * fs.diskCheckInterval * -1)) {
+	if fs.lastLookupTime.Get().After(time.Now().Add(-fs.diskCheckInterval)) {
 		return fs.unixFS.Usage(), nil
 	}
 	return fs.walkDiskUsage()
@@ -191,6 +190,12 @@ func (fs *Filesystem) walkDiskUsage() (int64, error) {
 		// never lower the usage because of one.
 		usage = max(usage, fs.unixFS.Usage())
 	}
+	// Files in directories that are too deep to be read are not counted, so treat the
+	// server as being over its limit until they are deleted. Otherwise, they could be
+	// used to get around it.
+	if limit := fs.MaxDisk(); limit > 0 && errors.Is(err, ufs.ErrWalkTooDeep) {
+		usage = max(usage, limit+1)
+	}
 	fs.unixFS.SetUsage(usage)
 	fs.walking = false
 	fs.mu.Unlock()
@@ -206,7 +211,8 @@ func (fs *Filesystem) DirectorySize(root string) (int64, error) {
 		return 0, err
 	}
 
-	var hardLinks []uint64
+	hardLinks := make(map[uint64]struct{})
+	var tooDeep bool
 	var size atomic.Int64
 
 	err = fs.unixFS.WalkDirat(dirfd, name, func(dirfd int, name, _ string, d ufs.DirEntry, err error) error {
@@ -215,6 +221,11 @@ func (fs *Filesystem) DirectorySize(root string) (int64, error) {
 		if err != nil {
 			if errors.Is(err, ufs.ErrNotExist) {
 				return nil
+			}
+			// Still count everything else.
+			if errors.Is(err, ufs.ErrWalkTooDeep) {
+				tooDeep = true
+				return ufs.SkipDir
 			}
 			return errors.Wrap(err, "walkdirat err")
 		}
@@ -238,17 +249,19 @@ func (fs *Filesystem) DirectorySize(root string) (int64, error) {
 		var sysFileInfo = info.Sys().(*unix.Stat_t)
 		if sysFileInfo.Nlink > 1 {
 			// Hard links have the same inode number
-			if slices.Contains(hardLinks, sysFileInfo.Ino) {
+			if _, ok := hardLinks[sysFileInfo.Ino]; ok {
 				// Don't add hard links size twice
 				return nil
-			} else {
-				hardLinks = append(hardLinks, sysFileInfo.Ino)
 			}
+			hardLinks[sysFileInfo.Ino] = struct{}{}
 		}
 
 		size.Add(info.Size())
 		return nil
 	})
+	if err == nil && tooDeep {
+		err = ufs.ErrWalkTooDeep
+	}
 	return size.Load(), errors.WrapIf(err, "server/filesystem: directorysize: failed to walk directory")
 }
 
