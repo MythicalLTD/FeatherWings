@@ -6121,7 +6121,9 @@ const docTemplate = `{
         "/download/directory": {
             "get": {
                 "produces": [
-                    "application/gzip"
+                    "application/gzip",
+                    "application/x-tar",
+                    "application/zip"
                 ],
                 "tags": [
                     "Downloads"
@@ -6543,20 +6545,20 @@ const docTemplate = `{
         "backup.AdapterType": {
             "type": "string",
             "enum": [
-                "kopia",
                 "restic",
                 "wings",
                 "s3",
                 "pbs",
-                "resumable"
+                "resumable",
+                "kopia"
             ],
             "x-enum-varnames": [
-                "KopiaAdapter",
                 "ResticAdapter",
                 "LocalBackupAdapter",
                 "S3BackupAdapter",
                 "PBSBackupAdapter",
-                "ResumableBackupAdapter"
+                "ResumableBackupAdapter",
+                "KopiaAdapter"
             ]
         },
         "bandwidth.Config": {

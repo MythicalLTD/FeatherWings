@@ -115,20 +115,20 @@ definitions:
     type: object
   backup.AdapterType:
     enum:
-    - kopia
     - restic
     - wings
     - s3
     - pbs
     - resumable
+    - kopia
     type: string
     x-enum-varnames:
-    - KopiaAdapter
     - ResticAdapter
     - LocalBackupAdapter
     - S3BackupAdapter
     - PBSBackupAdapter
     - ResumableBackupAdapter
+    - KopiaAdapter
   bandwidth.Config:
     properties:
       bonus_bytes:
@@ -7151,6 +7151,8 @@ paths:
         type: string
       produces:
       - application/gzip
+      - application/x-tar
+      - application/zip
       responses:
         "200":
           description: OK
