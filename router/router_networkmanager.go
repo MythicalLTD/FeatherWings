@@ -3,7 +3,6 @@ package router
 import (
 	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/mythicalltd/featherwings/firewall/allocfw"
@@ -295,7 +294,7 @@ func postNetworkManagerTransactionRollback(c *gin.Context) {
  result,err:=manager.RollbackTransaction(c.Request.Context(),c.Param("id"))
  if err!=nil {
   status:=http.StatusConflict
-  if strings.Contains(err.Error(),"not found") { status=http.StatusNotFound }
+  if errors.Is(err,networkmanager.ErrTransactionNotFound) { status=http.StatusNotFound }
   c.AbortWithStatusJSON(status,ErrorResponse{Error:err.Error()});return
  }
  c.JSON(http.StatusOK,result)

@@ -79,6 +79,7 @@ func (r *fakeIPCommandRunner) runJSON(args []string)([]byte,error){
 }
 
 func (r *fakeIPCommandRunner) runFamily(family int,args []string)([]byte,error){
+	if len(args)>0&&args[0]=="-N"{args=args[1:]}
 	if len(args)>=5&&args[0]=="-j"&&args[1]=="route"&&args[2]=="show"&&args[3]=="table"&&args[4]=="all"{
 		if family==4{return marshalFake(r.routes4)}
 		return marshalFake(r.routes6)

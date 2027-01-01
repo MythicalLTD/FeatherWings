@@ -15,6 +15,7 @@ import (
 )
 
 var ErrTransactionNotPendingRecovery = errors.New("network transaction is not pending recovery")
+var ErrTransactionNotFound = errors.New("network transaction not found")
 
 const transactionHistoryVersion = 1
 const maxTransactionHistoryEntries = 100
@@ -389,7 +390,7 @@ func (m *Manager) RollbackTransaction(ctx context.Context,id string)(Transaction
  var record TransactionRecord
  found:=false
  for _,candidate:=range records { if candidate.ID==id { record=candidate;found=true;break } }
- if !found { return TransactionResult{},fmt.Errorf("network transaction %q not found",id) }
+ if !found { return TransactionResult{},fmt.Errorf("%w: %q",ErrTransactionNotFound,id) }
  if !record.Result.Committed { return TransactionResult{},fmt.Errorf("network transaction %q did not commit",id) }
  current:=cloneContract(m.contract)
  // Reconstruct the only permitted intermediate state from the committed
@@ -426,7 +427,15 @@ func (m *Manager) RollbackTransaction(ctx context.Context,id string)(Transaction
  }
  intermediate.FailoverGroups=keptFailovers
  atDesired:=contractsPersistedEqualIgnoringReservations(current,record.Desired)
+ if !atDesired{
+  matches,currentRevision,desiredRevision,compareErr:=contractsEqualExceptFeatherProxyRevision(current,record.Desired)
+  atDesired=compareErr==nil&&matches&&currentRevision>desiredRevision
+ }
  atDrainedStage:=len(removedRoutes)>0&&contractsPersistedEqualIgnoringReservations(current,intermediate)
+ if len(removedRoutes)>0&&!atDrainedStage{
+  matches,currentRevision,stageRevision,compareErr:=contractsEqualExceptFeatherProxyRevision(current,intermediate)
+  atDrainedStage=compareErr==nil&&matches&&currentRevision>stageRevision
+ }
  if !atDesired&&!atDrainedStage{
   return TransactionResult{},fmt.Errorf("network contract changed since transaction %q; refusing stale rollback",id)
  }
