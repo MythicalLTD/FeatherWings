@@ -37,6 +37,12 @@ type ContractRecovery interface {
 	RecoverContract(context.Context, Contract, []DriverPlan) (Contract, error)
 }
 
+// ContractRecoveryRepairer performs explicitly authorized, potentially mutating
+// repair before the read-only recovery verification step.
+type ContractRecoveryRepairer interface {
+	RepairRecoveryPlan(context.Context, Contract, DriverPlan) error
+}
+
 type Driver interface {
 	Name() string
 	Plan(context.Context, Contract, Contract) (DriverPlan, error)

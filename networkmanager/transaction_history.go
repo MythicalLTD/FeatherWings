@@ -534,3 +534,35 @@ func (m *Manager) RollbackTransaction(ctx context.Context,id string)(Transaction
  allowed = append(allowed, topologyApprovals...)
  return m.applyContractLocked(ctx,nil,rollbackTarget,allowed)
 }
+
+// RepairInterruptedTransaction performs an explicitly requested mutating repair,
+// then runs the ordinary read-only verification and protected-listener refresh.
+func (m *Manager) RepairInterruptedTransaction(ctx context.Context,id string)(TransactionRecoveryStatus,error){
+	if ctx==nil{ctx=context.Background()}
+	if m==nil{return TransactionRecoveryStatus{},fmt.Errorf("network manager is unavailable")}
+	var repairErr error
+	func(){
+		unlockAllocations,err:=LockAllocationMutationContext(ctx)
+		if err!=nil{repairErr=err;return}
+		defer unlockAllocations()
+		if err:=waitForContextLock(ctx,m.mu.TryLock);err!=nil{repairErr=err;return}
+		defer m.mu.Unlock()
+		var record *TransactionRecord
+		for i:=range m.recoveryPending{if m.recoveryPending[i].ID==id{snapshot:=m.recoveryPending[i];record=&snapshot;break}}
+		if record==nil{repairErr=fmt.Errorf("%w: %q",ErrTransactionNotPendingRecovery,id);return}
+		if m.coordinator==nil{repairErr=fmt.Errorf("network transaction coordinator is unavailable for repair");return}
+		for _,plan:=range record.DriverPlans{
+			for _,driver:=range m.coordinator.drivers{
+				if driver.Name()!=plan.Driver{continue}
+				if repairer,ok:=driver.(ContractRecoveryRepairer);ok{
+					if err:=repairer.RepairRecoveryPlan(ctx,record.Previous,plan);err!=nil{repairErr=fmt.Errorf("repair driver %s: %w",driver.Name(),err);return}
+				}
+				break
+			}
+			if repairErr!=nil{return}
+		}
+	}()
+	if repairErr!=nil{return TransactionRecoveryStatus{},repairErr}
+	return m.VerifyInterruptedTransaction(ctx,id)
+}
+

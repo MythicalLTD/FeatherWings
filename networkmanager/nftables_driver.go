@@ -150,6 +150,31 @@ func (d *NFTablesDriver) HealthCheckPlan(ctx context.Context, desired Contract, 
 	return d.verifyTable(ctx, path, desired)
 }
 
+// RepairRecoveryPlan is the explicit mutating counterpart to RecoveryCheckPlan.
+// It seals a known pending baseline or rolls back a known interrupted desired batch.
+func (d *NFTablesDriver) RepairRecoveryPlan(ctx context.Context,previous Contract,plan DriverPlan)error{
+	if len(plan.Changes)==0{return d.HealthCheck(ctx,previous)}
+	payload,err:=decodeNFTPlan(plan);if err!=nil{return err}
+	path,err:=d.runner.LookPath("nft");if err!=nil{return fmt.Errorf("locate nftables for recovery repair: %w",err)}
+	if err:=d.verifyTable(ctx,path,previous);err==nil{return nil}
+	snapshot,structureErr:=d.verifyTableStructure(ctx,path,previous)
+	if structureErr==nil&&snapshot.StoredSemanticFingerprint=="pending:"+mustNFTContractFingerprint(previous){
+		if err:=d.sealTableFingerprint(ctx,path,previous);err!=nil{return fmt.Errorf("seal restored nftables baseline: %w",err)}
+		return d.verifyTable(ctx,path,previous)
+	}
+	if err:=d.verifyTable(ctx,path,payload.Desired);err!=nil{
+		snapshot,structureErr:=d.verifyTableStructure(ctx,path,payload.Desired)
+		if structureErr!=nil||snapshot.StoredSemanticFingerprint!="pending:"+mustNFTContractFingerprint(payload.Desired){
+			return fmt.Errorf("nftables is not at a recoverable previous or desired baseline: %w",err)
+		}
+		if err:=d.sealTableFingerprint(ctx,path,payload.Desired);err!=nil{return fmt.Errorf("seal interrupted nftables desired batch: %w",err)}
+	}
+	token,err:=json.Marshal(nftRollbackToken{Previous:payload.Previous,Desired:payload.Desired})
+	if err!=nil{return fmt.Errorf("encode nftables recovery rollback token: %w",err)}
+	if err:=d.Rollback(ctx,plan,RollbackToken(token));err!=nil{return fmt.Errorf("repair interrupted nftables batch: %w",err)}
+	return d.verifyTable(ctx,path,previous)
+}
+
 func (d *NFTablesDriver) RecoveryCheckPlan(ctx context.Context, previous Contract, plan DriverPlan) error {
 	path, err := d.runner.LookPath("nft")
 	if err != nil { return fmt.Errorf("locate nftables for recovery: %w", err) }
