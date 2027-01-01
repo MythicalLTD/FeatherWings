@@ -198,6 +198,13 @@ func ValidateContract(contract Contract, localNodeID ...string) error {
 
 	effectiveReservations, err := EffectiveReservations(contract, localNodeID...)
 	if err != nil { return fmt.Errorf("derive effective protected listeners: %w", err) }
+	// Persistence validation has no host identity. Do not treat listeners on
+	// remote FeatherProxy nodes as local firewall/NAT protection targets.
+	if len(localNodeID)==0||strings.TrimSpace(localNodeID[0])==""{
+		scoped:=effectiveReservations[:0]
+		for _,reservation:=range effectiveReservations{if reservation.Owner!="featherproxy"{scoped=append(scoped,reservation)}}
+		effectiveReservations=scoped
+	}
 
 	firewallIDs:=make(map[string]struct{},len(contract.ManagedFirewallRules))
 	for _,rule:=range contract.ManagedFirewallRules{
@@ -543,6 +550,27 @@ func equalStrings(left, right []string) bool {
 	if len(left) != len(right) { return false }
 	for i := range left { if left[i] != right[i] { return false } }
 	return true
+}
+
+func validateContractProtectedListeners(contract Contract,reservations []Reservation)error{
+	for _,rule:=range contract.ManagedFirewallRules{
+		if (rule.Direction!="input"&&rule.Direction!="output")||(rule.Action!="drop"&&rule.Action!="reject"){continue}
+		for _,reservation:=range reservations{
+			if rule.Protocol!=""&&rule.Protocol!=reservation.Protocol{continue}
+			address,port:=rule.Destination,rule.DestinationPort
+			if rule.Direction=="output"{address,port=rule.Source,rule.SourcePort}
+			if port>0&&port!=reservation.Port{continue}
+			if rule.Family!=0&&!firewallFamilyMayMatchReservation(rule.Family,reservation){continue}
+			if firewallDestinationMayMatchReservation(address,reservation){return fmt.Errorf("managed firewall rule %q could block protected listener %q",rule.ID,reservation.Name)}
+		}
+	}
+	for _,rule:=range contract.ManagedNATRules{
+		for _,reservation:=range reservations{
+			if reservationOverlaps(reservation,rule.PublicAddress,rule.PublicPort,rule.Protocol){return fmt.Errorf("managed NAT rule %q public listener conflicts with protected port %q",rule.ID,reservation.Name)}
+			if reservationOverlaps(reservation,rule.TargetAddress,rule.TargetPort,rule.Protocol){return fmt.Errorf("managed NAT rule %q target conflicts with protected port %q",rule.ID,reservation.Name)}
+		}
+	}
+	return nil
 }
 
 func reservationOverlaps(reservation Reservation, address string, port int, protocol Protocol) bool {

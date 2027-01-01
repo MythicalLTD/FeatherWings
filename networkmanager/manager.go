@@ -345,6 +345,7 @@ func (m *Manager) Status(ctx context.Context)(Status,error){
  	effective = preserveReservationResolutions(m.protected, effective)
  	effective, err = resolveReservationAddresses(ctx, effective)
  	if err != nil { return PreparedTransaction{}, fmt.Errorf("resolve effective protected listeners: %w", err) }
+ 	if err:=validateContractProtectedListeners(desired,effective);err!=nil{return PreparedTransaction{},fmt.Errorf("validate firewall and NAT against confirmed protected listeners: %w",err)}
  	if err := validateEffectiveReservationOverlaps(effective, localNodeID); err != nil { return PreparedTransaction{}, fmt.Errorf("resolved protected listeners conflict: %w", err) }
  	previousByIdentity := make([]Reservation, 0, len(m.protected))
  	for _, reservation := range m.protected { previousByIdentity = append(previousByIdentity, reservation) }
@@ -479,6 +480,7 @@ func (m *Manager) applyContractLocked(ctx context.Context, coordinator *Coordina
 	effective=preserveLiveProxyReservations(m.protected,effective,len(desired.FeatherProxyTopology)==0&&len(allowedRemovals)==0)
 	effective=preserveReservationResolutions(m.protected,effective)
 	effective,err=resolveReservationAddresses(ctx,effective);if err!=nil{return TransactionResult{},fmt.Errorf("resolve effective protected listeners: %w",err)}
+	if err:=validateContractProtectedListeners(desired,effective);err!=nil{return TransactionResult{},fmt.Errorf("validate firewall and NAT against confirmed protected listeners: %w",err)}
 	if err:=validateEffectiveReservationOverlaps(effective, localNodeID);err!=nil{return TransactionResult{},fmt.Errorf("resolved protected listeners conflict: %w",err)}
 	previousByName:=make(map[string][]Reservation,len(m.protected))
 	proxyScopeKnownFromManager := m.localNodeID != "" || (m.provisionalNodeID != "" && !identityConfirmed)
@@ -719,16 +721,30 @@ func (m *Manager) refreshProxyProtection(ctx context.Context, host HostSnapshot)
 	base := cloneContract(m.contract)
 	live := cloneContract(base)
 	live.FeatherProxyTopology = append([]byte(nil), host.FeatherProxy.Topology...)
-	nodeID := strings.TrimSpace(host.FeatherProxy.NodeID)
+	nodeID:=strings.TrimSpace(host.FeatherProxy.NodeID)
 	if nodeID==""{nodeID=m.localNodeID;if nodeID==""{nodeID=m.provisionalNodeID}}
-	reservations := make([]Reservation, 0)
-	if len(base.FeatherProxyTopology) > 0 {
-		persisted, persistedErr := EffectiveReservations(base, nodeID)
-		if persistedErr != nil { m.proxyBaselineUnavailable = true; return fmt.Errorf("derive persisted FeatherProxy listener baseline for the local node: %w", persistedErr) }
-		reservations = append(reservations, persisted...)
+	knownTopology:=host.FeatherProxy.Topology
+	if len(knownTopology)==0{knownTopology=base.FeatherProxyTopology}
+	if nodeID==""&&len(knownTopology)>0{
+		topology,decodeErr:=decodeFeatherProxyTopology(knownTopology)
+		if decodeErr!=nil{m.proxyBaselineUnavailable=true;return decodeErr}
+		if len(topology.Peers)==1{nodeID=topology.Peers[0].ID}else if len(topology.Peers)>1{m.proxyBaselineUnavailable=true;return fmt.Errorf("cannot scope historical FeatherProxy reservations without a confirmed local node identity")}
 	}
-	current, currentErr := EffectiveReservations(live, nodeID)
-	if currentErr != nil { m.proxyBaselineUnavailable = true; return fmt.Errorf("derive live FeatherProxy listener baseline for the local node: %w", currentErr) }
+	baseWithoutProxy:=cloneContract(base);baseWithoutProxy.FeatherProxyTopology=nil
+	reservations,baseErr:=EffectiveReservations(baseWithoutProxy)
+	if baseErr!=nil{m.proxyBaselineUnavailable=true;return fmt.Errorf("derive persisted explicit reservations: %w",baseErr)}
+	if len(base.FeatherProxyTopology)>0{
+		persistedProxy,persistedErr:=featherProxyReservationsForKnownNode(base.FeatherProxyTopology,nodeID)
+		if persistedErr!=nil{m.proxyBaselineUnavailable=true;return fmt.Errorf("derive persisted local FeatherProxy reservations: %w",persistedErr)}
+		reservations=appendUniqueReservations(reservations,persistedProxy)
+	}
+	liveWithoutProxy:=cloneContract(live);liveWithoutProxy.FeatherProxyTopology=nil
+	current,currentErr:=EffectiveReservations(liveWithoutProxy)
+	if currentErr!=nil{m.proxyBaselineUnavailable=true;return fmt.Errorf("derive live explicit reservations: %w",currentErr)}
+	currentProxy,currentProxyErr:=featherProxyReservationsForKnownNode(host.FeatherProxy.Topology,nodeID)
+	if currentProxyErr!=nil{m.proxyBaselineUnavailable=true;return fmt.Errorf("derive live local FeatherProxy reservations: %w",currentProxyErr)}
+	current=appendUniqueReservations(current,currentProxy)
+
 	reservations = appendUniqueReservations(reservations, current)
 	reservations = preserveReservationResolutions(m.protected, reservations)
 	reservations, err = resolveReservationAddresses(ctx, reservations)

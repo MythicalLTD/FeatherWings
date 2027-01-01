@@ -36,3 +36,30 @@ func TestRuleMarkMaskDefaultsToFullWidth(t *testing.T) {
 	b:=ManagedRule{Mark:7,MarkMask:^uint32(0)}
 	if !sameManagedRuleConfig(a,b){t.Fatal("implicit full-width mark mask must equal the explicit kernel mask")}
 }
+
+func TestValidateContractDoesNotTreatRemoteProxyListenersAsLocal(t *testing.T) {
+	raw:=string(topologyFixture(1,"100.96.0.1","node-key","203.0.113.10:25565","10.20.0.10:25565"))
+	raw=strings.Replace(raw,\`],"networks":\`,\`,{"id":"node-b","public_key":"CgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgo=","mesh_ip":"100.96.0.2"}],"networks":\`,1)
+	contract:=Contract{FeatherProxyTopology:[]byte(raw),ManagedFirewallRules:[]ManagedFirewallRule{{ID:"remote-drop",Direction:"input",Action:"drop",Protocol:ProtocolTCP,DestinationPort:25565}}}
+	if err:=ValidateContract(contract);err!=nil{t.Fatalf("unscoped persistence validation should not use remote listeners as local: %v",err)}
+	if err:=ValidateContract(contract,"node-b");err!=nil{t.Fatalf("local node without this proxy listener should accept the unrelated rule: %v",err)}
+	if err:=ValidateContract(contract,"node-a");err==nil{t.Fatal("local node owning the protected proxy listener must reject the drop rule")}
+}
+func TestValidateContractProtectedListenersChecksResolvedDNATAddresses(t *testing.T) {
+	reservation:=Reservation{Name:"wings-api",Address:"node.example.test",ResolvedAddresses:[]string{"192.0.2.10"},Port:8080,Protocol:ProtocolTCP}
+	contract:=Contract{ManagedNATRules:[]ManagedNATRule{{ID:"redirect",PublicAddress:"192.0.2.10",PublicPort:8080,TargetAddress:"10.0.0.2",TargetPort:8080,Protocol:ProtocolTCP}}}
+	if err:=validateContractProtectedListeners(contract,[]Reservation{reservation});err==nil{t.Fatal("DNAT public address matching a resolved protected hostname was accepted")}
+	contract.ManagedNATRules[0].PublicAddress="198.51.100.10";contract.ManagedNATRules[0].TargetAddress="192.0.2.10"
+	if err:=validateContractProtectedListeners(contract,[]Reservation{reservation});err==nil{t.Fatal("DNAT target address matching a resolved protected hostname was accepted")}
+}
+func TestContractsEqualExceptFeatherProxyRevisionAcceptsMonotonicRevision(t *testing.T) {
+	previous:=Contract{FeatherProxyTopology:topologyFixture(4,"100.96.0.1","node-key","203.0.113.10:25565","10.20.0.10:25565")}
+	current:=Contract{FeatherProxyTopology:topologyFixture(5,"100.96.0.1","node-key","203.0.113.10:25565","10.20.0.10:25565")}
+	matches,currentRevision,previousRevision,err:=contractsEqualExceptFeatherProxyRevision(current,previous)
+	if err!=nil{t.Fatal(err)}
+	if !matches||currentRevision!=5||previousRevision!=4{t.Fatalf("expected same topology content under newer revision, got matches=%v current=%d previous=%d",matches,currentRevision,previousRevision)}
+	current.ManagedRoutes=[]ManagedRoute{{ID:"unrelated",Destination:"10.0.0.0/8",Device:"eth0",Table:10080}}
+	matches,_,_,err=contractsEqualExceptFeatherProxyRevision(current,previous)
+	if err!=nil{t.Fatal(err)}
+	if matches{t.Fatal("monotonic revision must not hide unrelated contract changes")}
+}
