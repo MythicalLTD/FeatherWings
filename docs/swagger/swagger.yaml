@@ -119,16 +119,16 @@ definitions:
     - s3
     - pbs
     - resumable
-    - kopia
     - restic
+    - kopia
     type: string
     x-enum-varnames:
     - LocalBackupAdapter
     - S3BackupAdapter
     - PBSBackupAdapter
     - ResumableBackupAdapter
-    - KopiaAdapter
     - ResticAdapter
+    - KopiaAdapter
   bandwidth.Config:
     properties:
       bonus_bytes:
