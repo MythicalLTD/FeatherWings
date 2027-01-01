@@ -270,8 +270,9 @@ func (m *Manager) applyFailoverSwitch(ctx context.Context, observed Contract, ob
 func (m *Manager) contractSnapshot()Contract{m.mu.RLock();defer m.mu.RUnlock();return cloneContract(m.contract)}
 func (m *Manager) publishFailoverStatus(status FailoverStatus){m.failoverMu.Lock();defer m.failoverMu.Unlock();if m.failoverStatus==nil{m.failoverStatus=make(map[string]FailoverStatus)};m.failoverStatus[status.GroupID]=status}
 func (m *Manager) FailoverStatuses()[]FailoverStatus{
-	m.failoverMu.RLock();defer m.failoverMu.RUnlock()
-	out:=make([]FailoverStatus,0,len(m.failoverStatus));for _,v:=range m.failoverStatus{out=append(out,v)}
+	if m==nil{return nil}
+	m.mu.RLock();active:=make(map[string]struct{},len(m.contract.FailoverGroups));for _,group:=range m.contract.FailoverGroups{active[group.ID]=struct{}{}};m.mu.RUnlock()
+	m.failoverMu.RLock();out:=make([]FailoverStatus,0,len(active));for id,status:=range m.failoverStatus{if _,ok:=active[id];ok{out=append(out,status)}};m.failoverMu.RUnlock()
 	sort.Slice(out,func(i,j int)bool{return out[i].GroupID<out[j].GroupID});return out
 }
 func findManagedRoute(routes []ManagedRoute,id string)(ManagedRoute,bool){for _,v:=range routes{if v.ID==id{return v,true}};return ManagedRoute{},false}

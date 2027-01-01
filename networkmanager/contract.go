@@ -18,7 +18,7 @@ func firewallFamilyMayMatchReservation(family int,reservation Reservation)bool{
 	for _,address:=range addresses{
 		ip,err:=netip.ParseAddr(strings.Trim(strings.TrimSpace(address),"[]"))
 		if err!=nil{continue}
-		ip = ip.Unmap()
+		ip = ip.WithZone("").Unmap()
 		knownAny=true
 		if ip.Is6()&&ip.IsUnspecified(){return true}
 		if familyForAddr(ip)==family{return true}
@@ -37,7 +37,7 @@ func firewallDestinationMayMatchReservation(destination string,reservation Reser
 	for _,address:=range addresses{
 		ip,err:=netip.ParseAddr(strings.Trim(strings.TrimSpace(address),"[]"))
 		if err!=nil{continue}
-		ip = ip.Unmap()
+		ip = ip.WithZone("").Unmap()
 		knownAny=true
 		if ip.Is6()&&ip.IsUnspecified(){return true}
 		if ip.Is4()!=prefix.Addr().Unmap().Is4(){continue}
@@ -169,11 +169,15 @@ func ValidateContract(contract Contract, localNodeID ...string) error {
 		dockerNetworkNames[network.Name]=network.ID
 	}
 	dockerAttachmentIDs:=make(map[string]struct{},len(contract.ManagedDockerAttachments))
+	dockerAttachmentPairs:=make(map[string]string,len(contract.ManagedDockerAttachments))
 	dockerAttachmentAddresses:=make(map[string]string,len(contract.ManagedDockerAttachments))
 	for _,attachment:=range contract.ManagedDockerAttachments{
 		if err:=validateManagedDockerAttachment(attachment);err!=nil{return err}
 		if _,ok:=dockerAttachmentIDs[attachment.ID];ok{return fmt.Errorf("duplicate managed Docker attachment ID %q",attachment.ID)}
 		dockerAttachmentIDs[attachment.ID]=struct{}{}
+		pair:=attachment.NetworkID+"|"+attachment.ContainerID
+		if existing,ok:=dockerAttachmentPairs[pair];ok{return fmt.Errorf("Docker attachments %q and %q attach the same container to the same network",existing,attachment.ID)}
+		dockerAttachmentPairs[pair]=attachment.ID
 		if _,ok:=dockerNetworkIDs[attachment.NetworkID];!ok{return fmt.Errorf("Docker attachment %q references unknown managed network %q",attachment.ID,attachment.NetworkID)}
 		networkSpec:=dockerNetworkIDs[attachment.NetworkID]
 		for _,address:=range []string{attachment.IPv4,attachment.IPv6}{
@@ -200,14 +204,14 @@ func ValidateContract(contract Contract, localNodeID ...string) error {
 		if err:=validateManagedFirewallRule(rule);err!=nil{return err}
 		if _,ok:=firewallIDs[rule.ID];ok{return fmt.Errorf("duplicate managed firewall rule ID %q",rule.ID)}
 		firewallIDs[rule.ID]=struct{}{}
-		if rule.Direction=="input"&&(rule.Action=="drop"||rule.Action=="reject"){
+		if (rule.Direction=="input"||rule.Direction=="output")&&(rule.Action=="drop"||rule.Action=="reject"){
 			for _,reservation:=range effectiveReservations{
 				if rule.Protocol!=""&&rule.Protocol!=reservation.Protocol{continue}
-				if rule.DestinationPort>0&&rule.DestinationPort!=reservation.Port{continue}
+				address,port:=rule.Destination,rule.DestinationPort
+				if rule.Direction=="output"{address,port=rule.Source,rule.SourcePort}
+				if port>0&&port!=reservation.Port{continue}
 				if rule.Family!=0&&!firewallFamilyMayMatchReservation(rule.Family,reservation){continue}
-				if firewallDestinationMayMatchReservation(rule.Destination,reservation){
-					return fmt.Errorf("managed firewall rule %q could block protected listener %q",rule.ID,reservation.Name)
-				}
+				if firewallDestinationMayMatchReservation(address,reservation){return fmt.Errorf("managed firewall rule %q could block protected listener %q",rule.ID,reservation.Name)}
 			}
 		}
 	}

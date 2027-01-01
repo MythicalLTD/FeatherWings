@@ -151,27 +151,12 @@ func (d *NFTablesDriver) HealthCheckPlan(ctx context.Context, desired Contract, 
 }
 
 func (d *NFTablesDriver) RecoveryCheckPlan(ctx context.Context, previous Contract, plan DriverPlan) error {
-	if len(plan.Changes) == 0 { return d.HealthCheck(ctx, previous) }
-	payload, err := decodeNFTPlan(plan)
-	if err != nil { return err }
 	path, err := d.runner.LookPath("nft")
 	if err != nil { return fmt.Errorf("locate nftables for recovery: %w", err) }
 	if err := d.verifyTable(ctx, path, previous); err == nil { return nil }
-	if snapshot, structureErr := d.verifyTableStructure(ctx, path, previous); structureErr == nil && snapshot.StoredSemanticFingerprint == "pending:"+mustNFTContractFingerprint(previous) {
-		if err := d.sealSemanticFingerprint(ctx, path); err != nil { return fmt.Errorf("seal interrupted nftables rollback baseline: %w", err) }
-		return d.verifyTable(ctx, path, previous)
-	}
-	if err := d.verifyTable(ctx, path, payload.Desired); err != nil {
-		snapshot, structureErr := d.verifyTableStructure(ctx, path, payload.Desired)
-		if structureErr != nil || snapshot.StoredSemanticFingerprint != "pending:"+mustNFTContractFingerprint(payload.Desired) {
-			return fmt.Errorf("nftables state is neither the previous baseline nor the interrupted desired state: %w", err)
-		}
-		if err := d.sealSemanticFingerprint(ctx, path); err != nil { return fmt.Errorf("seal interrupted nftables state before rollback: %w", err) }
-	}
-	token, err := json.Marshal(nftRollbackToken{Previous: cloneContract(payload.Previous), Desired: cloneContract(payload.Desired)})
-	if err != nil { return fmt.Errorf("encode nftables recovery rollback token: %w", err) }
-	if err := d.Rollback(ctx, plan, RollbackToken(token)); err != nil { return fmt.Errorf("restore previous nftables state during recovery: %w", err) }
-	return d.verifyTable(ctx, path, previous)
+	snapshot, structureErr := d.verifyTableStructure(ctx, path, previous)
+	if structureErr == nil && snapshot.StoredSemanticFingerprint == "pending:"+mustNFTContractFingerprint(previous) { return nil }
+	return fmt.Errorf("nftables has not been verified against the previous contract; use the explicit recovery repair operation")
 }
 
 func (d *NFTablesDriver) Rollback(ctx context.Context, _ DriverPlan, token RollbackToken) error {
@@ -526,8 +511,12 @@ func mustNFTContractFingerprint(contract Contract) string {
 }
 
 func nftContractFingerprint(contract Contract)(string,error){
+	canonical:=cloneContract(contract)
+	for i:=range canonical.ManagedFirewallRules{if canonical.ManagedFirewallRules[i].Source!=""{canonical.ManagedFirewallRules[i].Source=canonicalPrefix(canonical.ManagedFirewallRules[i].Source)};if canonical.ManagedFirewallRules[i].Destination!=""{canonical.ManagedFirewallRules[i].Destination=canonicalPrefix(canonical.ManagedFirewallRules[i].Destination)}}
+	for i:=range canonical.ManagedNATRules{canonical.ManagedNATRules[i].PublicAddress=normalizeIPString(canonical.ManagedNATRules[i].PublicAddress);canonical.ManagedNATRules[i].TargetAddress=normalizeIPString(canonical.ManagedNATRules[i].TargetAddress)}
+	for i:=range canonical.ManagedSNATRules{if canonical.ManagedSNATRules[i].Source!=""{canonical.ManagedSNATRules[i].Source=canonicalPrefix(canonical.ManagedSNATRules[i].Source)};if canonical.ManagedSNATRules[i].Destination!=""{canonical.ManagedSNATRules[i].Destination=canonicalPrefix(canonical.ManagedSNATRules[i].Destination)};canonical.ManagedSNATRules[i].ToAddress=normalizeIPString(canonical.ManagedSNATRules[i].ToAddress)}
 	data,err:=json.Marshal(struct{Firewall []ManagedFirewallRule; NAT []ManagedNATRule; SNAT []ManagedSNATRule}{
-		sortedFirewallRules(contract.ManagedFirewallRules),sortedNATRules(contract.ManagedNATRules),sortedSNATRules(contract.ManagedSNATRules),
+		sortedFirewallRules(canonical.ManagedFirewallRules),sortedNATRules(canonical.ManagedNATRules),sortedSNATRules(canonical.ManagedSNATRules),
 	})
 	if err!=nil{return "",err}
 	hash:=sha256.Sum256(data);return hex.EncodeToString(hash[:]),nil
@@ -554,9 +543,9 @@ func renderNFTFirewallRule(rule ManagedFirewallRule)(string,error){
 	if rule.Family==4{parts=append(parts,"meta nfproto ipv4")}else if rule.Family==6{parts=append(parts,"meta nfproto ipv6")}
 	if rule.Source!=""{p,_:=netip.ParsePrefix(rule.Source);parts=append(parts,nftAddressKeyword(p.Addr().Is4(),"saddr"),p.Masked().String())}
 	if rule.Destination!=""{p,_:=netip.ParsePrefix(rule.Destination);parts=append(parts,nftAddressKeyword(p.Addr().Is4(),"daddr"),p.Masked().String())}
-	if rule.Protocol!=""{parts=append(parts,string(rule.Protocol))}
-	if rule.SourcePort>0{parts=append(parts,"sport",strconv.Itoa(rule.SourcePort))}
-	if rule.DestinationPort>0{parts=append(parts,"dport",strconv.Itoa(rule.DestinationPort))}
+	if rule.SourcePort>0{parts=append(parts,string(rule.Protocol),"sport",strconv.Itoa(rule.SourcePort))}
+	if rule.DestinationPort>0{parts=append(parts,string(rule.Protocol),"dport",strconv.Itoa(rule.DestinationPort))}
+	if rule.Protocol!=""&&rule.SourcePort==0&&rule.DestinationPort==0{parts=append(parts,"meta","l4proto",string(rule.Protocol))}
 	if rule.InputInterface!=""{parts=append(parts,"iifname",strconv.Quote(rule.InputInterface))}
 	if rule.OutputInterface!=""{parts=append(parts,"oifname",strconv.Quote(rule.OutputInterface))}
 	parts=append(parts,rule.Action,"comment",strconv.Quote("fw-nm:firewall:"+rule.ID))

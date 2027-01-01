@@ -72,7 +72,7 @@ func (d *IPLinkDriver) Plan(_ context.Context,previous,desired Contract)(DriverP
 
 func (d *IPLinkDriver) Preflight(ctx context.Context,plan DriverPlan)error{
 	payload,err:=decodeIPLinkPlan(plan);if err!=nil{return err}
-	if len(plan.Changes)==0{return nil}
+	if len(payload.Previous.Links)==0&&len(payload.Previous.Addresses)==0&&len(payload.Desired.Links)==0&&len(payload.Desired.Addresses)==0{return nil}
 	if runtime.GOOS!="linux"{return fmt.Errorf("managed Linux virtual links are supported only on Linux")}
 	path,err:=d.runner.LookPath("ip");if err!=nil{return fmt.Errorf("iproute2 is required for managed virtual links: %w",err)}
 	live,err:=d.inspectState(ctx,path);if err!=nil{return err}
@@ -126,11 +126,30 @@ func (d *IPLinkDriver) HealthCheck(ctx context.Context,desired Contract)error{
 	if !sameIPLinkState(live,linkStateFromContract(desired)){return fmt.Errorf("managed virtual links or addresses do not match the desired contract")}
 	return nil
 }
-func (d *IPLinkDriver) HealthCheckPlan(ctx context.Context,desired Contract,plan DriverPlan)error{
-	if len(plan.Changes)==0{return nil}
-	return d.HealthCheck(ctx,desired)
-}
+func (d *IPLinkDriver) HealthCheckPlan(ctx context.Context,desired Contract,plan DriverPlan)error{return d.HealthCheck(ctx,desired)}
 
+func (d *IPLinkDriver) RecoveryCheckPlan(ctx context.Context,previous Contract,plan DriverPlan)error{
+	payload,err:=decodeIPLinkPlan(plan);if err!=nil{return err}
+	if len(payload.Previous.Links)==0&&len(payload.Previous.Addresses)==0&&len(payload.Desired.Links)==0&&len(payload.Desired.Addresses)==0{return nil}
+	if runtime.GOOS!="linux"{return fmt.Errorf("managed Linux virtual links are supported only on Linux")}
+	path,err:=d.runner.LookPath("ip");if err!=nil{return fmt.Errorf("locate iproute2 for interface recovery: %w",err)}
+	if err:=d.verifyNoUnownedPlannedLinkNames(ctx,path,payload.Previous.Links,payload.Desired.Links);err!=nil{return err}
+	live,err:=d.inspectState(ctx,path);if err!=nil{return err}
+	live,err=correlateLiveAddressIDs(live,payload.Previous,payload.Desired);if err!=nil{return err}
+	if err:=validateRecoverableLinkState(live,payload.Previous,payload.Desired);err!=nil{return err}
+	if !sameIPLinkState(live,payload.Previous){return fmt.Errorf("managed virtual links or addresses have not returned to the previous contract")}
+	return nil
+}
+func (d *IPLinkDriver) verifyNoUnownedPlannedLinkNames(ctx context.Context,path string,previous,desired []ManagedLink)error{
+	planned:=make(map[string]map[string]struct{})
+	for _,link:=range append(append([]ManagedLink(nil),previous...),desired...){if planned[link.Name]==nil{planned[link.Name]=make(map[string]struct{})};planned[link.Name][managedLinkAliasPrefix+link.ID]=struct{}{}}
+	if len(planned)==0{return nil}
+	raw,err:=d.runner.Run(ctx,path,"-j","-d","link","show");if err!=nil{return fmt.Errorf("inspect planned interface names during recovery: %w",err)}
+	var links []managedIPLinkRecord
+	if err:=json.Unmarshal(raw,&links);err!=nil{return fmt.Errorf("decode planned interface names during recovery: %w",err)}
+	for _,link:=range links{aliases,ok:=planned[link.Name];if !ok{continue};if _,owned:=aliases[link.Alias];!owned{return fmt.Errorf("planned interface name %q is occupied without the expected Network Manager ownership alias; refusing to adopt or delete it",link.Name)}}
+	return nil
+}
 func (d *IPLinkDriver) Rollback(ctx context.Context,_ DriverPlan,token RollbackToken)error{
 	if len(token)==0{return nil}
 	var rollback ipLinkRollbackToken
@@ -337,7 +356,7 @@ func (d *IPLinkDriver) applyDelta(ctx context.Context,path string,from,to ipLink
 
 func sortIPLinkState(state *ipLinkDriverState){
 	sort.Slice(state.Links,func(i,j int)bool{return state.Links[i].ID<state.Links[j].ID})
-	sort.Slice(state.Addresses,func(i,j int)bool{a,b:=state.Addresses[i],state.Addresses[j];if a.LinkID!=b.LinkID{return a.LinkID<b.LinkID};return a.Prefix<b.Prefix})
+	sort.Slice(state.Addresses,func(i,j int)bool{a,b:=state.Addresses[i],state.Addresses[j];if a.LinkID!=b.LinkID{return a.LinkID<b.LinkID};return canonicalInterfacePrefix(a.Prefix)<canonicalInterfacePrefix(b.Prefix)})
 }
 func sameIPLinkState(actual,expected ipLinkDriverState)bool{
 	a:=ipLinkDriverState{Links:append([]ManagedLink(nil),actual.Links...),Addresses:append([]ManagedAddress(nil),actual.Addresses...)}
@@ -350,10 +369,10 @@ func sameIPLinkState(actual,expected ipLinkDriverState)bool{
 }
 func correlateLiveAddressIDs(live ipLinkDriverState,previous,desired ipLinkDriverState)(ipLinkDriverState,error){
 	known:=make(map[string]string)
-	for _,address:=range append(append([]ManagedAddress(nil),previous.Addresses...),desired.Addresses...){
+	for _,address:=range previous.Addresses{known[address.LinkID+"|"+canonicalInterfacePrefix(address.Prefix)]=address.ID}
+	for _,address:=range desired.Addresses{
 		key:=address.LinkID+"|"+canonicalInterfacePrefix(address.Prefix)
-		if existing,ok:=known[key];ok&&existing!=address.ID{return ipLinkDriverState{},fmt.Errorf("managed address ID mapping is ambiguous for %s",key)}
-		known[key]=address.ID
+		if _,exists:=known[key];!exists{known[key]=address.ID}
 	}
 	for i:=range live.Addresses{
 		key:=live.Addresses[i].LinkID+"|"+canonicalInterfacePrefix(live.Addresses[i].Prefix)

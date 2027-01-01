@@ -48,7 +48,7 @@ func (d *IPRouteDriver) Plan(_ context.Context, previous, desired Contract) (Dri
 
 func (d *IPRouteDriver) Preflight(ctx context.Context,plan DriverPlan)error{
 	payload,err:=decodeRouteDriverPlan(plan);if err!=nil{return err}
-	if len(plan.Changes)==0{return nil}
+	if len(payload.Previous.Routes)==0&&len(payload.Previous.Rules)==0&&len(payload.Desired.Routes)==0&&len(payload.Desired.Rules)==0{return nil}
 	if runtime.GOOS!="linux"{return fmt.Errorf("managed routes and policy rules are supported only on Linux")}
 	ipPath,err:=d.runner.LookPath("ip");if err!=nil{return fmt.Errorf("iproute2 is required for managed routes and policy rules: %w",err)}
 	plannedDevices:=make(map[string]struct{},len(payload.PlannedDevices))
@@ -67,6 +67,8 @@ func (d *IPRouteDriver) Apply(ctx context.Context,plan DriverPlan)(RollbackToken
 	if len(plan.Changes)==0{return nil,nil}
 	if runtime.GOOS!="linux"{return nil,fmt.Errorf("managed routes and policy rules are supported only on Linux")}
 	ipPath,err:=d.runner.LookPath("ip");if err!=nil{return nil,fmt.Errorf("locate iproute2: %w",err)}
+	live,err:=d.inspectManagedState(ctx,ipPath);if err!=nil{return nil,err}
+	if !sameRouteDriverState(live,payload.Previous){return nil,fmt.Errorf("managed routing state changed after preflight; refusing to overwrite externally changed routes or rules")}
 	token,err:=json.Marshal(routeRollbackToken{Previous:payload.Previous,Desired:payload.Desired});if err!=nil{return nil,fmt.Errorf("encode iproute rollback token: %w",err)}
 	if err:=d.applyStateDelta(ctx,ipPath,payload.Previous,payload.Desired);err!=nil{return RollbackToken(token),err}
 	return RollbackToken(token),nil
@@ -81,10 +83,17 @@ func (d *IPRouteDriver) HealthCheck(ctx context.Context,desired Contract)error{
 	return nil
 }
 func (d *IPRouteDriver) HealthCheckPlan(ctx context.Context,desired Contract,plan DriverPlan)error{
-	if len(plan.Changes)==0{return nil}
 	if runtime.GOOS!="linux"{return fmt.Errorf("managed routes and policy rules are supported only on Linux")}
 	if _,err:=d.runner.LookPath("ip");err!=nil{return fmt.Errorf("iproute2 is unavailable; cannot verify a transaction that changed routes or policy rules: %w",err)}
 	return d.HealthCheck(ctx,desired)
+}
+func (d *IPRouteDriver) RecoveryCheckPlan(ctx context.Context,previous Contract,plan DriverPlan)error{
+	payload,err:=decodeRouteDriverPlan(plan);if err!=nil{return err}
+	if runtime.GOOS!="linux"{if len(payload.Previous.Routes)==0&&len(payload.Previous.Rules)==0{return nil};return fmt.Errorf("managed routes and policy rules are supported only on Linux")}
+	ipPath,err:=d.runner.LookPath("ip");if err!=nil{return fmt.Errorf("locate iproute2 for route recovery: %w",err)}
+	live,err:=d.inspectManagedState(ctx,ipPath);if err!=nil{return err}
+	if !sameRouteDriverState(live,payload.Previous){return fmt.Errorf("managed routes or policy rules have not returned to the previous contract")}
+	return nil
 }
 func (d *IPRouteDriver) Rollback(ctx context.Context,_ DriverPlan,token RollbackToken)error{
 	if len(token)==0{return nil}
@@ -300,9 +309,10 @@ func sameRouteDriverState(a,b routeDriverState)bool{
 	return true
 }
 func sameManagedRouteConfig(a,b ManagedRoute)bool{return canonicalPrefix(a.Destination)==canonicalPrefix(b.Destination)&&normalizeIPString(a.Gateway)==normalizeIPString(b.Gateway)&&a.Device==b.Device&&a.Table==b.Table&&a.Metric==b.Metric}
-func sameManagedRuleConfig(a,b ManagedRule)bool{return a.Family==b.Family&&a.Priority==b.Priority&&canonicalOptionalPrefix(a.Source)==canonicalOptionalPrefix(b.Source)&&canonicalOptionalPrefix(a.Destination)==canonicalOptionalPrefix(b.Destination)&&a.Table==b.Table&&a.Mark==b.Mark&&a.MarkMask==b.MarkMask&&a.InputInterface==b.InputInterface&&a.OutputInterface==b.OutputInterface}
+func effectiveRuleMarkMask(rule ManagedRule)uint32{if rule.Mark!=0&&rule.MarkMask==0{return ^uint32(0)};return rule.MarkMask}
+func sameManagedRuleConfig(a,b ManagedRule)bool{return a.Family==b.Family&&a.Priority==b.Priority&&canonicalOptionalPrefix(a.Source)==canonicalOptionalPrefix(b.Source)&&canonicalOptionalPrefix(a.Destination)==canonicalOptionalPrefix(b.Destination)&&a.Table==b.Table&&a.Mark==b.Mark&&effectiveRuleMarkMask(a)==effectiveRuleMarkMask(b)&&a.InputInterface==b.InputInterface&&a.OutputInterface==b.OutputInterface}
 func sortRouteDriverState(s *routeDriverState){
-	sort.Slice(s.Routes,func(i,j int)bool{a,b:=s.Routes[i],s.Routes[j];if a.Table!=b.Table{return a.Table<b.Table};if a.Destination!=b.Destination{return a.Destination<b.Destination};if a.Metric!=b.Metric{return a.Metric<b.Metric};return a.Device<b.Device})
+	sort.Slice(s.Routes,func(i,j int)bool{a,b:=s.Routes[i],s.Routes[j];if a.Table!=b.Table{return a.Table<b.Table};if canonicalPrefix(a.Destination)!=canonicalPrefix(b.Destination){return canonicalPrefix(a.Destination)<canonicalPrefix(b.Destination)};if a.Metric!=b.Metric{return a.Metric<b.Metric};return a.Device<b.Device})
 	sort.Slice(s.Rules,func(i,j int)bool{a,b:=s.Rules[i],s.Rules[j];if a.Family!=b.Family{return a.Family<b.Family};if a.Priority!=b.Priority{return a.Priority<b.Priority};return a.ID<b.ID})
 }
 
@@ -329,12 +339,15 @@ func (d *IPRouteDriver) applyStateDelta(ctx context.Context,ipPath string,from,t
 	return nil
 }
 func (d *IPRouteDriver) runRoute(ctx context.Context,path,action string,r ManagedRoute)error{
-	p,_:=netip.ParsePrefix(r.Destination);args:=[]string{"-"+strconv.Itoa(familyForAddr(p.Addr())),"route",action,p.Masked().String(),"table",strconv.Itoa(r.Table),"proto",strconv.Itoa(managedRouteProtocol),"metric",strconv.Itoa(r.Metric),"dev",r.Device};if r.Gateway!=""{args=append(args,"via",r.Gateway)};_,e:=d.runner.Run(ctx,path,args...);return e
+	p,err:=netip.ParsePrefix(strings.TrimSpace(r.Destination));if err!=nil{return fmt.Errorf("parse managed route %q destination: %w",r.ID,err)}
+	args:=[]string{"-"+strconv.Itoa(familyForAddr(p.Addr())),"route",action,p.Masked().String(),"table",strconv.Itoa(r.Table),"proto",strconv.Itoa(managedRouteProtocol),"metric",strconv.Itoa(r.Metric),"dev",strings.TrimSpace(r.Device)}
+	if gateway:=strings.TrimSpace(r.Gateway);gateway!=""{if _,err:=netip.ParseAddr(gateway);err!=nil{return fmt.Errorf("parse managed route %q gateway: %w",r.ID,err)};args=append(args,"via",gateway)}
+	_,err=d.runner.Run(ctx,path,args...);return err
 }
 func (d *IPRouteDriver) runRule(ctx context.Context,path,action string,r ManagedRule)error{
 	a:=[]string{"-"+strconv.Itoa(r.Family),"rule",action,"priority",strconv.Itoa(r.Priority)}
 	if r.Source!=""{a=append(a,"from",r.Source)};if r.Destination!=""{a=append(a,"to",r.Destination)}
-	if r.Mark!=0||r.MarkMask!=0{mark:=fmt.Sprintf("%#x",r.Mark);if r.MarkMask!=0{mark+=fmt.Sprintf("/%#x",r.MarkMask)};a=append(a,"fwmark",mark)}
+	if r.Mark!=0||r.MarkMask!=0{mark:=fmt.Sprintf("%#x",r.Mark);mark+=fmt.Sprintf("/%#x",effectiveRuleMarkMask(r));a=append(a,"fwmark",mark)}
 	if r.InputInterface!=""{a=append(a,"iif",r.InputInterface)};if r.OutputInterface!=""{a=append(a,"oif",r.OutputInterface)}
 	a=append(a,"table",strconv.Itoa(r.Table));_,e:=d.runner.Run(ctx,path,a...);return e
 }

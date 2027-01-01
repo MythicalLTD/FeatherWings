@@ -92,7 +92,7 @@ func (d *IPForwardingDriver) Plan(ctx context.Context,previous,desired Contract)
 		baseline, existed, err := readForwardingConfig(d.configPath)
 		if err != nil { return DriverPlan{}, err }
 		expectedPrevious := renderForwardingConfig(forwardingTargets(previous.ManagedForwarding))
-		if existed && !bytes.Equal(baseline, expectedPrevious) {
+		if existed && (len(expectedPrevious)==0 || !bytes.Equal(baseline, expectedPrevious)) {
 			return DriverPlan{}, fmt.Errorf("persistent forwarding file %s is not the exact configuration owned by the previous contract; refusing to overwrite it", d.configPath)
 		}
 		state.ConfigBaseline = baseline

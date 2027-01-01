@@ -319,15 +319,27 @@ func sameManagedDockerNetworkSpec(a,b ManagedDockerNetwork)bool{
 		equalStringMap(a.Options,b.Options)&&equalStringMap(a.Labels,b.Labels)&&sameDockerIPAMConfig(a.IPAM,b.IPAM)
 }
 func sameManagedDockerAttachment(a,b ManagedDockerAttachment)bool{return a.ID==b.ID&&a.NetworkID==b.NetworkID&&a.ContainerID==b.ContainerID&&normalizeIPString(a.IPv4)==normalizeIPString(b.IPv4)&&normalizeIPString(a.IPv6)==normalizeIPString(b.IPv6)}
-func sameDockerIPAMConfig(a,b []ManagedDockerIPAMConfig)bool{
-	// An empty requested IPAM list delegates subnet allocation to Docker. The
-	// daemon may then report an automatically assigned subnet in inspect output.
-	if len(b)==0{return true}
-	if len(a)!=len(b){return false}
-	normalize:=func(items []ManagedDockerIPAMConfig)[]string{out:=make([]string,0,len(items));for _,v:=range items{out=append(out,canonicalPrefix(v.Subnet)+"|"+canonicalOptionalPrefix(v.IPRange)+"|"+normalizeIPString(v.Gateway))};sort.Strings(out);return out}
-	x,y:=normalize(a),normalize(b);for i:=range x{if x[i]!=y[i]{return false}};return true
+func sameDockerIPAMConfig(actual,requested []ManagedDockerIPAMConfig)bool{
+	if len(requested)==0{return true}
+	if len(actual)!=len(requested){return false}
+	used:=make([]bool,len(actual))
+	for _,want:=range requested{
+		matched:=-1
+		for i,got:=range actual{
+			if used[i]{continue}
+			if canonicalPrefix(got.Subnet)!=canonicalPrefix(want.Subnet)||canonicalOptionalPrefix(got.IPRange)!=canonicalOptionalPrefix(want.IPRange){continue}
+			if want.Gateway!=""&&normalizeIPString(got.Gateway)!=normalizeIPString(want.Gateway){continue}
+			matched=i;break
+		}
+		if matched<0{return false};used[matched]=true
+	}
+	return true
 }
-func equalStringMap(a,b map[string]string)bool{if len(a)!=len(b){return false};for k,v:=range a{if b[k]!=v{return false}};return true}
+func equalStringMap(a,b map[string]string)bool{
+	if len(a)!=len(b){return false}
+	for k,v:=range a{other,ok:=b[k];if !ok||other!=v{return false}}
+	return true
+}
 func normalizedIPAMDriver(v string)string{if strings.TrimSpace(v)==""{return "default"};return strings.TrimSpace(v)}
 
 func dockerOwnedLabels(spec ManagedDockerNetwork)map[string]string{labels:=cloneStringMap(spec.Labels);if labels==nil{labels=map[string]string{}};labels[dockerNetworkManagerLabel]="true";labels[dockerNetworkIDLabel]=spec.ID;return labels}
