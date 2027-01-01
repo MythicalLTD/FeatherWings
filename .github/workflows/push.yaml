@@ -154,6 +154,8 @@ jobs:
         run: go generate ./router
 
       - name: Commit generated Swagger docs
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if git diff --quiet -- docs/swagger; then
             echo "Swagger documentation is already up to date."
