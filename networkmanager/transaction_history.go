@@ -257,6 +257,7 @@ func (m *Manager) VerifyInterruptedTransaction(ctx context.Context,id string)(Tr
 		if err:=m.store.Save(context.WithoutCancel(ctx),recovered);err!=nil{return TransactionRecoveryStatus{},fmt.Errorf("persist verified recovery baseline before completing journal: %w",err)}
 		m.contract=cloneContract(recovered)
 	}
+	if err:=m.refreshProtectedAfterRecoveryLocked(ctx,recovered);err!=nil{return TransactionRecoveryStatus{},err}
 	record.Previous=cloneContract(recovered)
 	record.Phase="rolled_back"
 	record.CompletedAt=time.Now().UTC()

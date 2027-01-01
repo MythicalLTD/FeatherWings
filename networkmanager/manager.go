@@ -337,7 +337,9 @@ func (m *Manager) Status(ctx context.Context)(Status,error){
  		if localNodeID != "" && localNodeID != plan.featherProxyNodeID { return PreparedTransaction{}, fmt.Errorf("FeatherProxy inspector node ID %q does not match agent node ID %q", localNodeID, plan.featherProxyNodeID) }
  		localNodeID = plan.featherProxyNodeID
  	}
- 	effective, err := EffectiveReservations(desired, localNodeID)
+ 	reservationNodeID:=localNodeID
+ 	if len(desired.FeatherProxyTopology)>0{topology,topologyErr:=topologyForContract(desired);if topologyErr!=nil{return PreparedTransaction{},topologyErr};if len(topology.Peers)==0&&len(allowedRemovals)>0{reservationNodeID=""}}
+ 	effective, err := EffectiveReservations(desired, reservationNodeID)
  	if err != nil { return PreparedTransaction{}, err }
  	effective = preserveLiveProxyReservations(m.protected,effective,len(desired.FeatherProxyTopology)==0&&len(allowedRemovals)==0)
  	effective = preserveReservationResolutions(m.protected, effective)
@@ -471,7 +473,9 @@ func (m *Manager) applyContractLocked(ctx context.Context, coordinator *Coordina
 		identityConfirmed = true
 	}
 	if len(desired.FeatherProxyTopology)>0&&localNodeID==""{return TransactionResult{},fmt.Errorf("cannot determine this node's FeatherProxy identity for a multi-node topology")}
-	effective,err:=EffectiveReservations(desired, localNodeID);if err!=nil{return TransactionResult{},err}
+	reservationNodeID:=localNodeID
+	if len(desired.FeatherProxyTopology)>0{topology,topologyErr:=topologyForContract(desired);if topologyErr!=nil{return TransactionResult{},topologyErr};if len(topology.Peers)==0&&len(allowedRemovals)>0{reservationNodeID=""}}
+	effective,err:=EffectiveReservations(desired, reservationNodeID);if err!=nil{return TransactionResult{},err}
 	effective=preserveLiveProxyReservations(m.protected,effective,len(desired.FeatherProxyTopology)==0&&len(allowedRemovals)==0)
 	effective=preserveReservationResolutions(m.protected,effective)
 	effective,err=resolveReservationAddresses(ctx,effective);if err!=nil{return TransactionResult{},fmt.Errorf("resolve effective protected listeners: %w",err)}
@@ -743,6 +747,54 @@ func (m *Manager) refreshProxyProtection(ctx context.Context, host HostSnapshot)
 
 // Monitor periodically inspects host and agent state, reporting only material changes.
 // It refreshes confirmed listener protection under the allocation mutation lock.
+// refreshProtectedAfterRecoveryLocked rebuilds admission protection only after every driver
+// has confirmed the recovered baseline. The caller holds m.mu and allocation admission.
+func (m *Manager) refreshProtectedAfterRecoveryLocked(ctx context.Context,recovered Contract)error{
+	hasProxy:=m.proxyBaselineUnavailable||len(recovered.FeatherProxyTopology)>0
+	for _,reservation:=range m.protected{if reservation.Owner=="featherproxy"{hasProxy=true;break}}
+	if !hasProxy{
+		effective,err:=EffectiveReservations(recovered)
+		if err!=nil{return err}
+		effective=preserveReservationResolutions(m.protected,effective)
+		effective,err=resolveReservationAddresses(ctx,effective)
+		if err!=nil{return err}
+		m.protected=effective
+		return nil
+	}
+	host,err:=inspectFresh(m.inspector,ctx)
+	if err!=nil{m.proxyBaselineUnavailable=true;return fmt.Errorf("refresh protected listeners after recovery: %w",err)}
+	if host.FeatherProxy==nil||!host.FeatherProxy.Enabled||!host.FeatherProxy.Available{
+		m.proxyBaselineUnavailable=true
+		return fmt.Errorf("FeatherProxy listener baseline is unavailable after recovery")
+	}
+	if (host.FeatherProxy.Revision>0||len(recovered.FeatherProxyTopology)>0)&&len(host.FeatherProxy.Topology)==0{
+		m.proxyBaselineUnavailable=true
+		return fmt.Errorf("FeatherProxy topology inventory is incomplete after recovery")
+	}
+	contract:=cloneContract(recovered)
+	if len(contract.FeatherProxyTopology)==0{contract.FeatherProxyTopology=append([]byte(nil),host.FeatherProxy.Topology...)}
+	nodeID:=strings.TrimSpace(host.FeatherProxy.NodeID)
+	if nodeID==""{nodeID=m.localNodeID;if nodeID==""{nodeID=m.provisionalNodeID}}
+	if len(contract.FeatherProxyTopology)>0&&nodeID==""{
+		topology,decodeErr:=topologyForContract(contract)
+		if decodeErr!=nil{m.proxyBaselineUnavailable=true;return decodeErr}
+		if len(topology.Peers)==1{nodeID=topology.Peers[0].ID}else if len(topology.Peers)>1{
+			m.proxyBaselineUnavailable=true
+			return fmt.Errorf("cannot refresh local FeatherProxy reservations without a confirmed node identity")
+		}
+	}
+	effective,err:=EffectiveReservations(contract,nodeID)
+	if err!=nil{m.proxyBaselineUnavailable=true;return fmt.Errorf("derive protected listeners after recovery: %w",err)}
+	effective=preserveReservationResolutions(m.protected,effective)
+	effective,err=resolveReservationAddresses(ctx,effective)
+	if err!=nil{m.proxyBaselineUnavailable=true;return fmt.Errorf("resolve protected listeners after recovery: %w",err)}
+	if err:=validateEffectiveReservationOverlaps(effective,nodeID);err!=nil{m.proxyBaselineUnavailable=true;return fmt.Errorf("validate protected listeners after recovery: %w",err)}
+	m.protected=effective
+	if nodeID!=""{m.localNodeID=nodeID;m.provisionalNodeID=""}
+	m.proxyBaselineUnavailable=false
+	return nil
+}
+
 func (m *Manager) Monitor(ctx context.Context, interval time.Duration, onChange func(Status, error)) {
 	if interval <= 0 { interval = 30 * time.Second }
 	var previous string
