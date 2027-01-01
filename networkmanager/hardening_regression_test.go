@@ -64,3 +64,12 @@ func TestContractsEqualExceptFeatherProxyRevisionAcceptsMonotonicRevision(t *tes
 	if err!=nil{t.Fatal(err)}
 	if matches{t.Fatal("monotonic revision must not hide unrelated contract changes")}
 }
+
+func TestFailoverRuntimeConfigKeyIncludesRouteGateways(t *testing.T) {
+	primary:=ManagedRoute{Device:"eth0",Gateway:"192.0.2.1",Destination:"0.0.0.0/0",Table:10080,Metric:10}
+	backup:=ManagedRoute{Device:"eth1",Gateway:"198.51.100.1",Destination:"0.0.0.0/0",Table:10081,Metric:20}
+	before:=failoverRuntimeConfigKey("1.1.1.1",primary,backup)
+	primary.Gateway="192.0.2.254"
+	after:=failoverRuntimeConfigKey("1.1.1.1",primary,backup)
+	if before==after{t.Fatal("changing the primary gateway must reset failover counters")}
+}

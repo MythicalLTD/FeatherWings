@@ -20,6 +20,10 @@ var (
 	pingAveragePattern = regexp.MustCompile(`(?:rtt|round-trip).*?=\s*[0-9.]+/([0-9.]+)/`)
 )
 
+func failoverRuntimeConfigKey(probeTarget string,primary,backup ManagedRoute)string{
+	return fmt.Sprintf("%s|%s|%s|%s|%d|%d|%s|%s|%s|%d|%d",probeTarget,primary.Device,primary.Gateway,primary.Destination,primary.Table,primary.Metric,backup.Device,backup.Gateway,backup.Destination,backup.Table,backup.Metric)
+}
+
 type failoverRuntimeState struct {
 	PrimaryFailures int
 	PrimaryRecoveries int
@@ -207,7 +211,7 @@ func (m *Manager) RunFailoverMonitor(ctx context.Context,options FailoverMonitor
 				primaryHealthy:=p.up&&p.loss<=float64(group.MaxLossPercent)&&(group.MaxLatencyMillis==0||p.latency<=float64(group.MaxLatencyMillis))
 				backupHealthy:=b.up&&b.loss<=float64(group.MaxLossPercent)&&(group.MaxLatencyMillis==0||b.latency<=float64(group.MaxLatencyMillis))
 				state:=states[group.ID]
-				configKey:=fmt.Sprintf("%s|%s|%s|%d|%d|%s|%s|%d|%d",group.ProbeTarget,primary.Device,primary.Destination,primary.Table,primary.Metric,backup.Device,backup.Destination,backup.Table,backup.Metric)
+				configKey:=failoverRuntimeConfigKey(group.ProbeTarget,primary,backup)
 				if state.ConfigKey!=configKey{state=failoverRuntimeState{ConfigKey:configKey}}
 				if primaryHealthy{state.PrimaryRecoveries++;state.PrimaryFailures=0}else{state.PrimaryFailures++;state.PrimaryRecoveries=0}
 				active:=group.ActiveRouteID;if active==""{active=group.PrimaryRouteID}

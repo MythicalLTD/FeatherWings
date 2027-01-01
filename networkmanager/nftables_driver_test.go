@@ -248,6 +248,8 @@ func TestNFTablesDriverRecoverySealsInterruptedRollbackBaseline(t *testing.T) {
 	if _, err := runner.RunWithInput(context.Background(),path,reverse,"-f","-"); err != nil { t.Fatal(err) }
 	if err := driver.RecoveryCheckPlan(context.Background(),previous,plan); err != nil { t.Fatalf("read-only recovery verification should accept the captured pending baseline: %v",err) }
 	if err := driver.HealthCheck(context.Background(),previous); err == nil { t.Fatal("pending semantic fingerprint must not be silently sealed by verification") }
+	if err:=driver.RepairRecoveryPlan(context.Background(),previous,plan);err!=nil{t.Fatalf("explicit repair should seal the confirmed previous baseline: %v",err)}
+	if err:=driver.HealthCheck(context.Background(),previous);err!=nil{t.Fatalf("repaired previous baseline should pass health check: %v",err)}
 }
 
 func TestNFTablesDriverRecoveryRollsBackInterruptedPendingBatch(t *testing.T) {
@@ -263,6 +265,9 @@ func TestNFTablesDriverRecoveryRollsBackInterruptedPendingBatch(t *testing.T) {
 	if _, err := runner.RunWithInput(context.Background(),path,script,"-f","-"); err != nil { t.Fatal(err) }
 	if err := driver.RecoveryCheckPlan(context.Background(),previous,plan); err == nil { t.Fatal("read-only verification must not roll back an interrupted desired nftables batch") }
 	if !runner.exists { t.Fatal("verification must not remove or otherwise mutate the interrupted nftables table") }
+	if err:=driver.RepairRecoveryPlan(context.Background(),previous,plan);err!=nil{t.Fatalf("explicit repair should roll back the interrupted desired batch: %v",err)}
+	if runner.exists { t.Fatal("explicit repair should remove the interrupted nftables table for an empty previous contract") }
+	if err:=driver.HealthCheck(context.Background(),previous);err!=nil{t.Fatalf("repaired previous baseline should pass health check: %v",err)}
 }
 
 func TestNFTablesDriverDetectsRuleExpressionDriftWithRetainedComment(t *testing.T) {

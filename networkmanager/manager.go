@@ -741,8 +741,11 @@ func (m *Manager) refreshProxyProtection(ctx context.Context, host HostSnapshot)
 	liveWithoutProxy:=cloneContract(live);liveWithoutProxy.FeatherProxyTopology=nil
 	current,currentErr:=EffectiveReservations(liveWithoutProxy)
 	if currentErr!=nil{m.proxyBaselineUnavailable=true;return fmt.Errorf("derive live explicit reservations: %w",currentErr)}
-	currentProxy,currentProxyErr:=featherProxyReservationsForKnownNode(host.FeatherProxy.Topology,nodeID)
-	if currentProxyErr!=nil{m.proxyBaselineUnavailable=true;return fmt.Errorf("derive live local FeatherProxy reservations: %w",currentProxyErr)}
+	var currentProxy []Reservation
+	if len(host.FeatherProxy.Topology)>0{
+		currentProxy,currentProxyErr=featherProxyReservationsForKnownNode(host.FeatherProxy.Topology,nodeID)
+		if currentProxyErr!=nil{m.proxyBaselineUnavailable=true;return fmt.Errorf("derive live local FeatherProxy reservations: %w",currentProxyErr)}
+	}
 	current=appendUniqueReservations(current,currentProxy)
 
 	reservations = appendUniqueReservations(reservations, current)

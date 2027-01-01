@@ -320,10 +320,12 @@ func getNetworkManagerFailover(c *gin.Context) {
 
 // postNetworkManagerTransactionRecovery verifies that an interrupted transaction
 // has returned to its previous host state before allowing further mutations.
-// @Summary Verify interrupted Network Manager transaction recovery
+// @Summary Verify or explicitly repair interrupted Network Manager transaction recovery
+// @Description Verification is read-only by default. Set repair=true to authorize a mutating nftables repair before verification.
 // @Tags Network
 // @Produce json
 // @Param id path string true "Transaction ID"
+// @Param repair query bool false "Explicitly repair a pending nftables batch before verification"
 // @Success 200 {object} networkmanager.TransactionRecoveryStatus
 // @Failure 404 {object} ErrorResponse
 // @Failure 409 {object} ErrorResponse
@@ -332,7 +334,13 @@ func getNetworkManagerFailover(c *gin.Context) {
 func postNetworkManagerTransactionRecovery(c *gin.Context){
 	manager:=networkmanager.Default()
 	if manager==nil{c.AbortWithStatusJSON(http.StatusServiceUnavailable,ErrorResponse{Error:"network manager is not initialized"});return}
-	status,err:=manager.VerifyInterruptedTransaction(c.Request.Context(),c.Param("id"))
+	var status networkmanager.TransactionRecoveryStatus
+	var err error
+	if c.Query("repair")=="1"||c.Query("repair")=="true"{
+		status,err=manager.RepairInterruptedTransaction(c.Request.Context(),c.Param("id"))
+	}else{
+		status,err=manager.VerifyInterruptedTransaction(c.Request.Context(),c.Param("id"))
+	}
 	if err!=nil{
 		code:=http.StatusConflict
 		if errors.Is(err,networkmanager.ErrTransactionNotPendingRecovery){code=http.StatusNotFound}
