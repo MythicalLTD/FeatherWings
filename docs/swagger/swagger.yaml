@@ -4179,12 +4179,18 @@ paths:
       - Network
   /api/network/manager/transactions/{id}/verify-recovery:
     post:
+      description: Verification is read-only by default. Set repair=true to authorize
+        a mutating nftables repair before verification.
       parameters:
       - description: Transaction ID
         in: path
         name: id
         required: true
         type: string
+      - description: Explicitly repair a pending nftables batch before verification
+        in: query
+        name: repair
+        type: boolean
       produces:
       - application/json
       responses:
@@ -4202,7 +4208,8 @@ paths:
             $ref: '#/definitions/router.ErrorResponse'
       security:
       - NodeToken: []
-      summary: Verify interrupted Network Manager transaction recovery
+      summary: Verify or explicitly repair interrupted Network Manager transaction
+        recovery
       tags:
       - Network
   /api/permissions/invalidate:

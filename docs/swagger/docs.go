@@ -1431,13 +1431,14 @@ const docTemplate = `{
                         "NodeToken": []
                     }
                 ],
+                "description": "Verification is read-only by default. Set repair=true to authorize a mutating nftables repair before verification.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "Network"
                 ],
-                "summary": "Verify interrupted Network Manager transaction recovery",
+                "summary": "Verify or explicitly repair interrupted Network Manager transaction recovery",
                 "parameters": [
                     {
                         "type": "string",
@@ -1445,6 +1446,12 @@ const docTemplate = `{
                         "name": "id",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "Explicitly repair a pending nftables batch before verification",
+                        "name": "repair",
+                        "in": "query"
                     }
                 ],
                 "responses": {
