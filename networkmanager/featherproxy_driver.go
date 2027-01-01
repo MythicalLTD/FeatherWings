@@ -80,7 +80,7 @@ if desiredTopology.Revision < currentTopology.Revision {
 		if sameFeatherProxyTopologyContent(desiredTopology, currentTopology) { return DriverPlan{}, &FeatherProxyTopologyStaleError{Current:currentTopology.Revision, Desired:desiredTopology.Revision} }
 		return DriverPlan{}, &FeatherProxyTopologyRebaseError{Current:currentTopology.Revision, Desired:desiredTopology.Revision}
 	}
-	if plan.featherProxyNodeID!="" { if _,exists:=desiredTopology.peersByID[plan.featherProxyNodeID];!exists{return DriverPlan{},fmt.Errorf("FeatherProxy agent node %q is not present in the desired topology",plan.featherProxyNodeID)} }
+	if plan.featherProxyNodeID!=""&&len(desiredTopology.Peers)>0 { if _,exists:=desiredTopology.peersByID[plan.featherProxyNodeID];!exists{return DriverPlan{},fmt.Errorf("FeatherProxy agent node %q is not present in the desired topology",plan.featherProxyNodeID)} }
 	if err := validateFeatherProxyTopologyTransition(currentTopology, desiredTopology, desired.allowedRemovals); err != nil { return DriverPlan{}, err }
 	if desiredTopology.Revision == currentTopology.Revision {
 		if equalJSON(currentRaw,desired.FeatherProxyTopology) {

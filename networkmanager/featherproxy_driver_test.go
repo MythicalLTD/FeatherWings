@@ -437,8 +437,15 @@ func TestContractTopologyCacheIsDigestBoundAndReusesIndexes(t *testing.T) {
 	if cached == nil || cached.listenersByProxyID["proxy-a"].port != 25565 {
 		t.Fatalf("expected parsed listener index to be retained: %+v", cached)
 	}
-	if _, err := topologyForContract(contract); err != nil { t.Fatalf("reuse cached topology: %v", err) }
-	if contract.validatedTopology != cached { t.Fatal("unchanged contract should reuse the same immutable validation snapshot") }
+	reused, err := topologyForContract(contract)
+	if err != nil { t.Fatalf("reuse cached topology: %v", err) }
+	if reused.peersByID == nil || cached.peersByID == nil { t.Fatal("cached peer indexes should be present") }
+	reused.peersByID["cache-probe"] = featherProxyPeer{ID:"cache-probe"}
+	if _, ok := cached.peersByID["cache-probe"]; !ok { t.Fatal("returned topology should share the cached immutable peer index") }
+	delete(reused.peersByID,"cache-probe")
+	reused.listenersByProxyID["cache-probe"] = parsedFeatherProxyListener{port:1}
+	if _, ok := cached.listenersByProxyID["cache-probe"]; !ok { t.Fatal("returned topology should share the cached listener index") }
+	delete(reused.listenersByProxyID,"cache-probe")
 
 	contract.FeatherProxyTopology = []byte(strings.Replace(string(raw), "10.20.0.10", "10.20.0.99", 1))
 	if _, err := topologyForContract(contract); err == nil {

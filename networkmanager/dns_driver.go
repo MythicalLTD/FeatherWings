@@ -557,16 +557,18 @@ func ownedDNSRecords(records []DNSProviderRecord, id string) []DNSProviderRecord
 	return out
 }
 
+func canonicalDNSContent(recordType,content string)string{
+	if recordType=="A"||recordType=="AAAA"{if ip:=net.ParseIP(strings.TrimSpace(content));ip!=nil{return ip.String()}}
+	return content
+}
 func sameDNSProviderSnapshot(a, b DNSProviderRecord) bool {
-	return a.ID == b.ID && a.Name == b.Name && a.Type == b.Type && a.Content == b.Content && a.TTL == b.TTL && a.Proxied == b.Proxied && a.Comment == b.Comment
+	return a.ID == b.ID && a.Name == b.Name && a.Type == b.Type && canonicalDNSContent(a.Type,a.Content) == canonicalDNSContent(b.Type,b.Content) && a.TTL == b.TTL && a.Proxied == b.Proxied && a.Comment == b.Comment
 }
-
 func sameDNSProviderRecord(live DNSProviderRecord, desired ManagedDNSRecord, comment string) bool {
-	return live.Name == desired.Name && live.Type == desired.Type && live.Content == desired.Content && live.TTL == desired.TTL && live.Proxied == desired.Proxied && live.Comment == comment
+	return live.Name == desired.Name && live.Type == desired.Type && canonicalDNSContent(live.Type,live.Content) == canonicalDNSContent(desired.Type,desired.Content) && live.TTL == desired.TTL && live.Proxied == desired.Proxied && live.Comment == comment
 }
-
 func sameManagedDNSRecord(a, b ManagedDNSRecord) bool {
-	return a.ID == b.ID && a.Name == b.Name && a.Type == b.Type && a.Content == b.Content && a.TTL == b.TTL && a.Proxied == b.Proxied
+	return a.ID == b.ID && a.Name == b.Name && a.Type == b.Type && canonicalDNSContent(a.Type,a.Content) == canonicalDNSContent(b.Type,b.Content) && a.TTL == b.TTL && a.Proxied == b.Proxied
 }
 
 func validateManagedDNSRecord(record ManagedDNSRecord) error {

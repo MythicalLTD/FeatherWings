@@ -246,8 +246,8 @@ func TestNFTablesDriverRecoverySealsInterruptedRollbackBaseline(t *testing.T) {
 	if err := driver.sealSemanticFingerprint(context.Background(),path); err != nil { t.Fatal(err) }
 	reverse, err := driver.buildScript(context.Background(),path,payload.Desired,payload.Previous); if err != nil { t.Fatal(err) }
 	if _, err := runner.RunWithInput(context.Background(),path,reverse,"-f","-"); err != nil { t.Fatal(err) }
-	if err := driver.RecoveryCheckPlan(context.Background(),previous,plan); err != nil { t.Fatalf("recovery should seal the restored previous baseline: %v",err) }
-	if err := driver.HealthCheck(context.Background(),previous); err != nil { t.Fatal(err) }
+	if err := driver.RecoveryCheckPlan(context.Background(),previous,plan); err != nil { t.Fatalf("read-only recovery verification should accept the captured pending baseline: %v",err) }
+	if err := driver.HealthCheck(context.Background(),previous); err == nil { t.Fatal("pending semantic fingerprint must not be silently sealed by verification") }
 }
 
 func TestNFTablesDriverRecoveryRollsBackInterruptedPendingBatch(t *testing.T) {
@@ -261,9 +261,8 @@ func TestNFTablesDriverRecoveryRollsBackInterruptedPendingBatch(t *testing.T) {
 	path, err := runner.LookPath("nft"); if err != nil { t.Fatal(err) }
 	script, err := driver.buildScript(context.Background(),path,payload.Previous,payload.Desired); if err != nil { t.Fatal(err) }
 	if _, err := runner.RunWithInput(context.Background(),path,script,"-f","-"); err != nil { t.Fatal(err) }
-	if err := driver.RecoveryCheckPlan(context.Background(),previous,plan); err != nil { t.Fatalf("recovery should restore the previous nftables baseline: %v",err) }
-	if runner.exists { t.Fatal("recovery should remove the interrupted nftables table for an empty previous contract") }
-	if err := driver.HealthCheck(context.Background(),previous); err != nil { t.Fatal(err) }
+	if err := driver.RecoveryCheckPlan(context.Background(),previous,plan); err == nil { t.Fatal("read-only verification must not roll back an interrupted desired nftables batch") }
+	if !runner.exists { t.Fatal("verification must not remove or otherwise mutate the interrupted nftables table") }
 }
 
 func TestNFTablesDriverDetectsRuleExpressionDriftWithRetainedComment(t *testing.T) {

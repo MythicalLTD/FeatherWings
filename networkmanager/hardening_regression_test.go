@@ -25,3 +25,14 @@ func TestValidateContractRejectsDuplicateDockerNetworkContainerPair(t *testing.T
 	c:=Contract{ManagedDockerNetworks:[]ManagedDockerNetwork{{ID:"net1",Name:"fw-test",Driver:"bridge",IPAM:[]ManagedDockerIPAMConfig{{Subnet:"10.80.0.0/16"}}}},ManagedDockerAttachments:[]ManagedDockerAttachment{{ID:"attach1",NetworkID:"net1",ContainerID:id,IPv4:"10.80.0.2"},{ID:"attach2",NetworkID:"net1",ContainerID:id,IPv4:"10.80.0.3"}}}
 	if err:=ValidateContract(c);err==nil||!strings.Contains(err.Error(),"same container to the same network"){t.Fatalf("expected duplicate pair rejection, got %v",err)}
 }
+
+func TestCanonicalDNSAAAAComparison(t *testing.T) {
+	a:=ManagedDNSRecord{ID:"v6",Name:"node.example.test",Type:"AAAA",Content:"2001:0db8:0000:0000:0000:0000:0000:0001"}
+	b:=a;b.Content="2001:db8::1"
+	if !sameManagedDNSRecord(a,b){t.Fatal("equivalent IPv6 AAAA contents must compare equal")}
+}
+func TestRuleMarkMaskDefaultsToFullWidth(t *testing.T) {
+	a:=ManagedRule{Mark:7}
+	b:=ManagedRule{Mark:7,MarkMask:^uint32(0)}
+	if !sameManagedRuleConfig(a,b){t.Fatal("implicit full-width mark mask must equal the explicit kernel mask")}
+}

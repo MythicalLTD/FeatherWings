@@ -67,6 +67,14 @@ func (d *DockerNetworkDriver) Preflight(ctx context.Context,plan DriverPlan)erro
 	if d==nil||d.api==nil{return fmt.Errorf("Docker Engine API client is unavailable; managed Docker network changes cannot be applied")}
 	if err:=d.verifyManagedState(ctx,payload.Previous);err!=nil{return fmt.Errorf("Docker network preflight: %w",err)}
 	previous:=managedDockerNetworkMap(payload.Previous.ManagedDockerNetworks)
+	for _,old:=range payload.Previous.ManagedDockerNetworks{
+		next,remains:=managedDockerNetworkMap(payload.Desired.ManagedDockerNetworks)[old.ID]
+		if remains&&sameManagedDockerNetworkSpec(old,next){continue}
+		live,found,inspectErr:=d.inspectByName(ctx,old.Name);if inspectErr!=nil{return inspectErr}
+		bridgeName:=strings.TrimSpace(old.Options["com.docker.network.bridge.name"])
+		if bridgeName==""&&found&&strings.EqualFold(old.Driver,"bridge")&&len(live.ID)>=12{bridgeName="br-"+live.ID[:12]}
+		if bridgeName!=""{for _,route:=range payload.Previous.ManagedRoutes{if route.Device==bridgeName{return fmt.Errorf("managed route %q still uses Docker bridge %q; drain the route in a separate transaction before removing or replacing the network",route.ID,bridgeName)}}}
+	}
 	for _,next:=range payload.Desired.ManagedDockerNetworks{
 		old,exists:=previous[next.ID]
 		if exists&&sameManagedDockerNetworkSpec(old,next){continue}

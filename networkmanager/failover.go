@@ -23,6 +23,7 @@ var (
 type failoverRuntimeState struct {
 	PrimaryFailures int
 	PrimaryRecoveries int
+	ConfigKey string
 }
 
 type FailoverProbeRunner interface {
@@ -74,9 +75,11 @@ func (p ICMPFailoverProbeRunner) probe(ctx context.Context, interfaceName, targe
 		if mark == 0 { mark = 1 }
 		markValue := fmt.Sprintf("%#x/0xffffffff", mark)
 		family := familyForAddr(address)
+		routeMutationMu.Lock()
 		ruleArgs := []string{"-" + strconv.Itoa(family), "rule", "add", "priority", "1", "fwmark", markValue, "table", strconv.Itoa(table)}
-		if _, err := runner.Run(ctx, ipPath, ruleArgs...); err != nil { return false, 0, 100, fmt.Errorf("select managed failover routing table %d: %w", table, err) }
+		if _, err := runner.Run(ctx, ipPath, ruleArgs...); err != nil { routeMutationMu.Unlock(); return false, 0, 100, fmt.Errorf("select managed failover routing table %d: %w", table, err) }
 		defer func() {
+			defer routeMutationMu.Unlock()
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 			defer cancel()
 			deleteArgs := []string{"-" + strconv.Itoa(family), "rule", "del", "priority", "1", "fwmark", markValue, "table", strconv.Itoa(table)}
@@ -204,6 +207,8 @@ func (m *Manager) RunFailoverMonitor(ctx context.Context,options FailoverMonitor
 				primaryHealthy:=p.up&&p.loss<=float64(group.MaxLossPercent)&&(group.MaxLatencyMillis==0||p.latency<=float64(group.MaxLatencyMillis))
 				backupHealthy:=b.up&&b.loss<=float64(group.MaxLossPercent)&&(group.MaxLatencyMillis==0||b.latency<=float64(group.MaxLatencyMillis))
 				state:=states[group.ID]
+				configKey:=fmt.Sprintf("%s|%s|%s|%d|%d|%s|%s|%d|%d",group.ProbeTarget,primary.Device,primary.Destination,primary.Table,primary.Metric,backup.Device,backup.Destination,backup.Table,backup.Metric)
+				if state.ConfigKey!=configKey{state=failoverRuntimeState{ConfigKey:configKey}}
 				if primaryHealthy{state.PrimaryRecoveries++;state.PrimaryFailures=0}else{state.PrimaryFailures++;state.PrimaryRecoveries=0}
 				active:=group.ActiveRouteID;if active==""{active=group.PrimaryRouteID}
 				nextActive:=evaluateFailoverSwitch(active,group,state,failoverProbeResult{primaryHealthy,p.latency,p.loss,p.err},failoverProbeResult{backupHealthy,b.latency,b.loss,b.err})

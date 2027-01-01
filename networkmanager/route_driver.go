@@ -9,8 +9,11 @@ import (
 	"runtime"
 	"sort"
 	"strconv"
+	"sync"
 	"strings"
 )
+
+var routeMutationMu sync.RWMutex
 
 const (
 	managedRouteProtocol = 241
@@ -47,6 +50,7 @@ func (d *IPRouteDriver) Plan(_ context.Context, previous, desired Contract) (Dri
 }
 
 func (d *IPRouteDriver) Preflight(ctx context.Context,plan DriverPlan)error{
+	routeMutationMu.RLock();defer routeMutationMu.RUnlock()
 	payload,err:=decodeRouteDriverPlan(plan);if err!=nil{return err}
 	if len(payload.Previous.Routes)==0&&len(payload.Previous.Rules)==0&&len(payload.Desired.Routes)==0&&len(payload.Desired.Rules)==0{return nil}
 	if runtime.GOOS!="linux"{return fmt.Errorf("managed routes and policy rules are supported only on Linux")}
@@ -63,6 +67,7 @@ func (d *IPRouteDriver) Preflight(ctx context.Context,plan DriverPlan)error{
 	return nil
 }
 func (d *IPRouteDriver) Apply(ctx context.Context,plan DriverPlan)(RollbackToken,error){
+	routeMutationMu.RLock();defer routeMutationMu.RUnlock()
 	payload,err:=decodeRouteDriverPlan(plan);if err!=nil{return nil,err}
 	if len(plan.Changes)==0{return nil,nil}
 	if runtime.GOOS!="linux"{return nil,fmt.Errorf("managed routes and policy rules are supported only on Linux")}
@@ -83,11 +88,13 @@ func (d *IPRouteDriver) HealthCheck(ctx context.Context,desired Contract)error{
 	return nil
 }
 func (d *IPRouteDriver) HealthCheckPlan(ctx context.Context,desired Contract,plan DriverPlan)error{
+	routeMutationMu.RLock();defer routeMutationMu.RUnlock()
 	if runtime.GOOS!="linux"{return fmt.Errorf("managed routes and policy rules are supported only on Linux")}
 	if _,err:=d.runner.LookPath("ip");err!=nil{return fmt.Errorf("iproute2 is unavailable; cannot verify a transaction that changed routes or policy rules: %w",err)}
 	return d.HealthCheck(ctx,desired)
 }
 func (d *IPRouteDriver) RecoveryCheckPlan(ctx context.Context,previous Contract,plan DriverPlan)error{
+	routeMutationMu.RLock();defer routeMutationMu.RUnlock()
 	payload,err:=decodeRouteDriverPlan(plan);if err!=nil{return err}
 	if runtime.GOOS!="linux"{if len(payload.Previous.Routes)==0&&len(payload.Previous.Rules)==0{return nil};return fmt.Errorf("managed routes and policy rules are supported only on Linux")}
 	ipPath,err:=d.runner.LookPath("ip");if err!=nil{return fmt.Errorf("locate iproute2 for route recovery: %w",err)}
@@ -96,6 +103,7 @@ func (d *IPRouteDriver) RecoveryCheckPlan(ctx context.Context,previous Contract,
 	return nil
 }
 func (d *IPRouteDriver) Rollback(ctx context.Context,_ DriverPlan,token RollbackToken)error{
+	routeMutationMu.RLock();defer routeMutationMu.RUnlock()
 	if len(token)==0{return nil}
 	var rollback routeRollbackToken
 	if err:=json.Unmarshal(token,&rollback);err!=nil{return fmt.Errorf("decode iproute rollback token: %w",err)}
@@ -165,7 +173,7 @@ func sameManagedRule(a,b ManagedRule)bool{return a.ID==b.ID&&sameManagedRuleConf
 func (d *IPRouteDriver) inspectManagedState(ctx context.Context,ipPath string)(routeDriverState,error){
 	state:=routeDriverState{Routes:[]ManagedRoute{},Rules:[]ManagedRule{}}
 	for _,family:=range []int{4,6}{
-		raw,err:=d.runner.Run(ctx,ipPath,"-"+strconv.Itoa(family),"-j","route","show","table","all")
+		raw,err:=d.runner.Run(ctx,ipPath,"-"+strconv.Itoa(family),"-N","-j","route","show","table","all")
 		if err!=nil{return routeDriverState{},fmt.Errorf("list IPv%d routes: %w",family,err)}
 		var routes []ipRouteRecord
 		if err:=json.Unmarshal(raw,&routes);err!=nil{return routeDriverState{},fmt.Errorf("decode IPv%d route inventory: %w",family,err)}
@@ -182,7 +190,7 @@ func (d *IPRouteDriver) inspectManagedState(ctx context.Context,ipPath string)(r
 			destination=inventoryRoutePrefix(destination,family)
 			state.Routes=append(state.Routes,ManagedRoute{Destination:destination,Gateway:strings.TrimSpace(record.Gateway),Device:strings.TrimSpace(record.Dev),Table:table,Metric:record.Metric})
 		}
-		raw,err=d.runner.Run(ctx,ipPath,"-"+strconv.Itoa(family),"-j","rule","show")
+		raw,err=d.runner.Run(ctx,ipPath,"-"+strconv.Itoa(family),"-N","-j","rule","show")
 		if err!=nil{return routeDriverState{},fmt.Errorf("list IPv%d policy rules: %w",family,err)}
 		var rules []ipRuleRecord
 		if err:=json.Unmarshal(raw,&rules);err!=nil{return routeDriverState{},fmt.Errorf("decode IPv%d policy rules: %w",family,err)}
