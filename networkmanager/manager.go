@@ -339,6 +339,7 @@ func (m *Manager) Status(ctx context.Context)(Status,error){
  	}
  	effective, err := EffectiveReservations(desired, localNodeID)
  	if err != nil { return PreparedTransaction{}, err }
+ 	effective = preserveLiveProxyReservations(m.protected,effective,len(desired.FeatherProxyTopology)==0&&len(allowedRemovals)==0)
  	effective = preserveReservationResolutions(m.protected, effective)
  	effective, err = resolveReservationAddresses(ctx, effective)
  	if err != nil { return PreparedTransaction{}, fmt.Errorf("resolve effective protected listeners: %w", err) }
@@ -417,6 +418,13 @@ func (m *Manager) CheckAllocationConflicts() []PortConflict {
 }
 
 // ApplyContract requires transactional drivers; contract persistence happens only after every driver passes health checks.
+func preserveLiveProxyReservations(existing,effective []Reservation,preserve bool)[]Reservation{
+	if !preserve{return effective}
+	out:=append([]Reservation(nil),effective...)
+	for _,old:=range existing{if old.Owner!="featherproxy"{continue};found:=false;for _,current:=range out{if sameReservation(old,current){found=true;break}};if !found{out=append(out,old)}}
+	return out
+}
+
 func (m *Manager) ApplyContract(ctx context.Context, coordinator *Coordinator, desired Contract, allowedRemovals []string) (TransactionResult, error) {
 	if ctx == nil { ctx = context.Background() }
 	if m == nil { return TransactionResult{}, fmt.Errorf("network manager is not initialized") }
@@ -464,6 +472,7 @@ func (m *Manager) applyContractLocked(ctx context.Context, coordinator *Coordina
 	}
 	if len(desired.FeatherProxyTopology)>0&&localNodeID==""{return TransactionResult{},fmt.Errorf("cannot determine this node's FeatherProxy identity for a multi-node topology")}
 	effective,err:=EffectiveReservations(desired, localNodeID);if err!=nil{return TransactionResult{},err}
+	effective=preserveLiveProxyReservations(m.protected,effective,len(desired.FeatherProxyTopology)==0&&len(allowedRemovals)==0)
 	effective=preserveReservationResolutions(m.protected,effective)
 	effective,err=resolveReservationAddresses(ctx,effective);if err!=nil{return TransactionResult{},fmt.Errorf("resolve effective protected listeners: %w",err)}
 	if err:=validateEffectiveReservationOverlaps(effective, localNodeID);err!=nil{return TransactionResult{},fmt.Errorf("resolved protected listeners conflict: %w",err)}
@@ -707,19 +716,15 @@ func (m *Manager) refreshProxyProtection(ctx context.Context, host HostSnapshot)
 	live := cloneContract(base)
 	live.FeatherProxyTopology = append([]byte(nil), host.FeatherProxy.Topology...)
 	nodeID := strings.TrimSpace(host.FeatherProxy.NodeID)
+	if nodeID==""{nodeID=m.localNodeID;if nodeID==""{nodeID=m.provisionalNodeID}}
 	reservations := make([]Reservation, 0)
 	if len(base.FeatherProxyTopology) > 0 {
 		persisted, persistedErr := EffectiveReservations(base, nodeID)
-		if persistedErr != nil { persisted, persistedErr = EffectiveReservations(base) }
-		if persistedErr != nil { m.proxyBaselineUnavailable = true; return fmt.Errorf("derive persisted FeatherProxy listener baseline: %w", persistedErr) }
+		if persistedErr != nil { m.proxyBaselineUnavailable = true; return fmt.Errorf("derive persisted FeatherProxy listener baseline for the local node: %w", persistedErr) }
 		reservations = append(reservations, persisted...)
 	}
 	current, currentErr := EffectiveReservations(live, nodeID)
-	if currentErr != nil {
-		current, currentErr = EffectiveReservations(live)
-		nodeID = ""
-	}
-	if currentErr != nil { m.proxyBaselineUnavailable = true; return fmt.Errorf("derive live FeatherProxy listener baseline: %w", currentErr) }
+	if currentErr != nil { m.proxyBaselineUnavailable = true; return fmt.Errorf("derive live FeatherProxy listener baseline for the local node: %w", currentErr) }
 	reservations = appendUniqueReservations(reservations, current)
 	reservations = preserveReservationResolutions(m.protected, reservations)
 	reservations, err = resolveReservationAddresses(ctx, reservations)

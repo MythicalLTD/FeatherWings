@@ -133,6 +133,7 @@ jobs:
     runs-on: ubuntu-22.04
     permissions:
       contents: write
+      actions: write
     steps:
       - name: Code checkout
         uses: actions/checkout@v4
@@ -163,3 +164,4 @@ jobs:
           git add docs/swagger
           git commit -m "docs(api): regenerate Swagger specification"
           git push origin "HEAD:${GITHUB_REF_NAME}"
+          gh workflow run push.yaml --ref "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}"

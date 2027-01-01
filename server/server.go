@@ -154,6 +154,13 @@ func New(client remote.Client) (*Server, error) {
 // processes for the server as well.
 func (s *Server) CleanupForDestroy() {
 	s.stopSchedules()
+	s.cleanupRuntime()
+}
+func (s *Server) CleanupForRejectedRegistration() {
+	s.stopSchedulesPreservingSaved()
+	s.cleanupRuntime()
+}
+func (s *Server) cleanupRuntime() {
 	s.CtxCancel()
 	s.Events().Destroy()
 	s.DestroyAllSinks()

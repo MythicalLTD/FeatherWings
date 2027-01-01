@@ -88,6 +88,8 @@ func downloadArchiveName(dir string, format filesystem.DirectoryArchiveFormat) s
 // @Summary Download directory
 // @Tags Downloads
 // @Produce application/gzip
+// @Produce application/x-tar
+// @Produce application/zip
 // @Param token query string true "Signed download token"
 // @Param archive_format query string false "Archive format" Enums(tar_gz,tar,zip)
 // @Success 200 {file} file

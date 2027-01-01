@@ -2,6 +2,7 @@ package networkmanager
 
 import (
  "bytes"
+ "errors"
  "context"
  "encoding/json"
  "fmt"
@@ -12,6 +13,8 @@ import (
  "sync"
  "time"
 )
+
+var ErrTransactionNotPendingRecovery = errors.New("network transaction is not pending recovery")
 
 const transactionHistoryVersion = 1
 const maxTransactionHistoryEntries = 100
@@ -187,7 +190,7 @@ func (m *Manager) VerifyInterruptedTransaction(ctx context.Context,id string)(Tr
 			break
 		}
 	}
-	if record==nil{return TransactionRecoveryStatus{},fmt.Errorf("interrupted network transaction %q is not pending recovery",id)}
+	if record==nil{return TransactionRecoveryStatus{},fmt.Errorf("%w: interrupted network transaction %q",ErrTransactionNotPendingRecovery,id)}
 	if contractsPersistedEqualIgnoringReservations(m.contract,record.Desired)&&record.Phase=="applying"{
 		if verifyErr:=verifyTransactionDesiredState(ctx,m.coordinator,*record);verifyErr==nil{
 		record.Phase="committed"
@@ -205,7 +208,7 @@ func (m *Manager) VerifyInterruptedTransaction(ctx context.Context,id string)(Tr
 	}
 	featherProxyRevisionRecovery:=false
 	if !contractsPersistedEqualIgnoringReservations(m.contract,record.Previous) {
-		matches, currentRevision, previousRevision, compareErr := contractsEqualExceptFeatherProxyRevision(m.contract,record.Previous)
+		matches, currentRevision, previousRevision, compareErr := contractsEqualExceptFeatherProxyRevisionWithPlans(m.contract,record.Previous,record.DriverPlans)
 		if compareErr != nil { return TransactionRecoveryStatus{},fmt.Errorf("compare FeatherProxy recovery baseline: %w",compareErr) }
 		if !matches || currentRevision < previousRevision {
 			return TransactionRecoveryStatus{},fmt.Errorf("current persisted contract does not match the previous contract or a monotonic FeatherProxy rollback baseline for interrupted transaction %q; automatic recovery verification is unsafe",id)
@@ -289,6 +292,19 @@ func contractsEqualExceptFeatherProxyRevision(current, previous Contract) (bool,
 	currentCopy.FeatherProxyTopology,err=json.Marshal(currentTopology);if err!=nil{return false,0,0,err}
 	previousCopy.FeatherProxyTopology,err=json.Marshal(previousTopology);if err!=nil{return false,0,0,err}
 	return contractsPersistedEqual(currentCopy,previousCopy),currentRevision,previousRevision,nil
+}
+
+func contractsEqualExceptFeatherProxyRevisionWithPlans(current,previous Contract,plans []DriverPlan)(bool,uint64,uint64,error){
+	if len(previous.FeatherProxyTopology)==0{
+		for _,plan:=range plans{
+			if plan.Driver!="featherproxy-topology"{continue}
+			featherPlan,err:=decodeFeatherProxyDriverPlan(plan);if err!=nil{return false,0,0,err}
+			if len(featherPlan.Before)==0{return false,0,0,nil}
+			baseline:=cloneContract(previous);baseline.FeatherProxyTopology=append([]byte(nil),featherPlan.Before...)
+			return contractsEqualExceptFeatherProxyRevision(current,baseline)
+		}
+	}
+	return contractsEqualExceptFeatherProxyRevision(current,previous)
 }
 
 // RollbackTransaction restores the previous contract only if no later change has

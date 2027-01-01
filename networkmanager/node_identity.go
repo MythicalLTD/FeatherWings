@@ -26,14 +26,18 @@ func LoadOrCreateNodeIdentity(path string) (string, error) {
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil { return "", fmt.Errorf("generate node identity: %w", err) }
 	identity := hex.EncodeToString(raw[:])
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
+	file, err := os.CreateTemp(dir, ".node-identity-*")
+	if err != nil { return "", fmt.Errorf("create temporary node identity: %w", err) }
+	tempPath := file.Name()
+	defer os.Remove(tempPath)
+	if err := file.Chmod(0600); err != nil { _ = file.Close(); return "", fmt.Errorf("set node identity permissions: %w", err) }
+	if _, err := file.WriteString(identity + "\n"); err != nil { _ = file.Close(); return "", fmt.Errorf("write node identity: %w", err) }
+	if err := file.Sync(); err != nil { _ = file.Close(); return "", fmt.Errorf("sync node identity: %w", err) }
+	if err := file.Close(); err != nil { return "", fmt.Errorf("close node identity: %w", err) }
+	if err := os.Link(tempPath, path); err != nil {
 		if os.IsExist(err) { return readNodeIdentity(path) }
-		return "", fmt.Errorf("create node identity: %w", err)
+		return "", fmt.Errorf("publish node identity atomically: %w", err)
 	}
-	if _, err := file.WriteString(identity + "\n"); err != nil { _ = file.Close(); _ = os.Remove(path); return "", fmt.Errorf("write node identity: %w", err) }
-	if err := file.Sync(); err != nil { _ = file.Close(); _ = os.Remove(path); return "", fmt.Errorf("sync node identity: %w", err) }
-	if err := file.Close(); err != nil { _ = os.Remove(path); return "", fmt.Errorf("close node identity: %w", err) }
 	if runtime.GOOS != "windows" {
 		directory, err := os.Open(dir)
 		if err != nil { return "", fmt.Errorf("open node identity directory: %w", err) }

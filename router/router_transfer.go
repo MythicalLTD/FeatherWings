@@ -273,7 +273,7 @@ func postTransfers(c *gin.Context) {
 			bindings := networkmanager.BindingsFromAllocations(i.Server().ID(), i.Server().Config().AllocationsSnapshot())
 			if conflicts := network.CheckAllocationBindings(bindings); len(conflicts) > 0 {
 				trnsfr.Server = i.Server()
-				trnsfr.Server.CleanupForDestroy()
+				trnsfr.Server.CleanupForRejectedRegistration()
 				if !cleanupRejectedIncomingTransfer(trnsfr, incomingTransferFiles{pooled: pooled, quotaOwned: quotaOwned}) {
 					keepClaim = true
 					trnsfr.Log().Error("could not remove the files of a rejected incoming transfer; new transfers of this server are refused until Wings is restarted")

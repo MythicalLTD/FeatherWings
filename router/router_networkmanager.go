@@ -1,6 +1,7 @@
 package router
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -335,7 +336,7 @@ func postNetworkManagerTransactionRecovery(c *gin.Context){
 	status,err:=manager.VerifyInterruptedTransaction(c.Request.Context(),c.Param("id"))
 	if err!=nil{
 		code:=http.StatusConflict
-		if strings.Contains(err.Error(),"not pending recovery"){code=http.StatusNotFound}
+		if errors.Is(err,networkmanager.ErrTransactionNotPendingRecovery){code=http.StatusNotFound}
 		c.AbortWithStatusJSON(code,ErrorResponse{Error:err.Error()});return
 	}
 	c.JSON(http.StatusOK,status)

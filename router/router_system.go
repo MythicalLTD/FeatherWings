@@ -336,8 +336,7 @@ func postCreateServer(c *gin.Context) {
 	}
 
 	cleanupRejectedRegistration := func() {
-		releaseAllocationLock()
-		install.Server().CleanupForDestroy()
+		install.Server().CleanupForRejectedRegistration()
 		if fs := install.Server().Filesystem(); fs != nil { if ufs := fs.UnixFS(); ufs != nil { _ = ufs.Close() } }
 		if !dataDirExisted {
 			if cleanupErr := os.RemoveAll(dataDir); cleanupErr != nil { log.WithFields(log.Fields{"server":install.Server().ID(),"path":dataDir,"error":cleanupErr}).Error("failed to remove data directory created by rejected server registration") }
