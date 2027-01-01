@@ -159,7 +159,7 @@ func (d *NFTablesDriver) RepairRecoveryPlan(ctx context.Context,previous Contrac
 	if err:=d.verifyTable(ctx,path,previous);err==nil{return nil}
 	snapshot,structureErr:=d.verifyTableStructure(ctx,path,previous)
 	if structureErr==nil&&snapshot.StoredSemanticFingerprint=="pending:"+mustNFTContractFingerprint(previous){
-		if err:=d.sealTableFingerprint(ctx,path,previous);err!=nil{return fmt.Errorf("seal restored nftables baseline: %w",err)}
+		if err:=d.sealSemanticFingerprint(ctx,path);err!=nil{return fmt.Errorf("seal restored nftables baseline: %w",err)}
 		return d.verifyTable(ctx,path,previous)
 	}
 	if err:=d.verifyTable(ctx,path,payload.Desired);err!=nil{
@@ -167,7 +167,7 @@ func (d *NFTablesDriver) RepairRecoveryPlan(ctx context.Context,previous Contrac
 		if structureErr!=nil||snapshot.StoredSemanticFingerprint!="pending:"+mustNFTContractFingerprint(payload.Desired){
 			return fmt.Errorf("nftables is not at a recoverable previous or desired baseline: %w",err)
 		}
-		if err:=d.sealTableFingerprint(ctx,path,payload.Desired);err!=nil{return fmt.Errorf("seal interrupted nftables desired batch: %w",err)}
+		if err:=d.sealSemanticFingerprint(ctx,path);err!=nil{return fmt.Errorf("seal interrupted nftables desired batch: %w",err)}
 	}
 	token,err:=json.Marshal(nftRollbackToken{Previous:payload.Previous,Desired:payload.Desired})
 	if err!=nil{return fmt.Errorf("encode nftables recovery rollback token: %w",err)}
