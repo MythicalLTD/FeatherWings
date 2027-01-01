@@ -39,7 +39,7 @@ func TestRuleMarkMaskDefaultsToFullWidth(t *testing.T) {
 
 func TestValidateContractDoesNotTreatRemoteProxyListenersAsLocal(t *testing.T) {
 	raw:=string(topologyFixture(1,"100.96.0.1","node-key","203.0.113.10:25565","10.20.0.10:25565"))
-	raw=strings.Replace(raw,\`],"networks":\`,\`,{"id":"node-b","public_key":"CgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgo=","mesh_ip":"100.96.0.2"}],"networks":\`,1)
+	raw=strings.Replace(raw,`],"networks":`,`,{"id":"node-b","public_key":"CgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgo=","mesh_ip":"100.96.0.2"}],"networks":`,1)
 	contract:=Contract{FeatherProxyTopology:[]byte(raw),ManagedFirewallRules:[]ManagedFirewallRule{{ID:"remote-drop",Direction:"input",Action:"drop",Protocol:ProtocolTCP,DestinationPort:25565}}}
 	if err:=ValidateContract(contract);err!=nil{t.Fatalf("unscoped persistence validation should not use remote listeners as local: %v",err)}
 	if err:=ValidateContract(contract,"node-b");err!=nil{t.Fatalf("local node without this proxy listener should accept the unrelated rule: %v",err)}
