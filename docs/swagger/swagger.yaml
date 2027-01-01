@@ -115,16 +115,16 @@ definitions:
     type: object
   backup.AdapterType:
     enum:
-    - restic
     - kopia
+    - restic
     - wings
     - s3
     - pbs
     - resumable
     type: string
     x-enum-varnames:
-    - ResticAdapter
     - KopiaAdapter
+    - ResticAdapter
     - LocalBackupAdapter
     - S3BackupAdapter
     - PBSBackupAdapter
@@ -2166,6 +2166,8 @@ definitions:
           type: string
         type: array
       servers:
+        description: Servers accepts "all", "*", an array of UUIDs, or an object with
+          type "all" or "uuids" and a uuids array.
         type: object
       users:
         items:
@@ -4208,7 +4210,8 @@ paths:
       consumes:
       - application/json
       parameters:
-      - description: Users and servers
+      - description: 'Users; servers accepts all, *, a UUID array, or a selector object
+          {type: all|uuids, uuids: [...]}'
         in: body
         name: payload
         required: true

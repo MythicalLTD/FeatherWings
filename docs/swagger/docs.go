@@ -1488,7 +1488,7 @@ const docTemplate = `{
                 "summary": "Invalidate user permissions",
                 "parameters": [
                     {
-                        "description": "Users and servers",
+                        "description": "Users; servers accepts all, *, a UUID array, or a selector object {type: all|uuids, uuids: [...]}",
                         "name": "payload",
                         "in": "body",
                         "required": true,
@@ -6545,16 +6545,16 @@ const docTemplate = `{
         "backup.AdapterType": {
             "type": "string",
             "enum": [
-                "restic",
                 "kopia",
+                "restic",
                 "wings",
                 "s3",
                 "pbs",
                 "resumable"
             ],
             "x-enum-varnames": [
-                "ResticAdapter",
                 "KopiaAdapter",
+                "ResticAdapter",
                 "LocalBackupAdapter",
                 "S3BackupAdapter",
                 "PBSBackupAdapter",
@@ -9224,6 +9224,7 @@ const docTemplate = `{
                     }
                 },
                 "servers": {
+                    "description": "Servers accepts \"all\", \"*\", an array of UUIDs, or an object with type \"all\" or \"uuids\" and a uuids array.",
                     "type": "object"
                 },
                 "users": {
