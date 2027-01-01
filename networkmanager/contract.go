@@ -47,6 +47,16 @@ func firewallDestinationMayMatchReservation(destination string,reservation Reser
 }
 
 func ValidateContract(contract Contract, localNodeID ...string) error {
+	return validateContract(contract,true,localNodeID...)
+}
+
+// ValidateContractStructure validates persisted contract structure without
+// treating remote FeatherProxy listeners as local host protection targets.
+func ValidateContractStructure(contract Contract) error {
+	return validateContract(contract,false)
+}
+
+func validateContract(contract Contract,includeUnscopedProxyListeners bool,localNodeID ...string) error {
 	reservationNames := make(map[string]struct{}, len(contract.Reservations))
 	for i, reservation := range contract.Reservations {
 		if err := validateReservation(reservation); err != nil {
@@ -200,7 +210,7 @@ func ValidateContract(contract Contract, localNodeID ...string) error {
 	if err != nil { return fmt.Errorf("derive effective protected listeners: %w", err) }
 	// Persistence validation has no host identity. Do not treat listeners on
 	// remote FeatherProxy nodes as local firewall/NAT protection targets.
-	if len(localNodeID)==0||strings.TrimSpace(localNodeID[0])==""{
+	if !includeUnscopedProxyListeners&&len(localNodeID)==0{
 		scoped:=effectiveReservations[:0]
 		for _,reservation:=range effectiveReservations{if reservation.Owner!="featherproxy"{scoped=append(scoped,reservation)}}
 		effectiveReservations=scoped

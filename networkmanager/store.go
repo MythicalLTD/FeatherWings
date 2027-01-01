@@ -129,7 +129,7 @@ func (s *FileContractStore) Save(ctx context.Context, contract Contract) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := ValidateContract(contract); err != nil {
+	if err := ValidateContractStructure(contract); err != nil {
 		return err
 	}
 	document := contractDocument{Version: contractSchemaVersion, Contract: cloneContract(contract)}
