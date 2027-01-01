@@ -829,6 +829,7 @@ func (s *serverSelector) matches(uuid string) bool {
 type PermissionsInvalidateRequest struct {
 	AsOf              int64           `json:"as_of"`
 	Users             []string        `json:"users"`
+	// Servers accepts "all", "*", an array of UUIDs, or an object with type "all" or "uuids" and a uuids array.
 	Servers           *serverSelector `json:"servers" swaggertype:"object"`
 	RevokeUsers       []string        `json:"revoke_users"`
 	RevokeCredentials []string        `json:"revoke_credentials"`
@@ -842,7 +843,7 @@ type PermissionsInvalidateRequest struct {
 // @Tags System
 // @Accept json
 // @Produce json
-// @Param payload body PermissionsInvalidateRequest true "Users and servers"
+// @Param payload body PermissionsInvalidateRequest true "Users; servers accepts all, *, a UUID array, or a selector object {type: all|uuids, uuids: [...]}"
 // @Success 200 {object} map[string]interface{}
 // @Security NodeToken
 // @Router /api/permissions/invalidate [post]
