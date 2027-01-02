@@ -156,7 +156,6 @@ func New(client remote.Client) (*Server, error) {
 func (s *Server) CleanupForDestroy() {
 	s.stopSchedules()
 	s.cleanupRuntime()
-	models.ForgetServerActivity(s.ID())
 }
 func (s *Server) CleanupForRejectedRegistration() {
 	s.stopSchedulesPreservingSaved()
@@ -169,6 +168,7 @@ func (s *Server) cleanupRuntime() {
 	s.Websockets().CancelAll()
 	_ = s.Diff().Close()
 	s.powerLock.Destroy()
+	models.ForgetServerActivity(s.ID())
 }
 
 // ID returns the UUID for the server instance.
