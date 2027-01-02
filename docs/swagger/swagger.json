@@ -6549,20 +6549,20 @@
         "backup.AdapterType": {
             "type": "string",
             "enum": [
+                "kopia",
+                "restic",
                 "wings",
                 "s3",
                 "pbs",
-                "resumable",
-                "kopia",
-                "restic"
+                "resumable"
             ],
             "x-enum-varnames": [
+                "KopiaAdapter",
+                "ResticAdapter",
                 "LocalBackupAdapter",
                 "S3BackupAdapter",
                 "PBSBackupAdapter",
-                "ResumableBackupAdapter",
-                "KopiaAdapter",
-                "ResticAdapter"
+                "ResumableBackupAdapter"
             ]
         },
         "bandwidth.Config": {
