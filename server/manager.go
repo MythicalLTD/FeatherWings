@@ -227,7 +227,7 @@ func (m *Manager) InitServer(uuid string, data remote.ServerConfigurationRespons
 
 	// if quotas are enabled ensure quotas are configured
 	if config.Get().System.Quotas.Enabled {
-		if err = quotas.AddQuota(s.Config().Pid, s.Config().Uuid); err != nil {
+		if err = quotas.EnsureQuota(s.Config().Pid, s.Config().Uuid); err != nil {
 			return nil, errors.WithStackIf(err)
 		}
 	}

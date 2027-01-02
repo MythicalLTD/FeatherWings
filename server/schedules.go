@@ -44,16 +44,12 @@ func (s *Server) Schedules() *schedules.Manager {
 
 // stopSchedules aborts running schedules and removes the saved ones. It is
 // used when the server is deleted.
-func (s *Server) stopSchedules() {
+func (s *Server) stopSchedules() { s.stopSchedulesWithPersistence(false) }
+func (s *Server) stopSchedulesPreservingSaved() { s.stopSchedulesWithPersistence(true) }
+func (s *Server) stopSchedulesWithPersistence(preserve bool) {
 	s.schedulesOnce.Do(func() {})
-	if s.schedules != nil {
-		if !s.schedules.Stop(schedulesStopTimeout) {
-			s.Log().Warn("schedules did not stop in time")
-		}
-	}
-	if p := s.schedulesPath(); p != "" {
-		_ = os.Remove(p)
-	}
+	if s.schedules != nil && !s.schedules.Stop(schedulesStopTimeout) { s.Log().Warn("schedules did not stop in time") }
+	if !preserve { if p := s.schedulesPath(); p != "" { _ = os.Remove(p) } }
 }
 
 func (s *Server) schedulesPath() string {

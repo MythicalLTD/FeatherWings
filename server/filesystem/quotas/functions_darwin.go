@@ -20,6 +20,11 @@ func AddQuota(serverID int, serverUUID string) error {
 	return errUnsupported
 }
 
+// HasQuotaProject reports no quota projects on unsupported platforms.
+func HasQuotaProject(serverUUID string) bool {
+	return false
+}
+
 // EnsureQuota is unsupported on macOS.
 func EnsureQuota(serverID int, serverUUID string) error {
 	return errUnsupported

@@ -9,6 +9,13 @@ import (
 	"github.com/mythicalltd/featherwings/config"
 )
 
+// PublishedPortBinding describes a host port Docker currently publishes for a running container.
+type PublishedPortBinding struct {
+	Address string
+	Port int
+	Protocol string
+}
+
 // DefaultAllocationMapping defines the IP and port mapping for a server
 type DefaultAllocationMapping struct {
 	Ip   string `json:"ip"`

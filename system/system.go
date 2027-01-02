@@ -37,6 +37,8 @@ var Features = map[string]bool{
 	"keep_backups_on_delete":     true,
 	// system.allocation_firewall and GET/POST /api/firewall/allocations.
 	"allocation_firewall": true,
+	// GET /api/network/manager/status exposes host discovery, protected ports and FeatherProxy topology drift.
+	"network_manager": true,
 	// Filesystem operations report progress over the websocket and can be
 	// canceled with DELETE /api/servers/:server/files/operations/:operation.
 	"file_op_progress": true,
