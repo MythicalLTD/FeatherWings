@@ -155,7 +155,13 @@ func New(client remote.Client) (*Server, error) {
 // processes for the server as well.
 func (s *Server) CleanupForDestroy() {
 	s.stopSchedules()
-	s.cleanupRuntime()
+	s.CtxCancel()
+	s.Events().Destroy()
+	s.DestroyAllSinks()
+	s.Websockets().CancelAll()
+	_ = s.Diff().Close()
+	s.powerLock.Destroy()
+	models.ForgetServerActivity(s.ID())
 }
 func (s *Server) CleanupForRejectedRegistration() {
 	s.stopSchedulesPreservingSaved()
@@ -168,7 +174,6 @@ func (s *Server) cleanupRuntime() {
 	s.Websockets().CancelAll()
 	_ = s.Diff().Close()
 	s.powerLock.Destroy()
-	models.ForgetServerActivity(s.ID())
 }
 
 // ID returns the UUID for the server instance.
