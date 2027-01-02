@@ -59,6 +59,21 @@ func limitUnauthenticated(next http.Handler, timeout time.Duration) http.Handler
 	})
 }
 
+// maxRequestBodySize is the largest request body accepted by the endpoints used
+// by the Panel, which read it into memory.
+const maxRequestBodySize int64 = 16 << 20
+
+// limitRequestBody limits the size of request bodies, except for the endpoint
+// that writes the body to a file as it is read.
+func limitRequestBody(limit int64) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.Request.Body != nil && c.FullPath() != "/api/servers/:server/files/write" {
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+		}
+		c.Next()
+	}
+}
+
 // Configure configures the routing infrastructure for this daemon instance.
 func Configure(m *wserver.Manager, client remote.Client) *gin.Engine {
 	gin.SetMode("release")
@@ -137,7 +152,7 @@ func Configure(m *wserver.Manager, client remote.Client) *gin.Engine {
 	// All the routes beyond this mount will use an authorization middleware
 	// and will not be accessible without the correct Authorization header provided.
 	protected := router.Group("")
-	protected.Use(middleware.RequireAuthorization())
+	protected.Use(middleware.RequireAuthorization(), limitRequestBody(maxRequestBodySize))
 	protected.POST("/api/update", postUpdateConfiguration)
 	protected.GET("/api/system", getSystemInformation)
 	protected.GET("/api/system/backups", getSystemBackupDestinations)
@@ -210,7 +225,7 @@ func Configure(m *wserver.Manager, client remote.Client) *gin.Engine {
 	// These are server specific routes, and require that the request be authorized, and
 	// that the server exist on the Daemon.
 	server := router.Group("/api/servers/:server")
-	server.Use(middleware.RequireAuthorization(), middleware.ServerExists())
+	server.Use(middleware.RequireAuthorization(), middleware.ServerExists(), limitRequestBody(maxRequestBodySize))
 	{
 		server.GET("", getServer)
 		server.DELETE("", deleteServer)
