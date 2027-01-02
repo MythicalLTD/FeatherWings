@@ -768,6 +768,22 @@ func (m *Manager) refreshProxyProtection(ctx context.Context, host HostSnapshot)
 // It refreshes confirmed listener protection under the allocation mutation lock.
 // refreshProtectedAfterRecoveryLocked rebuilds admission protection only after every driver
 // has confirmed the recovered baseline. The caller holds m.mu and allocation admission.
+func effectiveReservationsForRecovery(contract Contract,nodeID string)([]Reservation,error){
+	if len(contract.FeatherProxyTopology)>0{
+		topology,err:=topologyForContract(contract)
+		if err!=nil{return nil,err}
+		switch len(topology.Peers){
+		case 0:
+			nodeID=""
+		case 1:
+			if nodeID==""{nodeID=topology.Peers[0].ID}
+		default:
+			if nodeID==""{return nil,fmt.Errorf("cannot derive local FeatherProxy reservations without a confirmed node identity")}
+		}
+	}
+	return EffectiveReservations(contract,nodeID)
+}
+
 func (m *Manager) refreshProtectedAfterRecoveryLocked(ctx context.Context,recovered Contract)error{
 	hasProxy:=m.proxyBaselineUnavailable||len(recovered.FeatherProxyTopology)>0
 	for _,reservation:=range m.protected{if reservation.Owner=="featherproxy"{hasProxy=true;break}}
@@ -794,15 +810,7 @@ func (m *Manager) refreshProtectedAfterRecoveryLocked(ctx context.Context,recove
 	if len(contract.FeatherProxyTopology)==0{contract.FeatherProxyTopology=append([]byte(nil),host.FeatherProxy.Topology...)}
 	nodeID:=strings.TrimSpace(host.FeatherProxy.NodeID)
 	if nodeID==""{nodeID=m.localNodeID;if nodeID==""{nodeID=m.provisionalNodeID}}
-	if len(contract.FeatherProxyTopology)>0&&nodeID==""{
-		topology,decodeErr:=topologyForContract(contract)
-		if decodeErr!=nil{m.proxyBaselineUnavailable=true;return decodeErr}
-		if len(topology.Peers)==1{nodeID=topology.Peers[0].ID}else if len(topology.Peers)>1{
-			m.proxyBaselineUnavailable=true
-			return fmt.Errorf("cannot refresh local FeatherProxy reservations without a confirmed node identity")
-		}
-	}
-	effective,err:=EffectiveReservations(contract,nodeID)
+	effective,err:=effectiveReservationsForRecovery(contract,nodeID)
 	if err!=nil{m.proxyBaselineUnavailable=true;return fmt.Errorf("derive protected listeners after recovery: %w",err)}
 	effective=preserveReservationResolutions(m.protected,effective)
 	effective,err=resolveReservationAddresses(ctx,effective)

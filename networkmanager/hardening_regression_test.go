@@ -73,3 +73,10 @@ func TestFailoverRuntimeConfigKeyIncludesRouteGateways(t *testing.T) {
 	after:=failoverRuntimeConfigKey("1.1.1.1",primary,backup)
 	if before==after{t.Fatal("changing the primary gateway must reset failover counters")}
 }
+
+func TestEffectiveReservationsForRecoveryAllowsEmptyFeatherProxyTeardown(t *testing.T) {
+	contract:=Contract{FeatherProxyTopology:[]byte(\`{"revision":2,"mesh":{"subnet":"100.96.0.0/16"},"peers":[],"networks":[],"proxies":[]}\`)}
+	reservations,err:=effectiveReservationsForRecovery(contract,"node-a")
+	if err!=nil{t.Fatalf("empty approved topology should not require the removed local peer: %v",err)}
+	if len(reservations)!=0{t.Fatalf("empty topology should produce no proxy reservations, got %d",len(reservations))}
+}
