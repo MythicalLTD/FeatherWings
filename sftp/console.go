@@ -196,8 +196,8 @@ func (c *SFTPServer) writeSSHConsoleBootstrap(srv *server.Server, out *sshChanne
 
 // handleConsole bridges an SSH session channel to the game server console, mirroring websocket
 // command input and log output (LogSink) behavior.
-func (c *SFTPServer) handleConsole(conn *ssh.ServerConn, srv *server.Server, channel ssh.Channel, userUUID, ip string, perms []string) {
-	ctx, cancel := context.WithCancel(srv.Sftp().Context(userUUID))
+func (c *SFTPServer) handleConsole(ctx context.Context, conn *ssh.ServerConn, srv *server.Server, channel ssh.Channel, userUUID, ip string, perms []string) {
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer func() { _ = channel.Close() }()
 

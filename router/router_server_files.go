@@ -289,8 +289,13 @@ func putServerRenameFiles(c *gin.Context) {
 		})
 		return
 	}
+	if len(data.Files) > maxFilesPerRequest {
+		abortTooManyFiles(c)
+		return
+	}
 
 	g, ctx := errgroup.WithContext(c.Request.Context())
+	g.SetLimit(maxFileWorkers)
 	// Loop over the array of files passed in and perform the move or rename action against each.
 	for _, p := range data.Files {
 		pf := path.Join(data.Root, p.From)
@@ -399,6 +404,10 @@ func postServerDeleteFiles(c *gin.Context) {
 		})
 		return
 	}
+	if len(data.Files) > maxFilesPerRequest {
+		abortTooManyFiles(c)
+		return
+	}
 
 	fs := s.Filesystem()
 
@@ -425,6 +434,7 @@ func postServerDeleteFiles(c *gin.Context) {
 	}
 
 	g, ctx := errgroup.WithContext(c.Request.Context())
+	g.SetLimit(maxFileWorkers)
 
 	// Loop over the array of files passed in and delete them. If any of the file deletions
 	// fail just abort the process entirely.
@@ -838,6 +848,10 @@ func postServerCompressFiles(c *gin.Context) {
 		})
 		return
 	}
+	if len(data.Files) > maxFilesPerRequest {
+		abortTooManyFiles(c)
+		return
+	}
 
 	userIgnore := filesystem.CompileUserIgnore(data.IgnoredFiles)
 	if userIgnore.Matches(data.RootPath) {
@@ -860,7 +874,7 @@ func postServerCompressFiles(c *gin.Context) {
 	}
 
 	if !fileOperationForeground(c, data.Foreground) {
-		bytesTotal, filesTotal := estimateOperationPaths(s.Filesystem().Path(), data.RootPath, data.Files)
+		bytesTotal, filesTotal := estimateOperationPaths(s.Filesystem(), data.RootPath, data.Files)
 		processed := &atomic.Uint64{}
 		total := &atomic.Uint64{}
 		filesProcessed := &atomic.Uint64{}
@@ -1043,12 +1057,12 @@ func cleanOperationPath(p string) string {
 	return cleaned
 }
 
-func estimateOperationPaths(root, directory string, paths []string) (uint64, uint64) {
+func estimateOperationPaths(fs *filesystem.Filesystem, directory string, paths []string) (uint64, uint64) {
 	var bytesTotal uint64
 	for _, item := range paths {
-		fullPath := filepath.Join(root, filepath.FromSlash(strings.TrimLeft(path.Join(directory, item), "/")))
-		info, err := os.Stat(fullPath)
-		if err == nil && !info.IsDir() && info.Size() > 0 {
+		// Symlinks are not followed, they can point to files outside of the server.
+		info, err := fs.UnixFS().Lstat(path.Join("/", directory, item))
+		if err == nil && info.Mode().IsRegular() && info.Size() > 0 {
 			bytesTotal += uint64(info.Size())
 		}
 	}
@@ -1111,6 +1125,10 @@ func postServerChmodFile(c *gin.Context) {
 		})
 		return
 	}
+	if len(data.Files) > maxFilesPerRequest {
+		abortTooManyFiles(c)
+		return
+	}
 
 	// Refuse the whole request before anything is changed if one of the files is
 	// on the denylist.
@@ -1122,6 +1140,7 @@ func postServerChmodFile(c *gin.Context) {
 	}
 
 	g, ctx := errgroup.WithContext(c.Request.Context())
+	g.SetLimit(maxFileWorkers)
 
 	// Loop over the array of files passed in and perform the move or rename action against each.
 	for _, file := range data.Files {
@@ -1196,7 +1215,12 @@ func postServerUploadFiles(c *gin.Context) {
 		})
 		return
 	}
+	if !uploadAllowed(s, &token) {
+		abortUploadRefused(c)
+		return
+	}
 	middleware.ClearDeadlines(c)
+	c.Request.Body = newUploadReader(c, s, &token)
 
 	// Read the files one part at a time and write each straight to the server's
 	// disk.
@@ -1218,15 +1242,23 @@ func postServerUploadFiles(c *gin.Context) {
 	maxFileSize := config.Get().Api.UploadLimit
 	maxFileSizeBytes := maxFileSize * 1024 * 1024
 	var found bool
-	for {
+	for parts := 1; ; parts++ {
 		part, err := reader.NextPart()
 		if errors.Is(err, io.EOF) {
 			break
+		}
+		if errors.Is(err, errUploadRefused) {
+			abortUploadRefused(c)
+			return
 		}
 		if err != nil {
 			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{
 				"error": "Failed to get multipart form data from request.",
 			})
+			return
+		}
+		if parts > maxFilesPerRequest {
+			abortTooManyFiles(c)
 			return
 		}
 		if part.FormName() != "files" || part.FileName() == "" {
@@ -1240,6 +1272,10 @@ func postServerUploadFiles(c *gin.Context) {
 			return
 		}
 		if err := handleFileUpload(filepath.Join(directory, name), s, part, maxFileSizeBytes); err != nil {
+			if errors.Is(err, errUploadRefused) {
+				abortUploadRefused(c)
+				return
+			}
 			if errors.Is(err, errUploadTooLarge) {
 				c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{
 					"error": "File " + name + " is larger than the maximum file upload size of " + strconv.FormatInt(maxFileSize, 10) + " MB.",
@@ -1262,6 +1298,74 @@ func postServerUploadFiles(c *gin.Context) {
 	}
 
 	c.Status(http.StatusNoContent)
+}
+
+const (
+	// maxFilesPerRequest is the most files a single request can act on or upload.
+	maxFilesPerRequest = 10_000
+	// maxFileWorkers is how many of them are handled at the same time.
+	maxFileWorkers = 8
+	// maxCommands is the most console commands that can be sent in one request.
+	maxCommands = 1000
+)
+
+// uploadIdleTimeout is how long an upload can go without sending any data.
+var uploadIdleTimeout = 5 * time.Minute
+
+func abortTooManyFiles(c *gin.Context) {
+	c.AbortWithStatusJSON(http.StatusUnprocessableEntity, gin.H{
+		"error": "Too many files were provided in a single request.",
+	})
+}
+
+var errUploadRefused = errors.New("router: files can no longer be uploaded to the server")
+
+// uploadAllowed reports whether files can be uploaded to the server with the
+// token. This can change while the upload is running.
+func uploadAllowed(s *server.Server, token *tokens.UploadPayload) bool {
+	return !token.Denylisted() && !s.IsSuspended() && !s.IsInProtectedState() && s.Context().Err() == nil
+}
+
+func abortUploadRefused(c *gin.Context) {
+	c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+		"error": "Files can no longer be uploaded to this server.",
+	})
+}
+
+// uploadReader reads the body of an upload. It fails once the upload is no longer
+// allowed, or when no data arrives for too long.
+type uploadReader struct {
+	io.ReadCloser
+	conn  *http.ResponseController
+	s     *server.Server
+	token *tokens.UploadPayload
+	// deadline is the read deadline that is set on the connection.
+	deadline time.Time
+}
+
+func newUploadReader(c *gin.Context, s *server.Server, token *tokens.UploadPayload) *uploadReader {
+	return &uploadReader{ReadCloser: c.Request.Body, conn: http.NewResponseController(c.Writer), s: s, token: token}
+}
+
+func (r *uploadReader) Read(p []byte) (int, error) {
+	if !uploadAllowed(r.s, r.token) {
+		return 0, errUploadRefused
+	}
+	// Moving the deadline for every read is not needed.
+	if now := time.Now(); r.deadline.Sub(now) < uploadIdleTimeout*9/10 {
+		r.deadline = now.Add(uploadIdleTimeout)
+		_ = r.conn.SetReadDeadline(r.deadline)
+	}
+	n, err := r.ReadCloser.Read(p)
+	if err != nil {
+		r.deadline = time.Time{}
+		_ = r.conn.SetReadDeadline(r.deadline)
+		return n, err
+	}
+	if !uploadAllowed(r.s, r.token) {
+		return 0, errUploadRefused
+	}
+	return n, nil
 }
 
 var errUploadTooLarge = errors.New("router: uploaded file is larger than the upload limit")

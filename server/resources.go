@@ -7,7 +7,6 @@ import (
 	"github.com/apex/log"
 	"github.com/mythicalltd/featherwings/config"
 	"github.com/mythicalltd/featherwings/environment"
-	"github.com/mythicalltd/featherwings/server/filesystem/quotas"
 	"github.com/mythicalltd/featherwings/system"
 )
 
@@ -36,11 +35,13 @@ func (s *Server) Proc() ResourceUsage {
 	s.resources.mu.Lock()
 	defer s.resources.mu.Unlock()
 	if config.Get().System.Quotas.Enabled {
-		used, err := quotas.GetQuota(s.ID())
+		used, err := getQuota(s.ID())
 		if err != nil {
 			log.WithFields(log.Fields{"server-uuid": s.ID(), "error": err.Error()}).Error("there was an issue getting the used disk space")
+		} else {
+			// Keep the last known usage when the lookup fails.
+			atomic.StoreInt64(&s.resources.Disk, used)
 		}
-		atomic.StoreInt64(&s.resources.Disk, used)
 	} else {
 		// Store the updated disk usage when requesting process usage.
 		atomic.StoreInt64(&s.resources.Disk, s.Filesystem().CachedUsage())

@@ -290,6 +290,9 @@ func (r *Response) HasError() bool {
 	return r.StatusCode >= 300 || r.StatusCode < 200
 }
 
+// maxResponseSize is the largest response accepted from the Panel.
+const maxResponseSize = 64 << 20
+
 // Reads the body from the response and returns it, then replaces it on the response
 // so that it can be read again later. This does not close the response body, so any
 // functions calling this should be sure to manually defer a Body.Close() call.
@@ -299,7 +302,13 @@ func (r *Response) Read() ([]byte, error) {
 		return nil, errors.New("remote: attempting to read missing response")
 	}
 	if r.Response.Body != nil {
-		b, _ = io.ReadAll(r.Response.Body)
+		var err error
+		if b, err = io.ReadAll(io.LimitReader(r.Response.Body, maxResponseSize+1)); err != nil {
+			return nil, errors.Wrap(err, "remote: failed to read response body")
+		}
+		if len(b) > maxResponseSize {
+			return nil, errors.New("remote: response body is too large")
+		}
 	}
 	r.Response.Body = io.NopCloser(bytes.NewBuffer(b))
 	return b, nil

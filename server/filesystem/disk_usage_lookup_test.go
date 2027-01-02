@@ -49,3 +49,24 @@ func TestQueuedDiskUsageLookupUsesRefreshedCache(t *testing.T) {
 	require.NoError(t, <-done)
 	assert.Equal(t, int64(12345), fs.CachedUsage())
 }
+
+// Files the server process writes itself are only seen by walking the disk, so
+// an expired lookup must walk it again.
+func TestExpiredDiskUsageLookupWalksAgain(t *testing.T) {
+	for _, stale := range []bool{false, true} {
+		fs, rfs := NewFs()
+		t.Cleanup(func() { _ = os.RemoveAll(rfs.root) })
+		fs.diskCheckInterval = 150 * time.Second
+
+		_, err := fs.DiskUsage(false)
+		require.NoError(t, err)
+		assert.Equal(t, int64(0), fs.CachedUsage())
+
+		require.NoError(t, rfs.CreateServerFile("a", randomData(t, 4096)))
+		fs.lastLookupTime.Set(time.Now().Add(-151 * time.Second))
+
+		_, err = fs.DiskUsage(stale)
+		require.NoError(t, err)
+		assert.Eventually(t, func() bool { return fs.CachedUsage() == 4096 }, 5*time.Second, 10*time.Millisecond)
+	}
+}

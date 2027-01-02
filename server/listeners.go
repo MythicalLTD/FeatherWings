@@ -76,7 +76,7 @@ func (s *Server) processConsoleOutputEvent(v []byte) {
 	//
 	// In the interest of building highly efficient software, that code has been removed
 	// here, and we'll rely on the host to detect bad actors through their own means.
-	if !s.Throttler().Allow() {
+	if !s.Throttler().AllowBytes(len(v)) {
 		return
 	}
 
@@ -192,9 +192,15 @@ func (s *Server) onConsoleOutput(data []byte) {
 			}).Debug("detected server in running state based on console line output")
 
 			// If the specific line of output is one that would mark the server as started,
-			// set the server to that state. Only do this if the server is not currently stopped
-			// or stopping.
-			s.Environment.SetState(environment.ProcessRunningState)
+			// set the server to that state. Only do this if the server is still starting:
+			// it may have been stopped since the check above.
+			if env, ok := s.Environment.(interface {
+				SetStateIf(expected, state string) bool
+			}); ok {
+				env.SetStateIf(environment.ProcessStartingState, environment.ProcessRunningState)
+			} else {
+				s.Environment.SetState(environment.ProcessRunningState)
+			}
 			break
 		}
 	}

@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"emperror.dev/errors"
@@ -35,6 +36,10 @@ import (
 // at least in the expected format. This is very basic protection against random bots finding the SFTP
 // server and sending a flood of usernames.
 var validUsernameRegexp = regexp.MustCompile(`^(?i)(.+)\.([a-z0-9]{8})$`)
+
+// maxUsernameLength is the longest username that is checked. Anything longer is
+// refused and only the start of it is logged.
+const maxUsernameLength = 256
 
 // connectionLimits are the limits applied to connections.
 type connectionLimits struct {
@@ -359,6 +364,28 @@ func (c *SFTPServer) AcceptInbound(conn net.Conn, config *ssh.ServerConfig) erro
 	return c.handle(sconn, chans, reqs)
 }
 
+// maxChannelsPerConnection limits the channels that may be open at once on one
+// connection. It is the default MaxSessions of OpenSSH.
+const maxChannelsPerConnection = 10
+
+// authenticatedAt returns when the credentials of the connection were checked.
+func authenticatedAt(sconn *ssh.ServerConn) time.Time {
+	if ns, err := strconv.ParseInt(sconn.Permissions.Extensions["auth_at"], 10, 64); err == nil && ns > 0 {
+		return time.Unix(0, ns)
+	}
+	return time.Now()
+}
+
+// connectionServer returns the server the connection was authenticated for, or
+// nil when it is not on this node.
+func (c *SFTPServer) connectionServer(sconn *ssh.ServerConn) *server.Server {
+	if c.manager == nil || sconn.Permissions == nil {
+		return nil
+	}
+	srv, _ := c.manager.Get(sconn.Permissions.Extensions["uuid"])
+	return srv
+}
+
 // handle serves the channels of an authenticated connection.
 func (c *SFTPServer) handle(sconn *ssh.ServerConn, chans <-chan ssh.NewChannel, reqs <-chan *ssh.Request) error {
 	defer sconn.Close()
@@ -370,6 +397,27 @@ func (c *SFTPServer) handle(sconn *ssh.ServerConn, chans <-chan ssh.NewChannel, 
 	var wg sync.WaitGroup
 	defer wg.Wait()
 
+	// The permissions were checked once, when the connection was authenticated,
+	// and are used by every channel. Close the whole connection when the user's
+	// access is revoked, otherwise the client could open a new channel with them.
+	var ctx context.Context
+	if srv := c.connectionServer(sconn); srv != nil {
+		var ok bool
+		if ctx, ok = srv.Sftp().ContextSince(sconn.Permissions.Extensions["user"], authenticatedAt(sconn)); !ok {
+			return nil
+		}
+		done := make(chan struct{})
+		defer close(done)
+		go func() {
+			select {
+			case <-ctx.Done():
+				_ = sconn.Close()
+			case <-done:
+			}
+		}()
+	}
+
+	var open atomic.Int32
 	for ch := range chans {
 		// If not a session channel we just move on because it's not something we
 		// know how to handle at this point.
@@ -379,8 +427,16 @@ func (c *SFTPServer) handle(sconn *ssh.ServerConn, chans <-chan ssh.NewChannel, 
 		}
 
 		srv, ok := c.manager.Get(sconn.Permissions.Extensions["uuid"])
-		if !ok {
+		if !ok || ctx == nil {
 			_ = ch.Reject(ssh.ConnectionFailed, "server not found")
+			continue
+		}
+		if ctx.Err() != nil {
+			_ = ch.Reject(ssh.Prohibited, "access revoked")
+			return nil
+		}
+		if open.Load() >= maxChannelsPerConnection {
+			_ = ch.Reject(ssh.ResourceShortage, "too many open channels")
 			continue
 		}
 
@@ -388,13 +444,15 @@ func (c *SFTPServer) handle(sconn *ssh.ServerConn, chans <-chan ssh.NewChannel, 
 		if err != nil {
 			continue
 		}
+		open.Add(1)
 
 		// Handle each channel concurrently so a slow or stuck client on one channel
 		// (e.g. gvfs holding a session open) can't block the rest of the connection.
 		wg.Add(1)
 		go func(channel ssh.Channel, requests <-chan *ssh.Request) {
 			defer wg.Done()
-			c.dispatchSession(sconn, srv, channel, requests)
+			defer open.Add(-1)
+			c.dispatchSession(ctx, sconn, srv, channel, requests)
 		}(channel, requests)
 	}
 
@@ -403,7 +461,7 @@ func (c *SFTPServer) handle(sconn *ssh.ServerConn, chans <-chan ssh.NewChannel, 
 
 // dispatchSession handles SSH session channels: SFTP subsystem (file transfer) or an interactive
 // shell that mirrors the panel websocket console when the user has control.console.
-func (c *SFTPServer) dispatchSession(conn *ssh.ServerConn, srv *server.Server, channel ssh.Channel, requests <-chan *ssh.Request) {
+func (c *SFTPServer) dispatchSession(ctx context.Context, conn *ssh.ServerConn, srv *server.Server, channel ssh.Channel, requests <-chan *ssh.Request) {
 	userUUID := conn.Permissions.Extensions["user"]
 	ip := conn.RemoteAddr().String()
 	perms := splitPermissions(conn.Permissions.Extensions["permissions"])
@@ -437,7 +495,7 @@ func (c *SFTPServer) dispatchSession(conn *ssh.ServerConn, srv *server.Server, c
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					if err := c.Handle(conn, srv, channel); err != nil {
+					if err := c.handleSftp(ctx, conn, srv, channel); err != nil {
 						_ = channel.Close()
 						log.WithField("error", err).
 							WithField("ip", ip).
@@ -461,7 +519,7 @@ func (c *SFTPServer) dispatchSession(conn *ssh.ServerConn, srv *server.Server, c
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				c.handleConsole(conn, srv, channel, userUUID, ip, perms)
+				c.handleConsole(ctx, conn, srv, channel, userUUID, ip, perms)
 			}()
 			continue
 		case "window-change":
@@ -472,15 +530,14 @@ func (c *SFTPServer) dispatchSession(conn *ssh.ServerConn, srv *server.Server, c
 	}
 }
 
-// Handle spins up a SFTP server instance for the authenticated user's server allowing
-// them access to the underlying filesystem.
-func (c *SFTPServer) Handle(conn *ssh.ServerConn, srv *server.Server, channel ssh.Channel) error {
+// handleSftp spins up a SFTP server instance for the authenticated user's server allowing
+// them access to the underlying filesystem. The session ends when ctx is canceled.
+func (c *SFTPServer) handleSftp(ctx context.Context, conn *ssh.ServerConn, srv *server.Server, channel ssh.Channel) error {
 	handler, err := NewHandler(conn, srv)
 	if err != nil {
 		return errors.WithStackIf(err)
 	}
 
-	ctx := srv.Sftp().Context(handler.User())
 	rs := sftp.NewRequestServer(channel, handler.Handlers())
 
 	// Close the session when access is revoked, and stop waiting for that once
@@ -541,10 +598,10 @@ func (c *SFTPServer) makeCredentialsRequest(conn ssh.ConnMetadata, t remote.Sftp
 		ClientVersion: conn.ClientVersion(),
 	}
 
-	logger := log.WithFields(log.Fields{"subsystem": "sftp", "method": request.Type, "username": request.User, "ip": request.IP})
+	logger := log.WithFields(log.Fields{"subsystem": "sftp", "method": request.Type, "username": request.User[:min(len(request.User), maxUsernameLength)], "ip": request.IP})
 	logger.Debug("validating credentials for SFTP connection")
 
-	if !validUsernameRegexp.MatchString(request.User) {
+	if len(request.User) > maxUsernameLength || !validUsernameRegexp.MatchString(request.User) {
 		logger.Warn("failed to validate user credentials (invalid format)")
 		return nil, &remote.SftpInvalidCredentialsError{}
 	}
@@ -554,6 +611,9 @@ func (c *SFTPServer) makeCredentialsRequest(conn ssh.ConnMetadata, t remote.Sftp
 		return nil, &remote.SftpKeyOnlyError{}
 	}
 
+	// Taken before asking the Panel, so access that is revoked while it answers
+	// counts as revoked after this check.
+	authAt := time.Now()
 	resp, err := c.manager.Client().ValidateSftpCredentials(context.Background(), request)
 	if err != nil {
 		if _, ok := err.(*remote.SftpInvalidCredentialsError); ok {
@@ -571,7 +631,7 @@ func (c *SFTPServer) makeCredentialsRequest(conn ssh.ConnMetadata, t remote.Sftp
 			"uuid":        resp.Server,
 			"user":        resp.User,
 			"permissions": strings.Join(resp.Permissions, ","),
-			"auth_at":     strconv.FormatInt(time.Now().UnixNano(), 10),
+			"auth_at":     strconv.FormatInt(authAt.UnixNano(), 10),
 		},
 	}
 	if ignored := filesystem.NormalizeUserIgnorePatterns(resp.IgnoredFiles); len(ignored) > 0 {

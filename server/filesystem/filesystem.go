@@ -460,6 +460,11 @@ func (fs *Filesystem) Chown(p string) error {
 			if errors.Is(err, ufs.ErrNotExist) {
 				return nil
 			}
+			// Do not stop the server from starting because of these.
+			if errors.Is(err, ufs.ErrWalkTooDeep) {
+				log.WithField("root", fs.Path()).Warn("not changing the owner of files in directories that are nested too deeply")
+				return ufs.SkipDir
+			}
 			return err
 		}
 		nst, err := fs.unixFS.Lstatat(dirfd, name)

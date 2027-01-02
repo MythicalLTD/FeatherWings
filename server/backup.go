@@ -150,7 +150,7 @@ func (s *Server) Backup(b backup.BackupInterface) (err error) {
 		_ = b.Remove()
 
 		s.Log().WithField("error", notifyError).Info("failed to notify panel of successful backup state")
-		return err
+		return errors.WrapIf(notifyError, "backup: failed to notify panel of successful backup")
 	} else {
 		s.Log().WithField("backup", b.Identifier()).Info("notified panel of successful backup state")
 	}

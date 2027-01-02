@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"sync"
 	"time"
@@ -56,6 +57,20 @@ func getServerWebsocket(maxConnections int, authTimeout time.Duration) gin.Handl
 	return func(c *gin.Context) {
 		handleServerWebsocket(c, maxConnections, authTimeout)
 	}
+}
+
+// maxWebsocketMessageSize is the largest message accepted from a client.
+const maxWebsocketMessageSize = 65_536
+
+// readWebsocketMessage reads the next message, but no more than one byte over the
+// limit. The rest is skipped by the next read without being kept in memory.
+func readWebsocketMessage(conn *ws.Conn, limit int64) (int, []byte, error) {
+	t, r, err := conn.NextReader()
+	if err != nil {
+		return 0, nil, err
+	}
+	p, err := io.ReadAll(io.LimitReader(r, limit+1))
+	return t, p, err
 }
 
 func handleServerWebsocket(c *gin.Context, maxConnections int, authTimeout time.Duration) {
@@ -187,7 +202,7 @@ func handleServerWebsocket(c *gin.Context, maxConnections int, authTimeout time.
 	rl := rate.NewLimiter(rate.Every(time.Millisecond*200), 10)
 
 	for {
-		t, p, err := handler.Connection.ReadMessage()
+		t, p, err := readWebsocketMessage(handler.Connection, maxWebsocketMessageSize)
 		if err != nil {
 			if ws.IsUnexpectedCloseError(err, expectedCloseCodes...) {
 				handler.Logger().WithField("error", err).Warn("error handling websocket message for server")
@@ -206,10 +221,8 @@ func handleServerWebsocket(c *gin.Context, maxConnections int, authTimeout time.
 		throttled = false
 
 		// If the message isn't a format we expect, or the length of the message is far larger
-		// than we'd ever expect, drop it. The websocket upgrader logic does enforce a maximum
-		// _compressed_ message size of 4Kb but that could decompress to a much larger amount
-		// of data.
-		if t != ws.TextMessage || len(p) > 65_536 {
+		// than we'd ever expect, drop it.
+		if t != ws.TextMessage || len(p) > maxWebsocketMessageSize {
 			continue
 		}
 

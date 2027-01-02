@@ -93,6 +93,9 @@ func newTransferHarness(t *testing.T, panel *transferTestPanel) *transferHarness
 	cfg.System.Data = filepath.Join(root, "volumes")
 	cfg.System.MachineID.Enable = false
 	cfg.System.BackupDirectory = filepath.Join(root, "backups")
+	// Only root can give the received files to another user.
+	cfg.System.User.Uid = os.Getuid()
+	cfg.System.User.Gid = os.Getgid()
 	config.Set(cfg)
 
 	settings, err := json.Marshal(map[string]string{"uuid": transferTestUUID})

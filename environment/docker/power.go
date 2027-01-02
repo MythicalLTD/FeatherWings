@@ -252,14 +252,18 @@ func (e *Environment) Stop(ctx context.Context) error {
 	return nil
 }
 
+// terminateTimeout bounds terminating a container that did not stop. It leaves
+// room for the inspect, the kill and the wait Terminate does.
+const terminateTimeout = 3 * DefaultDockerOpTimeout
+
 // WaitForStop attempts to gracefully stop a server using the defined stop
 // command. If the server does not stop after seconds have passed, an error will
 // be returned, or the instance will be terminated forcefully depending on the
 // value of the second argument.
 //
-// Calls to Environment.Terminate() in this function use the context passed
-// through since we don't want to prevent termination of the server instance
-// just because the context.WithTimeout() has expired.
+// Calls to Environment.Terminate() in this function use their own timeout since
+// we don't want to prevent termination of the server instance just because the
+// context.WithTimeout() has expired or the context passed was canceled.
 func (e *Environment) WaitForStop(ctx context.Context, duration time.Duration, terminate bool) error {
 	tctx, cancel := context.WithTimeout(context.Background(), duration)
 	defer cancel()
@@ -278,7 +282,11 @@ func (e *Environment) WaitForStop(ctx context.Context, duration time.Duration, t
 
 	doTermination := func(s string) error {
 		e.log().WithField("step", s).WithField("duration", duration).Warn("container stop did not complete in time, terminating process...")
-		return e.Terminate(ctx, "SIGKILL")
+		// The parent context may be canceled already, which must not prevent the
+		// process from being killed.
+		termCtx, termCancel := context.WithTimeout(context.WithoutCancel(ctx), terminateTimeout)
+		defer termCancel()
+		return e.Terminate(termCtx, "SIGKILL")
 	}
 
 	// We pass through the timed context for this stop action so that if one of the

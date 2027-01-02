@@ -179,6 +179,10 @@ func chunkedUploadAuth(c *gin.Context) (*server.Server, *tokens.UploadPayload, s
 		c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": "The requested resource was not found on this server."})
 		return nil, nil, "", false
 	}
+	if !uploadAllowed(s, &token) {
+		abortUploadRefused(c)
+		return nil, nil, "", false
+	}
 	id := c.Query("upload_id")
 	if !chunkedUploadIdRegex.MatchString(id) {
 		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "Invalid upload_id."})
@@ -345,7 +349,7 @@ func postServerChunkedUpload(c *gin.Context) {
 	}
 	if _, err = f.Seek(offset, io.SeekStart); err == nil {
 		var n int64
-		n, err = io.Copy(f, io.LimitReader(c.Request.Body, limit+1))
+		n, err = io.Copy(f, io.LimitReader(newUploadReader(c, s, token), limit+1))
 		if err == nil && n > limit {
 			err = errChunkTooLarge
 		}
@@ -353,6 +357,10 @@ func postServerChunkedUpload(c *gin.Context) {
 	if err != nil {
 		_ = f.Truncate(offset)
 		_ = f.Close()
+		if errors.Is(err, errUploadRefused) {
+			abortUploadRefused(c)
+			return
+		}
 		if errors.Is(err, errChunkTooLarge) {
 			c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": "Chunk is larger than allowed or past total_size.", "offset": offset})
 			return

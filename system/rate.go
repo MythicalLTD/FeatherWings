@@ -25,6 +25,13 @@ func NewRate(limit uint64, duration time.Duration) *Rate {
 // Try returns true if under the rate limit defined, or false if the rate limit
 // has been exceeded for the current duration.
 func (r *Rate) Try() bool {
+	return r.TryN(1)
+}
+
+// TryN is Try for something that counts as n items. An item that is larger than
+// the limit counts as the whole limit, so that it is not refused forever.
+func (r *Rate) TryN(n uint64) bool {
+	n = min(max(n, 1), max(r.limit, 1))
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := time.Now()
@@ -33,11 +40,10 @@ func (r *Rate) Try() bool {
 		r.count = 0
 		r.last = now
 	}
-	if (r.count + 1) > r.limit {
+	if r.count+n > r.limit {
 		return false
 	}
-	// Hit this once, and return.
-	r.count = r.count + 1
+	r.count += n
 	return true
 }
 

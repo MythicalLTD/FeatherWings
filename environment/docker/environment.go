@@ -230,6 +230,17 @@ func (e *Environment) State() string {
 // can hook into to take their own actions and track their own state based on
 // the environment.
 func (e *Environment) SetState(state string) {
+	e.setState("", state)
+}
+
+// SetStateIf sets the state like SetState, but only while the environment is in
+// the expected state. It returns false if it is not.
+func (e *Environment) SetStateIf(expected, state string) bool {
+	return e.setState(expected, state)
+}
+
+// setState changes the state. An empty expected state matches any state.
+func (e *Environment) setState(expected, state string) bool {
 	if state != environment.ProcessOfflineState &&
 		state != environment.ProcessStartingState &&
 		state != environment.ProcessRunningState &&
@@ -243,6 +254,10 @@ func (e *Environment) SetState(state string) {
 	e.stateMu.Lock()
 	defer e.stateMu.Unlock()
 
+	if expected != "" && e.State() != expected {
+		return false
+	}
+
 	// Emit the event to any listeners that are currently registered.
 	if e.State() != state {
 		// If the state changed make sure we update the internal tracking to note that.
@@ -252,6 +267,7 @@ func (e *Environment) SetState(state string) {
 		}
 		e.Events().Publish(environment.StateChangeEvent, state)
 	}
+	return true
 }
 
 // SetStateChangeHook sets a function that is called with the new state whenever

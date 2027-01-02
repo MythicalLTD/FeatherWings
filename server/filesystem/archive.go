@@ -89,7 +89,6 @@ func (a *Archive) Create(ctx context.Context, dst string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
 
 	// Select a writer based off of the WriteLimit configuration option. If there is no
 	// write limit, use the file as the writer.
@@ -102,7 +101,12 @@ func (a *Archive) Create(ctx context.Context, dst string) error {
 		writer = f
 	}
 
-	return a.Stream(ctx, writer)
+	err = a.Stream(ctx, writer)
+	// Some errors, such as a full network drive, are only reported when closing.
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 type walkFunc func(dirfd int, name, relative string, d ufs.DirEntry) error
@@ -171,14 +175,34 @@ func (a *Archive) Stream(ctx context.Context, w io.Writer) error {
 	}
 
 	// Create a new gzip writer around the file.
-	gw, _ := pgzip.NewWriterLevel(w, compressionLevel)
+	ew := &errWriter{w: w}
+	gw, err := pgzip.NewWriterLevel(ew, compressionLevel)
+	if err != nil {
+		return err
+	}
 	_ = gw.SetConcurrency(1<<20, 1)
-	defer gw.Close()
 
 	// Create a new tar writer around the gzip writer.
 	tw := tar.NewWriter(gw)
-	defer tw.Close()
 
+	err = a.writeFiles(ctx, tw, callback)
+	// Closing writes the last part of the archive. If that fails the archive is cut
+	// off, so it must not be reported as complete.
+	if cerr := tw.Close(); err == nil {
+		err = cerr
+	}
+	if cerr := gw.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = ew.Err()
+	}
+	return errors.WithStackIf(err)
+}
+
+// writeFiles walks the base directory and calls the callback, which adds files to
+// the archive, for everything in it.
+func (a *Archive) writeFiles(ctx context.Context, tw *tar.Writer, callback walkFunc) error {
 	a.w = NewTarProgress(tw, a.Progress)
 
 	fs := a.Filesystem.unixFS
@@ -309,13 +333,37 @@ func (a *Archive) addToArchive(dirfd int, name, relative string, entry ufs.DirEn
 	}
 	header.Name = relative
 
+	// Open the file before writing its header. The header promises as many bytes as
+	// the file has, so the archive would be broken if the file turned out to be gone.
+	var f ufs.File
+	if s.Mode().IsRegular() && header.Size > 0 {
+		f, err = a.Filesystem.unixFS.OpenFileat(dirfd, name, ufs.O_RDONLY, 0)
+		if err != nil {
+			if errors.Is(err, ufs.ErrNotExist) {
+				return nil
+			}
+			return errors.WrapIff(err, "failed to open '%s' for copying", header.Name)
+		}
+		defer f.Close()
+
+		// It can have been replaced or truncated since.
+		st, err := f.Stat()
+		if err != nil {
+			return errors.WrapIff(err, "failed to stat '%s' for copying", header.Name)
+		}
+		if !st.Mode().IsRegular() {
+			return nil
+		}
+		header.Size = st.Size()
+	}
+
 	// Write the tar FileInfoHeader to the archive.
 	if err := a.w.WriteHeader(header); err != nil {
 		return errors.WrapIff(err, "failed to write tar#FileInfoHeader for '%s'", name)
 	}
 
-	// If the size of the file is less than 1 (most likely for symlinks), skip writing the file.
-	if header.Size < 1 {
+	// Symlinks and empty files have no content.
+	if f == nil || header.Size < 1 {
 		return nil
 	}
 
@@ -332,16 +380,6 @@ func (a *Archive) addToArchive(dirfd int, name, relative string, entry ufs.DirEn
 			pool.Put(buf)
 		}()
 	}
-
-	// Open the file.
-	f, err := a.Filesystem.unixFS.OpenFileat(dirfd, name, ufs.O_RDONLY, 0)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return errors.WrapIff(err, "failed to open '%s' for copying", header.Name)
-	}
-	defer f.Close()
 
 	// Copy the file's contents to the archive using our buffer.
 	if _, err := io.CopyBuffer(a.w, io.LimitReader(f, header.Size), buf); err != nil {
