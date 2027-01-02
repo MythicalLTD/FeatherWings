@@ -26,7 +26,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04]
-        go: ["1.26.11", "1.27.4"]
+        go: ["1.26.12", "1.27.5"]
         goos: [linux]
         goarch: [amd64, arm64]
 
@@ -93,7 +93,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        go: ["1.26.11", "1.27.4"]
+        go: ["1.26.12", "1.27.5"]
 
     steps:
       - name: Setup Go
@@ -143,7 +143,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
 
       - name: Install Swagger generator
         run: |

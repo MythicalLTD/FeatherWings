@@ -23,6 +23,7 @@ import (
 	"github.com/mythicalltd/featherwings/config"
 	"github.com/mythicalltd/featherwings/environment"
 	"github.com/mythicalltd/featherwings/events"
+	"github.com/mythicalltd/featherwings/internal/models"
 	"github.com/mythicalltd/featherwings/networkmanager"
 	"github.com/mythicalltd/featherwings/remote"
 	"github.com/mythicalltd/featherwings/server/backup"
@@ -155,6 +156,7 @@ func New(client remote.Client) (*Server, error) {
 func (s *Server) CleanupForDestroy() {
 	s.stopSchedules()
 	s.cleanupRuntime()
+	models.ForgetServerActivity(s.ID())
 }
 func (s *Server) CleanupForRejectedRegistration() {
 	s.stopSchedulesPreservingSaved()
@@ -479,6 +481,7 @@ func (s *Server) Filesystem() *filesystem.Filesystem {
 var (
 	ensureQuota = quotas.EnsureQuota
 	setQuota    = quotas.SetQuota
+	getQuota    = quotas.GetQuota
 )
 
 // syncDiskLimit applies the server's disk limit. With quotas the server's data
